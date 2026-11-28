@@ -12,6 +12,7 @@ spectre_target_sources(
   AdmMomentum.cpp
   CenterOfMass.cpp
   ExtrinsicCurvature.cpp
+  HorizonConformalRotation.cpp
   LongitudinalOperator.cpp
   SpacetimeQuantities.cpp
   )
@@ -24,6 +25,7 @@ spectre_target_headers(
   AdmMomentum.hpp
   CenterOfMass.hpp
   ExtrinsicCurvature.hpp
+  HorizonConformalRotation.hpp
   LongitudinalOperator.hpp
   SpacetimeQuantities.hpp
   )
@@ -41,4 +43,5 @@ target_link_libraries(
   Domain
   PRIVATE
   ElasticityPointwiseFunctions
+  SpecialRelativity
   )

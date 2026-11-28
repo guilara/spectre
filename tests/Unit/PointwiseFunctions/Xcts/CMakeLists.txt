@@ -8,6 +8,7 @@ set(LIBRARY_SOURCES
   Test_AdmMomentum.cpp
   Test_CenterOfMass.cpp
   Test_ExtrinsicCurvature.cpp
+  Test_HorizonConformalRotation.cpp
   Test_LongitudinalOperator.cpp
   Test_SpacetimeQuantities.cpp
   )
@@ -26,7 +27,10 @@ target_link_libraries(
   LinearOperators
   ElasticityPointwiseFunctions
   GeneralRelativityHelpers
+  SpecialRelativity
   Spectral
+  SphericalHarmonics
+  Strahlkorper
   Utilities
   XctsPointwiseFunctions
   XctsSolutions
