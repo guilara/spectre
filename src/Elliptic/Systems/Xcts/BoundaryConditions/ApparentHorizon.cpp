@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstddef>
+#include <functional>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -38,6 +39,7 @@
 #include "Utilities/ErrorHandling/Error.hpp"
 #include "Utilities/Gsl.hpp"
 #include "Utilities/Serialization/PupStlCpp17.hpp"
+#include "Utilities/StdArrayHelpers.hpp"
 
 namespace Xcts::BoundaryConditions {
 
@@ -52,6 +54,8 @@ std::ostream& operator<<(
       return os << "ComovingWithTangential";
     case NegativeExpansionShift::ComovingWithBoostedTangential:
       return os << "ComovingWithBoostedTangential";
+    case NegativeExpansionShift::ComovingWithConformalTangential:
+      return os << "ComovingWithConformalTangential";
     default:
       ERROR("Missing case for operator<<(NegativeExpansionShift).");
   }
@@ -110,15 +114,18 @@ ApparentHorizon<ConformalGeometry>::ApparentHorizon(
   if (negative_expansion.has_value()) {
     solution_for_negative_expansion_ = std::move(negative_expansion->solution);
     negative_expansion_shift_ = negative_expansion->shift;
-    if (negative_expansion_shift_ ==
-            NegativeExpansionShift::ComovingWithBoostedTangential and
+    if ((negative_expansion_shift_ ==
+             NegativeExpansionShift::ComovingWithBoostedTangential or
+         negative_expansion_shift_ ==
+             NegativeExpansionShift::ComovingWithConformalTangential) and
         not kerr_parameters(*solution_for_negative_expansion_.value())
                 .has_value()) {
       PARSE_ERROR(context,
-                  "The 'SolutionShift: ComovingWithBoostedTangential' takes "
-                  "the velocity of the black hole from the negative-expansion "
-                  "solution, so the solution must be a 'KerrSchild' or "
-                  "'SphericalKerrSchild' solution.");
+                  "The 'SolutionShift: "
+                      << negative_expansion_shift_
+                      << "' takes the parameters of the black hole from the "
+                         "negative-expansion solution, so the solution must be "
+                         "a 'KerrSchild' or 'SphericalKerrSchild' solution.");
     }
   }
 }
@@ -191,6 +198,20 @@ void normal_gradient_term_curved(
 // The orthogonal part s_i shift^i is then imposed with the normal of the
 // current spatial metric, together with the tangential part, by imposing the
 // full shift of the solution (see `apparent_horizon_impl`).
+//
+// With `ComovingWithConformalTangential` and a `conformal_tangential` input
+// (the velocity v of the black hole and the conformal rotation offset
+// Delta^i = gamma^-1 L^i_j (Omega^j - Omega_Kerr^j)), the returned
+// `solution_shift` is instead the tangential shift
+//   P_K [beta_Kerr + v + Delta],
+// where P_K^i_j = delta^i_j - s^i s_j projects with the unit normal of the Kerr
+// metric. Epsilon is computed as with `Comoving`, with the full background
+// shift.
+struct ConformalTangentialInput {
+  std::array<double, 3> velocity;
+  std::reference_wrapper<const tnsr::I<DataVector, 3>> conformal_offset;
+};
+
 void negative_expansion_quantities(
     const gsl::not_null<Scalar<DataVector>*> expansion,
     const gsl::not_null<Scalar<DataVector>*> beta_orthogonal_correction,
@@ -201,7 +222,9 @@ void negative_expansion_quantities(
     const tnsr::I<DataVector, 3>& x,
     const tnsr::i<DataVector, 3>& conformal_face_normal,
     const Scalar<DataVector>& unnormalized_conformal_face_normal_magnitude,
-    const tnsr::ij<DataVector, 3>& deriv_unnormalized_face_normal) {
+    const tnsr::ij<DataVector, 3>& deriv_unnormalized_face_normal,
+    const std::optional<ConformalTangentialInput>& conformal_tangential =
+        std::nullopt) {
   using analytic_tags =
       tmpl::list<gr::Tags::InverseSpatialMetric<DataVector, 3>,
                  ::Tags::deriv<gr::Tags::SpatialMetric<DataVector, 3>,
@@ -292,6 +315,29 @@ void negative_expansion_quantities(
   normal_dot_flux(beta_orthogonal_correction, face_normal, *solution_shift);
   get(*beta_orthogonal_correction) *= -1.;
   get(*beta_orthogonal_correction) -= get(lapse);
+  if (negative_expansion_shift ==
+          NegativeExpansionShift::ComovingWithConformalTangential and
+      conformal_tangential.has_value()) {
+    // Tangential shift P_K [beta_Kerr + v + Delta]. Here the comoving frame is
+    // the one of the uniform boost v, not of the full background shift, so
+    // that the frame rotation of the background enters only through the
+    // rotation parameters (and hence through the conformal Killing vectors).
+    // Use the magnitude buffer for s_j V^j, since it's no longer needed.
+    for (size_t i = 0; i < 3; ++i) {
+      solution_shift->get(i) =
+          shift.get(i) + gsl::at(conformal_tangential->velocity, i) +
+          conformal_tangential->conformal_offset.get().get(i);
+    }
+    DataVector& normal_component = get(face_normal_magnitude);
+    normal_component = get<0>(face_normal) * get<0>(*solution_shift) +
+                       get<1>(face_normal) * get<1>(*solution_shift) +
+                       get<2>(face_normal) * get<2>(*solution_shift);
+    // The face normal points into the excised region, n = -s, so the
+    // projector is the same with n
+    for (size_t i = 0; i < 3; ++i) {
+      solution_shift->get(i) -= normal_component * face_normal_raised.get(i);
+    }
+  }
 }
 
 // Add the rotation of the horizon generators of a black hole moving with
@@ -412,12 +458,51 @@ void apparent_horizon_impl(
       get<::Tags::TempScalar<3>>(buffer);
   Scalar<DataVector>& beta_orthogonal = get<::Tags::TempScalar<1>>(buffer);
   tnsr::I<DataVector, 3>& solution_shift = get<::Tags::TempI<4, 3>>(buffer);
+  const bool conformal_tangential =
+      solution_for_negative_expansion.has_value() and
+      negative_expansion_shift ==
+          NegativeExpansionShift::ComovingWithConformalTangential;
+  std::optional<ConformalTangentialInput> conformal_tangential_input{};
+  if (conformal_tangential) {
+    // Deviation of the rotation parameters from their Kerr value,
+    // Omega - Omega_Kerr with Omega_Kerr = -chi / (2 r_+), imposed with the
+    // rotational conformal Killing vectors of the horizon of the Kerr solution:
+    //   Delta^i = gamma^-1 L^i_j (Omega^j - Omega_Kerr^j)
+    const auto kerr = kerr_parameters(*solution_for_negative_expansion.value());
+    ASSERT(kerr.has_value(),
+           "The negative-expansion solution must be a 'KerrSchild' or "
+           "'SphericalKerrSchild' solution. This is checked when the boundary "
+           "condition is constructed.");
+    const double chi = magnitude(kerr->dimensionless_spin);
+    const double r_plus = kerr->mass * (1. + sqrt(1. - square(chi)));
+    const std::array<double, 3> rotation_offset =
+        rotation + kerr->dimensionless_spin / (2. * r_plus);
+    tnsr::I<DataVector, 3>& conformal_offset = get<::Tags::TempI<5, 3>>(buffer);
+    if (rotation_offset == std::array<double, 3>{{0., 0., 0.}}) {
+      for (size_t i = 0; i < 3; ++i) {
+        conformal_offset.get(i) = 0.;
+      }
+    } else {
+      // The generators are centered on the Kerr solution. Use the
+      // `solution_shift` buffer for the coordinates, it is set below.
+      tnsr::I<DataVector, 3>& x_kerr = solution_shift;
+      for (size_t i = 0; i < 3; ++i) {
+        x_kerr.get(i) = x.get(i) - gsl::at(kerr->center, i);
+      }
+      Xcts::horizon_conformal_rotation(
+          make_not_null(&conformal_offset), x_kerr, rotation_offset, kerr->mass,
+          kerr->dimensionless_spin, kerr->velocity, kerr->coordinates);
+    }
+    conformal_tangential_input =
+        ConformalTangentialInput{kerr->velocity, std::cref(conformal_offset)};
+  }
   if (solution_for_negative_expansion.has_value()) {
     negative_expansion_quantities(
         make_not_null(&expansion_of_solution), make_not_null(&beta_orthogonal),
         make_not_null(&solution_shift), *solution_for_negative_expansion,
         negative_expansion_shift, shift_background, x, face_normal,
-        face_normal_magnitude, deriv_unnormalized_face_normal);
+        face_normal_magnitude, deriv_unnormalized_face_normal,
+        conformal_tangential_input);
     ASSERT(max(get(expansion_of_solution)) <
                100.0 * std::numeric_limits<double>::epsilon(),
            "Expansion of solution is not negative everywhere.");
@@ -439,8 +524,9 @@ void apparent_horizon_impl(
     }
   }
   // Rotation. At this point we're done with `beta_orthogonal`, and
-  // `solution_shift` is only used below with `ComovingWithTangential`, so we
-  // can re-purpose their memory buffers.
+  // `solution_shift` is only used below with `ComovingWithTangential` or
+  // `ComovingWithConformalTangential`, so we can re-purpose their memory
+  // buffers in the other modes.
   if (solution_for_negative_expansion.has_value() and
       negative_expansion_shift ==
           NegativeExpansionShift::ComovingWithBoostedTangential) {
@@ -456,6 +542,14 @@ void apparent_horizon_impl(
                          make_not_null(&get<::Tags::TempI<5, 3>>(buffer)),
                          make_not_null(&get<::Tags::TempScalar<1>>(buffer)),
                          rotation, x, kerr->velocity);
+  } else if (conformal_tangential) {
+    // Tangential shift of the solution in the comoving frame of the black hole
+    // plus the conformal rotation offset, both projected with the Kerr normal
+    // (computed by `negative_expansion_quantities`). It replaces the rigid
+    // rotation.
+    for (size_t i = 0; i < 3; ++i) {
+      shift_excess->get(i) += solution_shift.get(i);
+    }
   } else {
     for (LeviCivitaIterator<3> it; it; ++it) {
       shift_excess->get(it[0]) +=
@@ -890,12 +984,16 @@ Options::create_from_yaml<Xcts::BoundaryConditions::NegativeExpansionShift>::
   } else if ("ComovingWithBoostedTangential" == type_read) {
     return Xcts::BoundaryConditions::NegativeExpansionShift::
         ComovingWithBoostedTangential;
+  } else if ("ComovingWithConformalTangential" == type_read) {
+    return Xcts::BoundaryConditions::NegativeExpansionShift::
+        ComovingWithConformalTangential;
   }
   PARSE_ERROR(options.context(),
               "Failed to convert \""
                   << type_read
                   << "\" to Xcts::BoundaryConditions::NegativeExpansionShift. "
                      "Must be one of 'None', 'Comoving', "
-                     "'ComovingWithTangential' or "
-                     "'ComovingWithBoostedTangential'.");
+                     "'ComovingWithTangential', "
+                     "'ComovingWithBoostedTangential' or "
+                     "'ComovingWithConformalTangential'.");
 }

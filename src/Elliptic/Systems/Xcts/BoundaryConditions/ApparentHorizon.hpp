@@ -55,7 +55,12 @@ enum class NegativeExpansionShift {
   ComovingWithTangential,
   /// Like `Comoving`, but replace the rigid rotation by the rotation of the
   /// horizon generators of a boosted black hole
-  ComovingWithBoostedTangential
+  ComovingWithBoostedTangential,
+  /// Like `Comoving`, but impose the tangential part of the shift of the
+  /// solution in the comoving frame of the black hole, plus the deviation of
+  /// the rotation parameters from their Kerr value in terms of the rotational
+  /// conformal Killing vectors of the horizon
+  ComovingWithConformalTangential
 };
 
 std::ostream& operator<<(std::ostream& os,
@@ -115,6 +120,10 @@ std::ostream& operator<<(std::ostream& os,
  * - `SolutionShift: ComovingWithBoostedTangential`: like `Comoving`, but
  *   replace the rigid rotation by the rotation of the horizon generators of a
  *   boosted black hole.
+ * - `SolutionShift: ComovingWithConformalTangential`: like `Comoving`, but
+ *   impose the tangential shift of the solution, plus the deviation of the
+ *   rotation parameters from their Kerr value in terms of the rotational
+ *   conformal Killing vectors of the horizon.
  *
  * \note When negative-expansion boundary conditions are selected, the Kerr
  * solution gets evaluated at every boundary-condition application. This may
@@ -248,6 +257,47 @@ std::ostream& operator<<(std::ostream& os,
  * of the excision surface, so that it is at rest in the comoving frame, e.g.
  * $v^i = \Omega_0\times c + \dot{a}\,c + v_0$ for a black hole in a binary
  * (see `Xcts::AnalyticData::Binary`).
+ *
+ * ### Kerr tangential shift with a conformal rotation offset
+ * With `SolutionShift: ComovingWithConformalTangential`, the negative-expansion
+ * corrections are those of `SolutionShift: Comoving`, and the rigid rotation
+ * $\epsilon_{ijk}\Omega^j x^k$ in ($\ref{eq:ah_beta}$) is replaced by
+ *
+ * \begin{equation}
+ * P^i{}_j \left(\beta_\mathrm{Kerr}^j + v^j
+ *   + \frac{1}{\gamma} L^j{}_k (\Omega^k - \Omega_\mathrm{Kerr}^k)\right),
+ * \qquad P^i{}_j = \delta^i_j - s^i s_j,
+ * \end{equation}
+ *
+ * where $s^i$ is the unit normal of the excision surface with respect to the
+ * Kerr metric, $v^i$ the boost velocity of the Kerr solution (as for
+ * `ComovingWithBoostedTangential`), $\gamma = 1/\sqrt{1-v^2}$,
+ * $\boldsymbol{\Omega}_\mathrm{Kerr} = -\boldsymbol{\chi}/(2r_+)$ the Kerr
+ * value of the rotation parameters, and $L^i{}_j$ the rotational conformal
+ * Killing vectors of the horizon of the Kerr solution computed by
+ * `Xcts::horizon_rotation_generators`. The first two terms are the tangential
+ * shift of the Kerr solution in the comoving frame of the black hole. The last
+ * term imposes the deviation of the rotation parameters from their Kerr value,
+ * e.g. the orbital frame rotation of a binary or the corrections of a spin
+ * control loop, as a conformal Killing vector of the horizon.
+ *
+ * - For $\boldsymbol{\Omega} = \boldsymbol{\Omega}_\mathrm{Kerr}$, the Kerr
+ *   solution satisfies the shift condition on any excision surface, inside
+ *   the horizon or on it, since the orthogonal and tangential parts recombine
+ *   to the comoving shift of the solution.
+ * - On the horizon of the Kerr solution, the tangential shift of the solution
+ *   is $\gamma^{-1} L^i{}_j \Omega_\mathrm{Kerr}^j$, so the condition reduces
+ *   to imposing $\gamma^{-1} L^i{}_j \Omega^j$ for every $\boldsymbol{\Omega}$.
+ *   This is a conformal Killing vector of the horizon, i.e. the outgoing null
+ *   rays have no shear there, and a Killing vector for
+ *   $\boldsymbol{\Omega} \parallel \boldsymbol{\chi}$.
+ * - The rotation parameters enter linearly and keep their rest-frame meaning.
+ * - All terms only depend on the Kerr solution and the rotation parameters, so
+ *   the linearized boundary condition is the same as for `Comoving`.
+ *
+ * The comoving frame of the tangential shift is the one of the uniform boost
+ * $v^i$, not of the full background shift. In a binary, the frame rotation of
+ * the background shift therefore enters only through the rotation parameters.
  */
 template <Xcts::Geometry ConformalGeometry>
 class ApparentHorizon
@@ -315,7 +365,13 @@ class ApparentHorizon
           "Center)' by the rotation of the horizon generators of a black hole "
           "that moves with the boost velocity of the solution, which must be a "
           "'KerrSchild' or 'SphericalKerrSchild' solution. 'Rotation' takes "
-          "its rest-frame value.";
+          "its rest-frame value. 'ComovingWithConformalTangential': like "
+          "'Comoving', but replace the rigid rotation by the tangential shift "
+          "of the solution in the comoving frame of the black hole, plus the "
+          "deviation of 'Rotation' from the Kerr value -chi/(2 r_+) in terms "
+          "of the rotational conformal Killing vectors of the horizon. The "
+          "solution must be a 'KerrSchild' or 'SphericalKerrSchild' solution, "
+          "and 'Rotation' takes its rest-frame value.";
     };
     using options = tmpl::list<Solution, SolutionShift>;
     static constexpr Options::String help =

@@ -24,5 +24,6 @@ target_link_libraries(
   LinearOperators
   Utilities
   XctsBoundaryConditions
+  XctsPointwiseFunctions
   XctsSolutions
   )

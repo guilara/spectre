@@ -3,9 +3,11 @@
 
 #include "Framework/TestingFramework.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <numbers>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -47,6 +49,7 @@
 #include "PointwiseFunctions/GeneralRelativity/KerrHorizon.hpp"
 #include "PointwiseFunctions/InitialDataUtilities/InitialGuess.hpp"
 #include "PointwiseFunctions/SpecialRelativity/LorentzContractionMatrix.hpp"
+#include "PointwiseFunctions/Xcts/HorizonConformalRotation.hpp"
 #include "Utilities/GetOutput.hpp"
 #include "Utilities/ProtocolHelpers.hpp"
 #include "Utilities/Serialization/RegisterDerivedClassesWithCharm.hpp"
@@ -693,61 +696,33 @@ void test_consistency_with_kerr(
   }
 }
 
-// With `ComovingWithBoostedTangential` the rigid rotation Omega x r is replaced
-// by the rotation of the horizon generators of a black hole that moves with
-// the boost velocity v of the negative-expansion solution,
-//   R = [zeta - (1 - 1/gamma) (n.zeta) n] / (gamma (1 - v.(Omega x r)))
-// with zeta = Omega x [r + (gamma - 1) (n.r) n], gamma = 1 / sqrt(1 - v^2) and
-// n = v/|v|. Everything else is the same as with `Comoving`.
-void test_boosted_rotation() {
-  INFO("Boosted rotation of the horizon generators");
-  const double mass = 0.45;
-  const std::array<double, 3> center{{8., 0., 0.}};
-  const std::array<double, 3> dimensionless_spin{{0., 0., 0.8}};
-  const double r_plus =
-      mass * (1. + sqrt(1. - dot(dimensionless_spin, dimensionless_spin)));
-  const std::array<double, 3> rotation = -0.5 * dimensionless_spin / r_plus;
-  // An affine background shift beta = A x + b, as for a binary with orbital
-  // angular velocity, expansion and linear velocity. The black hole moves with
-  // the background shift at its center, v = A center + b.
-  const double orbital_angular_velocity = 0.05;
-  const double expansion = 0.01;
-  const std::array<double, 3> linear_velocity{{0.1, -0.3, 0.2}};
-  std::array<std::array<double, 3>, 3> affine_matrix{};
-  affine_matrix[0] = {{expansion, -orbital_angular_velocity, 0.}};
-  affine_matrix[1] = {{orbital_angular_velocity, expansion, 0.}};
-  affine_matrix[2] = {{0., 0., expansion}};
-  std::array<double, 3> velocity = linear_velocity;
-  for (size_t i = 0; i < 3; ++i) {
-    for (size_t j = 0; j < 3; ++j) {
-      gsl::at(velocity, i) +=
-          gsl::at(gsl::at(affine_matrix, i), j) * gsl::at(center, j);
-    }
-  }
-  const double speed = magnitude(velocity);
-  const double lorentz_factor = 1. / sqrt(1. - square(speed));
-  const std::array<double, 3> direction_of_motion = velocity / speed;
-  CAPTURE(velocity);
-  // The negative-expansion solution is boosted with the velocity of the black
-  // hole. The conformal background is the unboosted solution.
-  const KerrSchild boosted_solution{
-      mass, dimensionless_spin, std::array<double, 3>{{0., 0., 0.}}, velocity};
-  const KerrSchild solution{mass, dimensionless_spin,
-                            std::array<double, 3>{{0., 0., 0.}}};
-
-  // The Lorentz-contracted surface of constant Kerr-Schild radius
-  // r = 0.9 r_+ of the boosted solution, which lies inside its horizon. In the
-  // rest frame (spin along z) it is the spheroid
-  //   X = (R sin(theta) cos(phi), R sin(theta) sin(phi), r cos(theta))
-  // with R = sqrt(r^2 + a^2), and in the lab frame x = Lambda^-1 X.
+// Points, unnormalized face normal and its derivative on the Lorentz-contracted
+// surface of constant Kerr-Schild radius r = radius_factor * r_+ of a Kerr
+// black hole that moves with `velocity`. In the rest frame (spin along z) the
+// surface is the spheroid
+//   X = (R sin(theta) cos(phi), R sin(theta) sin(phi), r cos(theta))
+// with R = sqrt(r^2 + a^2), and in the lab frame x = Lambda^-1 X. The
+// unnormalized face normal points into the excised region:
+//   N_i = -Lambda^j_i G_j with G = r^2 X + a^2 Z e_z,
+// which is proportional to the gradient of the Kerr-Schild radius r(Lambda x).
+// Its derivative follows from dr/dX_l = G_l / (r (2 r^2 - |X|^2 + a^2)) and
+//   dG_j/dX_l = 2 r (dr/dX_l) X_j + r^2 delta_jl + a^2 delta_jz delta_lz.
+std::tuple<tnsr::I<DataVector, 3>, tnsr::i<DataVector, 3>,
+           tnsr::ij<DataVector, 3>>
+contracted_kerr_surface(const double mass,
+                        const std::array<double, 3>& dimensionless_spin,
+                        const std::array<double, 3>& velocity,
+                        const double radius_factor, const size_t num_points) {
+  REQUIRE(dimensionless_spin[0] == 0.);
+  REQUIRE(dimensionless_spin[1] == 0.);
   const double spin_parameter = mass * magnitude(dimensionless_spin);
-  const double ks_radius = 0.9 * r_plus;
+  const double r_plus = mass + sqrt(square(mass) - square(spin_parameter));
+  const double ks_radius = radius_factor * r_plus;
   const double embedding_radius =
       sqrt(square(ks_radius) + square(spin_parameter));
   const auto contraction = sr::lorentz_contraction_matrix(velocity);
   const auto inverse_contraction =
       sr::inverse_lorentz_contraction_matrix(velocity);
-  const size_t num_points = 30;
   tnsr::I<DataVector, 3> rest_frame_surface{num_points};
   for (size_t p = 0; p < num_points; ++p) {
     // Fibonacci points in the spheroidal angles
@@ -766,12 +741,6 @@ void test_boosted_rotation() {
           inverse_contraction.get(i, j) * rest_frame_surface.get(j);
     }
   }
-  // Unnormalized face normal, pointing into the excised region:
-  //   N_i = -Lambda^j_i G_j with G = r^2 X + a^2 Z e_z,
-  // which is proportional to the gradient of the Kerr-Schild radius r(Lambda
-  // x). Its derivative follows from dr/dX_l = G_l / (r (2 r^2 - |X|^2 + a^2))
-  // and
-  //   dG_j/dX_l = 2 r (dr/dX_l) X_j + r^2 delta_jl + a^2 delta_jz delta_lz.
   tnsr::I<DataVector, 3> gradient_direction = rest_frame_surface;
   for (size_t i = 0; i < 3; ++i) {
     gradient_direction.get(i) *= square(ks_radius);
@@ -815,6 +784,60 @@ void test_boosted_rotation() {
       }
     }
   }
+  return {std::move(x_centered), std::move(unnormalized_face_normal),
+          std::move(deriv_unnormalized_face_normal)};
+}
+
+// With `ComovingWithBoostedTangential` the rigid rotation Omega x r is replaced
+// by the rotation of the horizon generators of a black hole that moves with
+// the boost velocity v of the negative-expansion solution,
+//   R = [zeta - (1 - 1/gamma) (n.zeta) n] / (gamma (1 - v.(Omega x r)))
+// with zeta = Omega x [r + (gamma - 1) (n.r) n], gamma = 1 / sqrt(1 - v^2) and
+// n = v/|v|. Everything else is the same as with `Comoving`.
+void test_boosted_rotation() {
+  INFO("Boosted rotation of the horizon generators");
+  const double mass = 0.45;
+  const std::array<double, 3> center{{8., 0., 0.}};
+  const std::array<double, 3> dimensionless_spin{{0., 0., 0.8}};
+  const double r_plus =
+      mass * (1. + sqrt(1. - dot(dimensionless_spin, dimensionless_spin)));
+  const std::array<double, 3> rotation = -0.5 * dimensionless_spin / r_plus;
+  // An affine background shift beta = A x + b, as for a binary with orbital
+  // angular velocity, expansion and linear velocity. The black hole moves with
+  // the background shift at its center, v = A center + b.
+  const double orbital_angular_velocity = 0.05;
+  const double expansion = 0.01;
+  const std::array<double, 3> linear_velocity{{0.1, -0.3, 0.2}};
+  std::array<std::array<double, 3>, 3> affine_matrix{};
+  affine_matrix[0] = {{expansion, -orbital_angular_velocity, 0.}};
+  affine_matrix[1] = {{orbital_angular_velocity, expansion, 0.}};
+  affine_matrix[2] = {{0., 0., expansion}};
+  std::array<double, 3> velocity = linear_velocity;
+  for (size_t i = 0; i < 3; ++i) {
+    for (size_t j = 0; j < 3; ++j) {
+      gsl::at(velocity, i) +=
+          gsl::at(gsl::at(affine_matrix, i), j) * gsl::at(center, j);
+    }
+  }
+  const double speed = magnitude(velocity);
+  const double lorentz_factor = 1. / sqrt(1. - square(speed));
+  const std::array<double, 3> direction_of_motion = velocity / speed;
+  CAPTURE(velocity);
+  // The negative-expansion solution is boosted with the velocity of the black
+  // hole. The conformal background is the unboosted solution.
+  const KerrSchild boosted_solution{
+      mass, dimensionless_spin, std::array<double, 3>{{0., 0., 0.}}, velocity};
+  const KerrSchild solution{mass, dimensionless_spin,
+                            std::array<double, 3>{{0., 0., 0.}}};
+
+  const size_t num_points = 30;
+  // The contracted surface r = 0.9 r_+ of the boosted solution, inside its
+  // horizon
+  const auto surface = contracted_kerr_surface(mass, dimensionless_spin,
+                                               velocity, 0.9, num_points);
+  const auto& x_centered = std::get<0>(surface);
+  const auto& unnormalized_face_normal = std::get<1>(surface);
+  const auto& deriv_unnormalized_face_normal = std::get<2>(surface);
   auto x = x_centered;
   for (size_t i = 0; i < 3; ++i) {
     x.get(i) += gsl::at(center, i);
@@ -984,6 +1007,182 @@ void test_boosted_rotation() {
   }
 }
 
+// With `ComovingWithConformalTangential` the tangential shift is
+//   P [beta_Kerr + v + gamma^-1 L (Omega - Omega_Kerr)],
+// so for Omega = Omega_Kerr the boosted Kerr data satisfy the shift condition
+// on any excision surface, also inside the horizon, where neither the rigid
+// rotation nor the boosted rotation of the horizon generators are consistent
+// with the Kerr solution
+void test_conformal_tangential(const std::array<double, 3>& velocity) {
+  INFO("Kerr tangential shift with a conformal rotation offset");
+  const double mass = 0.45;
+  const std::array<double, 3> center{{8., 0., 0.}};
+  const std::array<double, 3> dimensionless_spin{{0., 0., 0.8}};
+  const double r_plus =
+      mass * (1. + sqrt(1. - dot(dimensionless_spin, dimensionless_spin)));
+  const std::array<double, 3> kerr_rotation =
+      -0.5 * dimensionless_spin / r_plus;
+  CAPTURE(velocity);
+  const KerrSchild solution{mass, dimensionless_spin,
+                            std::array<double, 3>{{0., 0., 0.}}, velocity};
+
+  const size_t num_points = 30;
+  const auto surface = contracted_kerr_surface(mass, dimensionless_spin,
+                                               velocity, 0.9, num_points);
+  const auto& x_centered = std::get<0>(surface);
+  const auto& unnormalized_face_normal = std::get<1>(surface);
+  const auto& deriv_unnormalized_face_normal = std::get<2>(surface);
+  auto x = x_centered;
+  for (size_t i = 0; i < 3; ++i) {
+    x.get(i) += gsl::at(center, i);
+  }
+  // The conformal data of the boosted Kerr solution
+  const auto background_fields = solution.variables(
+      x_centered,
+      tmpl::list<
+          Tags::InverseConformalMetric<DataVector, 3, Frame::Inertial>,
+          Tags::ConformalChristoffelSecondKind<DataVector, 3, Frame::Inertial>,
+          gr::Tags::TraceExtrinsicCurvature<DataVector>,
+          Tags::ShiftBackground<DataVector, 3, Frame::Inertial>,
+          Tags::LongitudinalShiftBackgroundMinusDtConformalMetric<
+              DataVector, 3, Frame::Inertial>,
+          Tags::ConformalFactorMinusOne<DataVector>,
+          Tags::LapseTimesConformalFactorMinusOne<DataVector>,
+          Tags::ShiftExcess<DataVector, 3, Frame::Inertial>>{});
+  const auto& inv_conformal_metric =
+      get<Tags::InverseConformalMetric<DataVector, 3, Frame::Inertial>>(
+          background_fields);
+  const auto& expected_shift_excess =
+      get<Tags::ShiftExcess<DataVector, 3, Frame::Inertial>>(background_fields);
+  const auto face_normal_magnitude =
+      magnitude(unnormalized_face_normal, inv_conformal_metric);
+  auto face_normal = unnormalized_face_normal;
+  for (size_t i = 0; i < 3; ++i) {
+    face_normal.get(i) /= get(face_normal_magnitude);
+  }
+  // The problem is posed in the comoving frame of the black hole: adding the
+  // velocity to the background shift leaves the expected shift excess
+  // unchanged (see `test_consistency_with_kerr`)
+  auto shift_background =
+      get<Tags::ShiftBackground<DataVector, 3, Frame::Inertial>>(
+          background_fields);
+  for (size_t i = 0; i < 3; ++i) {
+    shift_background.get(i) += gsl::at(velocity, i);
+  }
+
+  using SurfaceVars = Variables<tmpl::list<
+      Tags::ConformalFactorMinusOne<DataVector>,
+      Tags::LapseTimesConformalFactorMinusOne<DataVector>,
+      Tags::ShiftExcess<DataVector, 3, Frame::Inertial>,
+      ::Tags::NormalDotFlux<Tags::ConformalFactorMinusOne<DataVector>>,
+      ::Tags::NormalDotFlux<
+          Tags::LapseTimesConformalFactorMinusOne<DataVector>>,
+      ::Tags::NormalDotFlux<
+          Tags::ShiftExcess<DataVector, 3, Frame::Inertial>>>>;
+  const tnsr::i<DataVector, 3> deriv_conformal_factor{
+      num_points, std::numeric_limits<double>::signaling_NaN()};
+  const tnsr::i<DataVector, 3> deriv_lapse_times_conformal_factor{
+      num_points, std::numeric_limits<double>::signaling_NaN()};
+  const tnsr::iJ<DataVector, 3> deriv_shift_excess{
+      num_points, std::numeric_limits<double>::signaling_NaN()};
+  const auto apply_horizon = [&](const std::array<double, 3>& rotation,
+                                 const NegativeExpansionShift shift) {
+    const ApparentHorizon<Xcts::Geometry::Curved> horizon{
+        center, rotation, std::nullopt,
+        std::make_optional(
+            ApparentHorizon<Xcts::Geometry::Curved>::NegativeExpansionOptions{
+                std::make_unique<KerrSchild>(solution), shift})};
+    // The condition on the conformal factor reads the normal flux of the
+    // shift excess, which is set to zero here
+    SurfaceVars vars{num_points, 0.};
+    get<Tags::ConformalFactorMinusOne<DataVector>>(vars) =
+        get<Tags::ConformalFactorMinusOne<DataVector>>(background_fields);
+    get<Tags::LapseTimesConformalFactorMinusOne<DataVector>>(vars) =
+        get<Tags::LapseTimesConformalFactorMinusOne<DataVector>>(
+            background_fields);
+    horizon.apply(
+        make_not_null(&get<Tags::ConformalFactorMinusOne<DataVector>>(vars)),
+        make_not_null(
+            &get<Tags::LapseTimesConformalFactorMinusOne<DataVector>>(vars)),
+        make_not_null(
+            &get<Tags::ShiftExcess<DataVector, 3, Frame::Inertial>>(vars)),
+        make_not_null(&get<::Tags::NormalDotFlux<
+                          Tags::ConformalFactorMinusOne<DataVector>>>(vars)),
+        make_not_null(
+            &get<::Tags::NormalDotFlux<
+                Tags::LapseTimesConformalFactorMinusOne<DataVector>>>(vars)),
+        make_not_null(
+            &get<::Tags::NormalDotFlux<
+                Tags::ShiftExcess<DataVector, 3, Frame::Inertial>>>(vars)),
+        deriv_conformal_factor, deriv_lapse_times_conformal_factor,
+        deriv_shift_excess, face_normal, deriv_unnormalized_face_normal,
+        face_normal_magnitude, x,
+        get<gr::Tags::TraceExtrinsicCurvature<DataVector>>(background_fields),
+        shift_background,
+        get<Tags::LongitudinalShiftBackgroundMinusDtConformalMetric<
+            DataVector, 3, Frame::Inertial>>(background_fields),
+        inv_conformal_metric,
+        get<Tags::ConformalChristoffelSecondKind<DataVector, 3,
+                                                 Frame::Inertial>>(
+            background_fields));
+    return vars;
+  };
+  const auto max_difference = [](const tnsr::I<DataVector, 3>& a,
+                                 const tnsr::I<DataVector, 3>& b) {
+    double result = 0.;
+    for (size_t i = 0; i < 3; ++i) {
+      result = std::max(result, max(abs(a.get(i) - b.get(i))));
+    }
+    return result;
+  };
+
+  // With the Kerr value of the rotation parameters the imposed shift is the
+  // one of the Kerr solution
+  const auto conformal_vars = apply_horizon(
+      kerr_rotation, NegativeExpansionShift::ComovingWithConformalTangential);
+  const auto& conformal_shift_excess =
+      get<Tags::ShiftExcess<DataVector, 3, Frame::Inertial>>(conformal_vars);
+  CHECK_ITERABLE_APPROX(conformal_shift_excess, expected_shift_excess);
+  // The rigid and the boosted rotation are not consistent with the Kerr
+  // solution inside its horizon, so the test is not void
+  for (const auto shift :
+       {NegativeExpansionShift::Comoving,
+        NegativeExpansionShift::ComovingWithBoostedTangential}) {
+    CAPTURE(shift);
+    const auto vars = apply_horizon(kerr_rotation, shift);
+    CHECK(max_difference(
+              get<Tags::ShiftExcess<DataVector, 3, Frame::Inertial>>(vars),
+              expected_shift_excess) > 1.e-3);
+    // The other boundary conditions are the same as with
+    // `ComovingWithConformalTangential`
+    CHECK_ITERABLE_APPROX(
+        get<::Tags::NormalDotFlux<Tags::ConformalFactorMinusOne<DataVector>>>(
+            vars),
+        get<::Tags::NormalDotFlux<Tags::ConformalFactorMinusOne<DataVector>>>(
+            conformal_vars));
+  }
+
+  // A deviation of the rotation parameters from their Kerr value adds the
+  // conformal rotation gamma^-1 L (Omega - Omega_Kerr). It is tangent to the
+  // contracted surfaces of constant Kerr-Schild radius, so the projection
+  // doesn't change it.
+  const std::array<double, 3> rotation_offset{{0.02, -0.01, 0.03}};
+  const auto offset_vars =
+      apply_horizon(kerr_rotation + rotation_offset,
+                    NegativeExpansionShift::ComovingWithConformalTangential);
+  const auto& offset_shift_excess =
+      get<Tags::ShiftExcess<DataVector, 3, Frame::Inertial>>(offset_vars);
+  const auto expected_offset = Xcts::horizon_conformal_rotation(
+      x_centered, rotation_offset, mass, dimensionless_spin, velocity,
+      Xcts::HorizonCoordinates::KerrSchild);
+  tnsr::I<DataVector, 3> offset{num_points};
+  for (size_t i = 0; i < 3; ++i) {
+    offset.get(i) = offset_shift_excess.get(i) - conformal_shift_excess.get(i);
+  }
+  CHECK(max(abs(get<0>(expected_offset))) > 1.e-4);
+  CHECK_ITERABLE_APPROX(offset, expected_offset);
+}
+
 // `ComovingWithBoostedTangential` takes the velocity from a Kerr solution
 void test_boosted_rotation_requires_kerr() {
   INFO("Boosted rotation requires a Kerr solution");
@@ -998,6 +1197,16 @@ void test_boosted_rotation_requires_kerr() {
       Catch::Matchers::ContainsSubstring(
           "so the solution must be a 'KerrSchild' or 'SphericalKerrSchild' "
           "solution"));
+  CHECK_THROWS_WITH(
+      (Horizon{{{0., 0., 0.}},
+               {{0., 0., 0.}},
+               std::nullopt,
+               std::make_optional(Horizon::NegativeExpansionOptions{
+                   std::make_unique<Xcts::Solutions::Flatness>(),
+                   NegativeExpansionShift::ComovingWithConformalTangential})}),
+      Catch::Matchers::ContainsSubstring(
+          "'SolutionShift: ComovingWithConformalTangential' takes the "
+          "parameters of the black hole from the negative-expansion solution"));
   // Other modes don't need a Kerr solution
   CHECK_NOTHROW((Horizon{{{0., 0., 0.}},
                          {{0., 0., 0.}},
@@ -1084,6 +1293,11 @@ SPECTRE_TEST_CASE("Unit.Xcts.BoundaryConditions.ApparentHorizon",
   CHECK(TestHelpers::test_creation<NegativeExpansionShift>(
             "ComovingWithBoostedTangential") ==
         NegativeExpansionShift::ComovingWithBoostedTangential);
+  CHECK(get_output(NegativeExpansionShift::ComovingWithConformalTangential) ==
+        "ComovingWithConformalTangential");
+  CHECK(TestHelpers::test_creation<NegativeExpansionShift>(
+            "ComovingWithConformalTangential") ==
+        NegativeExpansionShift::ComovingWithConformalTangential);
   test_with_random_values();
   using enum NegativeExpansionShift;
   test_consistency_with_kerr(false, false, None);
@@ -1096,7 +1310,16 @@ SPECTRE_TEST_CASE("Unit.Xcts.BoundaryConditions.ApparentHorizon",
   test_consistency_with_kerr(true, true, ComovingWithTangential);
   test_consistency_with_kerr(true, false, ComovingWithBoostedTangential);
   test_consistency_with_kerr(true, true, ComovingWithBoostedTangential);
+  test_consistency_with_kerr(true, false, ComovingWithConformalTangential);
+  test_consistency_with_kerr(true, true, ComovingWithConformalTangential);
   test_boosted_rotation();
+  // The velocity of a black hole in a binary-like background, and large
+  // velocities along, orthogonal to, and at a generic angle to the spin
+  test_conformal_tangential({{0.18, 0.1, 0.2}});
+  test_conformal_tangential({{0., 0., 0.9}});
+  test_conformal_tangential({{0.9, 0., 0.}});
+  test_conformal_tangential(0.9 * std::numbers::inv_sqrt3 *
+                            std::array<double, 3>{{1., -1., 1.}});
   test_boosted_rotation_requires_kerr();
 }
 
