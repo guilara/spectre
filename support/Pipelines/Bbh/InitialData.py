@@ -73,9 +73,10 @@ def orbital_horizon_rotation(
     parameters ('Rotation' of the 'ApparentHorizon' boundary condition), which
     otherwise only contain the spin of the black hole.
 
-    - With the tangential shift of the negative-expansion solution
-      ('ComovingWithTangential'), the orbital frame rotation is already
-      contained in the comoving shift of the solution, so the term is zero.
+    The comoving shift of the negative-expansion solution is the shift of the
+    solution plus its velocity, so it never contains the orbital frame
+    rotation, not even with 'ComovingWithTangential'.
+
     - With 'ComovingWithConformalTangential', the rotation parameters are rates
       per rest-frame time of the black hole, and the boundary condition divides
       them by the Lorentz factor gamma of its velocity. The orbital frame
@@ -94,8 +95,6 @@ def orbital_horizon_rotation(
     """
     if not negative_expansion_bc:
         return orbital_angular_velocity
-    if solution_shift == "ComovingWithTangential":
-        return 0.0
     if solution_shift == "ComovingWithConformalTangential":
         velocity = np.asarray(velocity, dtype=float)
         return orbital_angular_velocity / np.sqrt(
@@ -484,10 +483,10 @@ def generate_id(
         impose the orthogonal part of the comoving shift.
         'ComovingWithTangential': impose the full comoving shift, including
         its tangential part. The tangential part includes the frame dragging
-        of the spinning solutions and the orbital frame rotation, so the
-        horizon rotation starts at zero (unless 'horizon_rotation_a/b' are
-        given) and the orbital angular velocity is not added to it. This may
-        be useful for highly boosted, spinning black holes.
+        of the spinning solutions, so the spin part of the horizon rotation
+        starts at zero (unless 'horizon_rotation_a/b' are given). The orbital
+        angular velocity is added to it as for 'Comoving'. This may be useful
+        for highly boosted, spinning black holes.
         'ComovingWithBoostedTangential': like 'Comoving', but the rigid
         horizon rotation is replaced by the rotation of the horizon generators
         of a black hole moving with the background shift at its center
@@ -837,21 +836,21 @@ def generate_id(
     default="Comoving",
     show_default=True,
     help=(
-        "How the shift of the boosted Kerr solutions is imposed at the "
-        "excisions with the negative expansion boundary condition. "
-        "'Comoving': impose the orthogonal part of the comoving shift. "
-        "'ComovingWithTangential': impose the full comoving shift, including "
-        "its tangential part. The latter includes the frame dragging of the "
-        "spinning solutions, so the initial horizon rotation is zero and the "
-        "orbital angular velocity is not added to it. May be useful for highly "
-        "boosted, spinning black holes. 'ComovingWithBoostedTangential': like "
-        "'Comoving', but the rigid horizon rotation is replaced by the "
-        "rotation of the horizon generators of a black hole moving with the "
-        "background shift at its center. 'ComovingWithConformalTangential': "
-        "like 'Comoving', but the rigid horizon rotation is replaced by the "
-        "tangential comoving shift of the solutions, plus the deviation of "
-        "the horizon rotation from the Kerr value in terms of the rotational "
-        "conformal Killing vectors of the horizons."
+        "How the shift of the boosted Kerr solutions is imposed at the"
+        " excisions with the negative expansion boundary condition. 'Comoving':"
+        " impose the orthogonal part of the comoving shift."
+        " 'ComovingWithTangential': impose the full comoving shift, including"
+        " its tangential part. The latter includes the frame dragging of the"
+        " spinning solutions, so the spin part of the initial horizon rotation"
+        " is zero. May be useful for highly boosted, spinning black holes."
+        " 'ComovingWithBoostedTangential': like 'Comoving', but the rigid"
+        " horizon rotation is replaced by the rotation of the horizon"
+        " generators of a black hole moving with the background shift at its"
+        " center. 'ComovingWithConformalTangential': like 'Comoving', but the"
+        " rigid horizon rotation is replaced by the tangential comoving shift"
+        " of the solutions, plus the deviation of the horizon rotation from the"
+        " Kerr value in terms of the rotational conformal Killing vectors of"
+        " the horizons."
     ),
 )
 @click.option(

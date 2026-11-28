@@ -139,8 +139,8 @@ def control_id(
         'ComovingWithBoostedTangential' or 'ComovingWithConformalTangential'.
         With
         'ComovingWithTangential', the tangential part of the comoving shift of
-        the solutions includes the frame dragging of the spin, so the horizon
-        rotation acts as a correction around zero.
+        the solutions includes the frame dragging of the spin, so the spin part
+        of the horizon rotation acts as a correction around zero.
     """
 
     assert (

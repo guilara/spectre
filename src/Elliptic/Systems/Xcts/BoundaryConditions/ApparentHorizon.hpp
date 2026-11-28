@@ -161,32 +161,38 @@ std::ostream& operator<<(std::ostream& os,
  * ### Comoving shift of the negative-expansion solution
  * A boosted Kerr solution is not stationary in the inertial frame: its
  * spatial metric moves with the black hole, so $\partial_t\gamma_{ij} \neq 0$
- * there. Its spatial metric is time independent only in the comoving frame,
- * i.e. after adding the background shift. The quasi-equilibrium conditions
- * assume exactly this, so the shift of the Kerr solution must be expressed in
- * the comoving frame for the negative-expansion corrections to be consistent.
+ * there. Its spatial metric is time independent only in the frame that moves
+ * with the black hole. The quasi-equilibrium conditions assume exactly this
+ * near the black hole, so the shift of the Kerr solution must be expressed in
+ * that frame for the negative-expansion corrections to be consistent.
  *
- * With `SolutionShift: Comoving` in the `NegativeExpansion` options, the shift
- * of the Kerr solution is transformed from the inertial frame to the comoving
- * frame in which the XCTS problem is posed,
+ * With `SolutionShift: Comoving` in the `NegativeExpansion` options (and the
+ * other modes except `None`), the shift of the Kerr solution is transformed
+ * from the inertial frame to the comoving frame of the black hole,
  *
  * \begin{equation}
- * \beta_\mathrm{co}^i = \beta_\mathrm{Kerr}^i + \beta_\mathrm{background}^i,
+ * \beta_\mathrm{co}^i = \beta_\mathrm{Kerr}^i + v^i,
  * \end{equation}
  *
- * evaluated at each point of the excision surface, and
+ * where $v^i$ is the boost velocity of the Kerr solution, and
  * $\beta_\mathrm{co}^i$ replaces $\beta_\mathrm{Kerr}^i$ in
- * ($\ref{eq:ah_epsilon}$). The Kerr solution must then be given in the
- * inertial frame, boosted with the background shift at its center so that it
- * is at rest in the comoving frame. For a single black hole this is its linear
- * velocity, and for a black hole centered at $c$ in a binary it is
+ * ($\ref{eq:ah_epsilon}$). The Kerr solution must therefore be a `KerrSchild`
+ * or `SphericalKerrSchild` solution (the latter cannot be boosted, so
+ * $v^i = 0$). It must be boosted with the background shift at its center so
+ * that it moves with the black hole. For a single black hole this is its
+ * linear velocity, and for a black hole centered at $c$ in a binary it is
  *
  * \begin{equation}
  * \Omega_0\times c + \dot{a}\,c + v_0.
  * \end{equation}
  *
- * The time derivatives of the background are assumed to vanish in the
- * comoving frame.
+ * The remaining part of the background shift, e.g. the orbital rotation and
+ * the expansion $\Omega_0\times(x - c) + \dot{a}\,(x - c)$ of a binary about
+ * the center of the black hole, is not a symmetry of the Kerr solution, so it
+ * does not enter $\beta_\mathrm{co}^i$. Instead, the excision surface is at
+ * rest in the frame of the black hole. The orbital rotation enters only
+ * through the rotation parameters. The time derivatives of the background are
+ * assumed to vanish in the comoving frame.
  *
  * ### Tangential shift of the negative-expansion solution
  * With `SolutionShift: ComovingWithTangential`, the shift of the Kerr solution
@@ -216,12 +222,12 @@ std::ostream& operator<<(std::ostream& os,
  * $\alpha=\alpha_\mathrm{Kerr}$, the imposed shift is $\beta_\mathrm{co}^i$ on
  * the whole surface, while the condition on $\psi$ is satisfied by the Kerr
  * data through the $\Theta_\mathrm{Kerr}$ term. Note that $\tau^i$ includes the
- * rotation of a spinning Kerr solution and the frame rotation of the background
- * shift around the black hole, so the `Rotation` parameters should typically be
- * set to zero in this case (in particular, without adding the orbital angular
- * velocity). The tangential correction may be useful for highly boosted,
- * spinning black holes: the frame dragging of a boosted Kerr solution, seen in
- * the comoving frame, is not a rigid rotation with the rest-frame value
+ * rotation of a spinning Kerr solution (but not the frame rotation of the
+ * background shift around the black hole), so the `Rotation` parameters should
+ * typically only contain the orbital angular velocity in this case. The
+ * tangential correction may be useful for highly boosted, spinning black holes:
+ * the frame dragging of a boosted Kerr solution, seen in the comoving frame, is
+ * not a rigid rotation with the rest-frame value
  * $-\boldsymbol{\chi}/(2r_+)$, but it is imposed exactly through
  * $\tau^i$.
  *
@@ -295,9 +301,10 @@ std::ostream& operator<<(std::ostream& os,
  * - All terms only depend on the Kerr solution and the rotation parameters, so
  *   the linearized boundary condition is the same as for `Comoving`.
  *
- * The comoving frame of the tangential shift is the one of the uniform boost
- * $v^i$, not of the full background shift. In a binary, the frame rotation of
- * the background shift therefore enters only through the rotation parameters.
+ * As for $\epsilon$, the comoving frame of the tangential shift is the one of
+ * the uniform boost $v^i$, not of the full background shift. In a binary, the
+ * frame rotation of the background shift therefore enters only through the
+ * rotation parameters.
  */
 template <Xcts::Geometry ConformalGeometry>
 class ApparentHorizon
@@ -350,16 +357,17 @@ class ApparentHorizon
           "How the shift of the solution is imposed at the excision surface. "
           "'None': impose the orthogonal part of the shift of the solution as "
           "given. 'Comoving': transform the shift of the solution from the "
-          "inertial frame to the comoving frame, i.e. add the background shift "
-          "to it, before imposing its orthogonal part. The solution must be "
-          "boosted with the background shift at its center (e.g. the linear "
-          "velocity of a single black hole), so that it is at rest in the "
-          "comoving frame. 'ComovingWithTangential': like 'Comoving', but "
-          "impose the full comoving shift of the solution, including its "
-          "tangential part. The tangential part includes the rotation of a "
-          "spinning solution and the frame rotation of the background shift, "
-          "so set 'Rotation' to zero (without the orbital angular velocity) "
-          "unless an additional rotation is intended. May be useful for highly "
+          "inertial frame to the comoving frame of the black hole, i.e. add "
+          "the boost velocity of the solution to it, before imposing its "
+          "orthogonal part. The solution must be a 'KerrSchild' or "
+          "'SphericalKerrSchild' solution, boosted with the background shift "
+          "at its center (e.g. the linear velocity of a single black hole). "
+          "This also applies to the following modes. "
+          "'ComovingWithTangential': like 'Comoving', but impose the full "
+          "comoving shift of the solution, including its tangential part. The "
+          "tangential part includes the rotation of a spinning solution, so "
+          "set 'Rotation' to the orbital angular velocity only, unless an "
+          "additional rotation is intended. May be useful for highly "
           "boosted, spinning black holes. 'ComovingWithBoostedTangential': "
           "like 'Comoving', but replace the rigid rotation 'Omega x (r - "
           "Center)' by the rotation of the horizon generators of a black hole "
@@ -539,7 +547,6 @@ class ApparentHorizon
           domain::Tags::UnnormalizedFaceNormal<3, Frame::Inertial>>,
       domain::Tags::Coordinates<3, Frame::Inertial>,
       gr::Tags::TraceExtrinsicCurvature<DataVector>,
-      Tags::ShiftBackground<DataVector, 3, Frame::Inertial>,
       Tags::LongitudinalShiftBackgroundMinusDtConformalMetric<DataVector, 3,
                                                               Frame::Inertial>,
       Tags::ConformalFactorMinusOne<DataVector>,
@@ -573,7 +580,6 @@ class ApparentHorizon
       const Scalar<DataVector>& face_normal_magnitude,
       const tnsr::I<DataVector, 3>& x,
       const Scalar<DataVector>& extrinsic_curvature_trace,
-      const tnsr::I<DataVector, 3>& shift_background,
       const tnsr::II<DataVector, 3>& longitudinal_shift_background,
       const Scalar<DataVector>& conformal_factor_minus_one,
       const Scalar<DataVector>& lapse_times_conformal_factor_minus_one,
@@ -599,7 +605,6 @@ class ApparentHorizon
       const Scalar<DataVector>& face_normal_magnitude,
       const tnsr::I<DataVector, 3>& x,
       const Scalar<DataVector>& extrinsic_curvature_trace,
-      const tnsr::I<DataVector, 3>& shift_background,
       const tnsr::II<DataVector, 3>& longitudinal_shift_background,
       const Scalar<DataVector>& conformal_factor_minus_one,
       const Scalar<DataVector>& lapse_times_conformal_factor_minus_one,

@@ -98,6 +98,24 @@ std::optional<KerrParameters> kerr_parameters(
   }
   return std::nullopt;
 }
+
+// The velocity of the black hole, i.e. the boost velocity of the
+// negative-expansion solution. It transforms the shift of the solution to the
+// comoving frame of the black hole with all `SolutionShift` modes except
+// `None`, for which it is zero.
+std::array<double, 3> black_hole_velocity(
+    const elliptic::analytic_data::InitialGuess& solution,
+    const NegativeExpansionShift negative_expansion_shift) {
+  if (negative_expansion_shift == NegativeExpansionShift::None) {
+    return {{0., 0., 0.}};
+  }
+  const auto kerr = kerr_parameters(solution);
+  ASSERT(kerr.has_value(),
+         "The negative-expansion solution must be a 'KerrSchild' or "
+         "'SphericalKerrSchild' solution. This is checked when the boundary "
+         "condition is constructed.");
+  return kerr->velocity;
+}
 }  // namespace
 
 template <Xcts::Geometry ConformalGeometry>
@@ -114,18 +132,16 @@ ApparentHorizon<ConformalGeometry>::ApparentHorizon(
   if (negative_expansion.has_value()) {
     solution_for_negative_expansion_ = std::move(negative_expansion->solution);
     negative_expansion_shift_ = negative_expansion->shift;
-    if ((negative_expansion_shift_ ==
-             NegativeExpansionShift::ComovingWithBoostedTangential or
-         negative_expansion_shift_ ==
-             NegativeExpansionShift::ComovingWithConformalTangential) and
+    if (negative_expansion_shift_ != NegativeExpansionShift::None and
         not kerr_parameters(*solution_for_negative_expansion_.value())
                 .has_value()) {
       PARSE_ERROR(context,
                   "The 'SolutionShift: "
                       << negative_expansion_shift_
-                      << "' takes the parameters of the black hole from the "
-                         "negative-expansion solution, so the solution must be "
-                         "a 'KerrSchild' or 'SphericalKerrSchild' solution.");
+                      << "' takes the parameters of the black hole (e.g. its "
+                         "velocity) from the negative-expansion solution, so "
+                         "the solution must be a 'KerrSchild' or "
+                         "'SphericalKerrSchild' solution.");
     }
   }
 }
@@ -189,10 +205,13 @@ void normal_gradient_term_curved(
 
 // Compute the expansion Theta = m^ij (D_i s_j - K_ij) and the shift-correction
 // epsilon = shift_orthogonal - lapse of an analytic solution. Also returns the
-// shift of the solution. With `NegativeExpansionShift::Comoving`,
-// `ComovingWithTangential` or `ComovingWithBoostedTangential`, the shift of the
-// solution (given in the inertial frame) is transformed to the comoving frame
-// defined by the background shift, i.e. the background shift is added to it.
+// shift of the solution. With all `NegativeExpansionShift` modes except `None`,
+// the shift of the solution (given in the inertial frame) is transformed to the
+// comoving frame of the black hole, i.e. its velocity v is added to it. The
+// solution, boosted with v, is at rest in this frame. The remaining part of the
+// background shift (e.g. the orbital rotation and the expansion of a binary
+// about the center of the black hole) is not a symmetry of the solution, so it
+// does not enter the shift of the solution.
 //
 // With `ComovingWithTangential`, only the part -lapse of epsilon is returned.
 // The orthogonal part s_i shift^i is then imposed with the normal of the
@@ -205,10 +224,8 @@ void normal_gradient_term_curved(
 // `solution_shift` is instead the tangential shift
 //   P_K [beta_Kerr + v + Delta],
 // where P_K^i_j = delta^i_j - s^i s_j projects with the unit normal of the Kerr
-// metric. Epsilon is computed as with `Comoving`, with the full background
-// shift.
+// metric. Epsilon is computed as with `Comoving`.
 struct ConformalTangentialInput {
-  std::array<double, 3> velocity;
   std::reference_wrapper<const tnsr::I<DataVector, 3>> conformal_offset;
 };
 
@@ -218,8 +235,7 @@ void negative_expansion_quantities(
     const gsl::not_null<tnsr::I<DataVector, 3>*> solution_shift,
     const std::unique_ptr<elliptic::analytic_data::InitialGuess>& solution,
     const NegativeExpansionShift negative_expansion_shift,
-    const tnsr::I<DataVector, 3>& shift_background,
-    const tnsr::I<DataVector, 3>& x,
+    const std::array<double, 3>& velocity, const tnsr::I<DataVector, 3>& x,
     const tnsr::i<DataVector, 3>& conformal_face_normal,
     const Scalar<DataVector>& unnormalized_conformal_face_normal_magnitude,
     const tnsr::ij<DataVector, 3>& deriv_unnormalized_face_normal,
@@ -295,17 +311,11 @@ void negative_expansion_quantities(
     }
   }
   get(*expansion) *= -1.;
-  // Compute epsilon = s_i (shift^i + shift_background^i) - lapse in the
-  // comoving frame, and epsilon = s_i shift^i - lapse otherwise. The background
-  // shift transforms the shift of the solution from the inertial frame to the
-  // comoving frame in which the XCTS problem is posed (e.g. a linear velocity,
-  // or orbital rotation and expansion). Note that the face normal points into
-  // the excised region, n_i = -s_i.
+  // Compute epsilon = s_i (shift^i + v^i) - lapse in the comoving frame of the
+  // black hole, and epsilon = s_i shift^i - lapse with `None` (where v = 0).
+  // Note that the face normal points into the excised region, n_i = -s_i.
   for (size_t i = 0; i < 3; ++i) {
-    solution_shift->get(i) = shift.get(i);
-    if (negative_expansion_shift != NegativeExpansionShift::None) {
-      solution_shift->get(i) += shift_background.get(i);
-    }
+    solution_shift->get(i) = shift.get(i) + gsl::at(velocity, i);
   }
   if (negative_expansion_shift ==
       NegativeExpansionShift::ComovingWithTangential) {
@@ -318,14 +328,12 @@ void negative_expansion_quantities(
   if (negative_expansion_shift ==
           NegativeExpansionShift::ComovingWithConformalTangential and
       conformal_tangential.has_value()) {
-    // Tangential shift P_K [beta_Kerr + v + Delta]. Here the comoving frame is
-    // the one of the uniform boost v, not of the full background shift, so
-    // that the frame rotation of the background enters only through the
-    // rotation parameters (and hence through the conformal Killing vectors).
-    // Use the magnitude buffer for s_j V^j, since it's no longer needed.
+    // Tangential shift P_K [beta_Kerr + v + Delta]. The frame rotation of the
+    // background shift enters only through the rotation parameters (and hence
+    // through the conformal Killing vectors). Use the magnitude buffer for
+    // s_j V^j, since it's no longer needed.
     for (size_t i = 0; i < 3; ++i) {
-      solution_shift->get(i) =
-          shift.get(i) + gsl::at(conformal_tangential->velocity, i) +
+      solution_shift->get(i) +=
           conformal_tangential->conformal_offset.get().get(i);
     }
     DataVector& normal_component = get(face_normal_magnitude);
@@ -494,14 +502,16 @@ void apparent_horizon_impl(
           kerr->dimensionless_spin, kerr->velocity, kerr->coordinates);
     }
     conformal_tangential_input =
-        ConformalTangentialInput{kerr->velocity, std::cref(conformal_offset)};
+        ConformalTangentialInput{std::cref(conformal_offset)};
   }
   if (solution_for_negative_expansion.has_value()) {
     negative_expansion_quantities(
         make_not_null(&expansion_of_solution), make_not_null(&beta_orthogonal),
         make_not_null(&solution_shift), *solution_for_negative_expansion,
-        negative_expansion_shift, shift_background, x, face_normal,
-        face_normal_magnitude, deriv_unnormalized_face_normal,
+        negative_expansion_shift,
+        black_hole_velocity(**solution_for_negative_expansion,
+                            negative_expansion_shift),
+        x, face_normal, face_normal_magnitude, deriv_unnormalized_face_normal,
         conformal_tangential_input);
     ASSERT(max(get(expansion_of_solution)) <
                100.0 * std::numeric_limits<double>::epsilon(),
@@ -663,7 +673,6 @@ void linearized_apparent_horizon_impl(
     const Scalar<DataVector>& face_normal_magnitude,
     const tnsr::I<DataVector, 3>& x_offcenter,
     const Scalar<DataVector>& extrinsic_curvature_trace,
-    const tnsr::I<DataVector, 3>& shift_background,
     const tnsr::II<DataVector, 3>& longitudinal_shift_background,
     const Scalar<DataVector>& conformal_factor_minus_one,
     const Scalar<DataVector>& lapse_times_conformal_factor_minus_one,
@@ -702,8 +711,10 @@ void linearized_apparent_horizon_impl(
         make_not_null(&expansion_of_solution),
         make_not_null(&beta_orthogonal_correction),
         make_not_null(&unused_solution_shift), *solution_for_negative_expansion,
-        negative_expansion_shift, shift_background, x, face_normal,
-        face_normal_magnitude, deriv_unnormalized_face_normal);
+        negative_expansion_shift,
+        black_hole_velocity(**solution_for_negative_expansion,
+                            negative_expansion_shift),
+        x, face_normal, face_normal_magnitude, deriv_unnormalized_face_normal);
   }
 
   tnsr::I<DataVector, 3>& face_normal_raised = get<::Tags::TempI<0, 3>>(buffer);
@@ -893,7 +904,6 @@ void ApparentHorizon<ConformalGeometry>::apply_linearized(
     const Scalar<DataVector>& face_normal_magnitude,
     const tnsr::I<DataVector, 3>& x,
     const Scalar<DataVector>& extrinsic_curvature_trace,
-    const tnsr::I<DataVector, 3>& shift_background,
     const tnsr::II<DataVector, 3>& longitudinal_shift_background,
     const Scalar<DataVector>& conformal_factor_minus_one,
     const Scalar<DataVector>& lapse_times_conformal_factor_minus_one,
@@ -905,10 +915,9 @@ void ApparentHorizon<ConformalGeometry>::apply_linearized(
       n_dot_longitudinal_shift_excess_correction, center_, solution_for_lapse_,
       solution_for_negative_expansion_, negative_expansion_shift_, face_normal,
       deriv_unnormalized_face_normal, face_normal_magnitude, x,
-      extrinsic_curvature_trace, shift_background,
-      longitudinal_shift_background, conformal_factor_minus_one,
-      lapse_times_conformal_factor_minus_one, n_dot_longitudinal_shift_excess,
-      std::nullopt, std::nullopt);
+      extrinsic_curvature_trace, longitudinal_shift_background,
+      conformal_factor_minus_one, lapse_times_conformal_factor_minus_one,
+      n_dot_longitudinal_shift_excess, std::nullopt, std::nullopt);
 }
 
 template <Xcts::Geometry ConformalGeometry>
@@ -932,7 +941,6 @@ void ApparentHorizon<ConformalGeometry>::apply_linearized(
     const Scalar<DataVector>& face_normal_magnitude,
     const tnsr::I<DataVector, 3>& x,
     const Scalar<DataVector>& extrinsic_curvature_trace,
-    const tnsr::I<DataVector, 3>& shift_background,
     const tnsr::II<DataVector, 3>& longitudinal_shift_background,
     const Scalar<DataVector>& conformal_factor_minus_one,
     const Scalar<DataVector>& lapse_times_conformal_factor_minus_one,
@@ -946,10 +954,10 @@ void ApparentHorizon<ConformalGeometry>::apply_linearized(
       n_dot_longitudinal_shift_excess_correction, center_, solution_for_lapse_,
       solution_for_negative_expansion_, negative_expansion_shift_, face_normal,
       deriv_unnormalized_face_normal, face_normal_magnitude, x,
-      extrinsic_curvature_trace, shift_background,
-      longitudinal_shift_background, conformal_factor_minus_one,
-      lapse_times_conformal_factor_minus_one, n_dot_longitudinal_shift_excess,
-      inv_conformal_metric, conformal_christoffel_second_kind);
+      extrinsic_curvature_trace, longitudinal_shift_background,
+      conformal_factor_minus_one, lapse_times_conformal_factor_minus_one,
+      n_dot_longitudinal_shift_excess, inv_conformal_metric,
+      conformal_christoffel_second_kind);
 }
 
 template <Xcts::Geometry ConformalGeometry>

@@ -141,7 +141,7 @@ class TestInitialData(unittest.TestCase):
             orbital_horizon_rotation(
                 0.01, velocity, True, "ComovingWithTangential"
             ),
-            0.0,
+            0.01,
         )
         self.assertAlmostEqual(
             orbital_horizon_rotation(
@@ -383,8 +383,8 @@ class TestInitialData(unittest.TestCase):
             },
         )
         # Test with the tangential shift of the negative-expansion solution.
-        # It already includes the frame dragging of the spins and the orbital
-        # frame rotation, so the horizon rotations must start at zero.
+        # It already includes the frame dragging of the spins, so the horizon
+        # rotations only contain the orbital angular velocity.
         try:
             generate_id_command(
                 common_args
@@ -411,7 +411,7 @@ class TestInitialData(unittest.TestCase):
             horizon_bc = domain[obj]["Interior"]["ExciseWithBoundaryCondition"][
                 "ApparentHorizon"
             ]
-            npt.assert_allclose(horizon_bc["Rotation"], [0.0, 0.0, 0.0])
+            npt.assert_allclose(horizon_bc["Rotation"], [0.0, 0.0, 0.01])
             self.assertEqual(
                 horizon_bc["NegativeExpansion"]["SolutionShift"],
                 "ComovingWithTangential",
