@@ -23,10 +23,14 @@
 #include "Options/ParseError.hpp"
 #include "Options/ParseOptions.hpp"
 #include "PointwiseFunctions/AnalyticData/Xcts/Binary.hpp"
+#include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/KerrSchild.hpp"
+#include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/SphericalKerrSchild.hpp"
 #include "PointwiseFunctions/AnalyticSolutions/Xcts/Factory.hpp"
+#include "PointwiseFunctions/AnalyticSolutions/Xcts/WrappedGr.hpp"
 #include "PointwiseFunctions/GeneralRelativity/Christoffel.hpp"
 #include "PointwiseFunctions/InitialDataUtilities/InitialGuess.hpp"
 #include "PointwiseFunctions/SpecialRelativity/LorentzContractionMatrix.hpp"
+#include "PointwiseFunctions/Xcts/HorizonConformalRotation.hpp"
 #include "Utilities/CallWithDynamicType.hpp"
 #include "Utilities/ConstantExpressions.hpp"
 #include "Utilities/EqualWithinRoundoff.hpp"
@@ -53,21 +57,69 @@ std::ostream& operator<<(
   }
 }
 
+namespace {
+// Parameters of a Kerr black hole, retrieved from an analytic solution
+struct KerrParameters {
+  double mass;
+  std::array<double, 3> dimensionless_spin;
+  std::array<double, 3> center;
+  // The boost velocity of a `KerrSchild` solution. A `SphericalKerrSchild`
+  // solution cannot be boosted, so its velocity is zero.
+  std::array<double, 3> velocity;
+  Xcts::HorizonCoordinates coordinates;
+};
+
+// Returns the parameters of the Kerr black hole if the `solution` is a
+// `KerrSchild` or `SphericalKerrSchild` solution, and `std::nullopt` otherwise
+std::optional<KerrParameters> kerr_parameters(
+    const elliptic::analytic_data::InitialGuess& solution) {
+  if (const auto* const kerr_schild = dynamic_cast<
+          const Xcts::Solutions::WrappedGr<gr::Solutions::KerrSchild>*>(
+          &solution);
+      kerr_schild != nullptr) {
+    const auto& gr_solution = kerr_schild->gr_solution();
+    return KerrParameters{gr_solution.mass(), gr_solution.dimensionless_spin(),
+                          gr_solution.center(), gr_solution.boost_velocity(),
+                          Xcts::HorizonCoordinates::KerrSchild};
+  }
+  if (const auto* const spherical_kerr_schild =
+          dynamic_cast<const Xcts::Solutions::WrappedGr<
+              gr::Solutions::SphericalKerrSchild>*>(&solution);
+      spherical_kerr_schild != nullptr) {
+    const auto& gr_solution = spherical_kerr_schild->gr_solution();
+    return KerrParameters{gr_solution.mass(), gr_solution.dimensionless_spin(),
+                          gr_solution.center(),
+                          std::array<double, 3>{{0., 0., 0.}},
+                          Xcts::HorizonCoordinates::SphericalKerrSchild};
+  }
+  return std::nullopt;
+}
+}  // namespace
+
 template <Xcts::Geometry ConformalGeometry>
 ApparentHorizon<ConformalGeometry>::ApparentHorizon(
     std::array<double, 3> center, std::array<double, 3> rotation,
     std::optional<std::unique_ptr<elliptic::analytic_data::InitialGuess>>
         solution_for_lapse,
     std::optional<NegativeExpansionOptions> negative_expansion,
-    const Options::Context& /*context*/)
+    const Options::Context& context)
     : center_(center),
       rotation_(rotation),
       // NOLINTNEXTLINE(performance-move-const-arg)
       solution_for_lapse_(std::move(solution_for_lapse)) {
   if (negative_expansion.has_value()) {
-    solution_for_negative_expansion_ =
-        std::move(negative_expansion->solution);
+    solution_for_negative_expansion_ = std::move(negative_expansion->solution);
     negative_expansion_shift_ = negative_expansion->shift;
+    if (negative_expansion_shift_ ==
+            NegativeExpansionShift::ComovingWithBoostedTangential and
+        not kerr_parameters(*solution_for_negative_expansion_.value())
+                .has_value()) {
+      PARSE_ERROR(context,
+                  "The 'SolutionShift: ComovingWithBoostedTangential' takes "
+                  "the velocity of the black hole from the negative-expansion "
+                  "solution, so the solution must be a 'KerrSchild' or "
+                  "'SphericalKerrSchild' solution.");
+    }
   }
 }
 
@@ -242,42 +294,27 @@ void negative_expansion_quantities(
   get(*beta_orthogonal_correction) -= get(lapse);
 }
 
-// Add the rotation of the horizon generators of a black hole moving with the
-// background shift at the center of the excision surface,
+// Add the rotation of the horizon generators of a black hole moving with
+// velocity v,
 //   R^i = (Lambda^-1)^i_j eps_jkl Omega^k Lambda^l_m x^m
 //         / (gamma (1 - eps_jkl v^j Omega^k x^l)),
-// to the shift excess. Here x are the centered coordinates. The velocity is
-// extrapolated from each point to the center with the derivative of the
-// background shift, which is exact for an affine background shift, and
-// averaged over the face.
+// to the shift excess. Here x are the centered coordinates and v is the
+// velocity of the black hole, i.e. the boost velocity of the negative-expansion
+// solution.
 void add_boosted_rotation(
     const gsl::not_null<tnsr::I<DataVector, 3>*> shift_excess,
     const gsl::not_null<tnsr::I<DataVector, 3>*> rest_frame_x,
     const gsl::not_null<tnsr::I<DataVector, 3>*> rotation_at_rest_frame_x,
     const gsl::not_null<Scalar<DataVector>*> denominator,
     const std::array<double, 3>& rotation, const tnsr::I<DataVector, 3>& x,
-    const tnsr::I<DataVector, 3>& shift_background,
-    const tnsr::iJ<DataVector, 3>& deriv_shift_background) {
-  const size_t num_points = x.begin()->size();
-  // Background shift at the center: v^i = beta^i - x^j d_j beta^i. Use the
-  // denominator buffer as temporary memory.
-  std::array<double, 3> velocity{};
-  double velocity_squared = 0.;
-  for (size_t i = 0; i < 3; ++i) {
-    get(*denominator) = shift_background.get(i);
-    for (size_t j = 0; j < 3; ++j) {
-      get(*denominator) -= x.get(j) * deriv_shift_background.get(j, i);
-    }
-    gsl::at(velocity, i) =
-        sum(get(*denominator)) / static_cast<double>(num_points);
-    velocity_squared += square(gsl::at(velocity, i));
-  }
+    const std::array<double, 3>& velocity) {
+  const double velocity_squared =
+      square(velocity[0]) + square(velocity[1]) + square(velocity[2]);
   ASSERT(velocity_squared < 1.,
-         "The background shift at the center of the excision surface must be "
-         "slower than light to boost the horizon rotation, but it is "
-             << "(" << velocity[0] << ", " << velocity[1] << ", "
-             << velocity[2] << ") with magnitude " << sqrt(velocity_squared)
-             << ".");
+         "The velocity of the black hole must be slower than light to boost "
+         "the horizon rotation, but it is "
+             << "(" << velocity[0] << ", " << velocity[1] << ", " << velocity[2]
+             << ") with magnitude " << sqrt(velocity_squared) << ".");
   const double lorentz_factor = 1. / sqrt(1. - velocity_squared);
   const auto contraction_matrix = sr::lorentz_contraction_matrix(velocity);
   const auto inverse_contraction_matrix =
@@ -335,7 +372,6 @@ void apparent_horizon_impl(
     const tnsr::I<DataVector, 3>& x_offcenter,
     const Scalar<DataVector>& extrinsic_curvature_trace,
     const tnsr::I<DataVector, 3>& shift_background,
-    const tnsr::iJ<DataVector, 3>& deriv_shift_background,
     const tnsr::II<DataVector, 3>& longitudinal_shift_background,
     [[maybe_unused]] const std::optional<
         std::reference_wrapper<const tnsr::II<DataVector, 3>>>
@@ -408,11 +444,18 @@ void apparent_horizon_impl(
   if (solution_for_negative_expansion.has_value() and
       negative_expansion_shift ==
           NegativeExpansionShift::ComovingWithBoostedTangential) {
+    // The velocity of the black hole is the boost velocity of the
+    // negative-expansion solution, which must be at rest in the comoving frame
+    const auto kerr = kerr_parameters(*solution_for_negative_expansion.value());
+    ASSERT(kerr.has_value(),
+           "The negative-expansion solution must be a 'KerrSchild' or "
+           "'SphericalKerrSchild' solution. This is checked when the boundary "
+           "condition is constructed.");
     add_boosted_rotation(shift_excess,
                          make_not_null(&get<::Tags::TempI<4, 3>>(buffer)),
                          make_not_null(&get<::Tags::TempI<5, 3>>(buffer)),
                          make_not_null(&get<::Tags::TempScalar<1>>(buffer)),
-                         rotation, x, shift_background, deriv_shift_background);
+                         rotation, x, kerr->velocity);
   } else {
     for (LeviCivitaIterator<3> it; it; ++it) {
       shift_excess->get(it[0]) +=
@@ -688,7 +731,6 @@ void ApparentHorizon<ConformalGeometry>::apply(
     const tnsr::I<DataVector, 3>& x,
     const Scalar<DataVector>& extrinsic_curvature_trace,
     const tnsr::I<DataVector, 3>& shift_background,
-    const tnsr::iJ<DataVector, 3>& deriv_shift_background,
     const tnsr::II<DataVector, 3>& longitudinal_shift_background) const {
   apparent_horizon_impl<ConformalGeometry>(
       conformal_factor_minus_one, lapse_times_conformal_factor_minus_one,
@@ -697,7 +739,7 @@ void ApparentHorizon<ConformalGeometry>::apply(
       n_dot_longitudinal_shift_excess, center_, rotation_, solution_for_lapse_,
       solution_for_negative_expansion_, negative_expansion_shift_, face_normal,
       deriv_unnormalized_face_normal, face_normal_magnitude, x,
-      extrinsic_curvature_trace, shift_background, deriv_shift_background,
+      extrinsic_curvature_trace, shift_background,
       longitudinal_shift_background, std::nullopt, std::nullopt);
 }
 
@@ -721,7 +763,6 @@ void ApparentHorizon<ConformalGeometry>::apply(
     const tnsr::I<DataVector, 3>& x,
     const Scalar<DataVector>& extrinsic_curvature_trace,
     const tnsr::I<DataVector, 3>& shift_background,
-    const tnsr::iJ<DataVector, 3>& deriv_shift_background,
     const tnsr::II<DataVector, 3>& longitudinal_shift_background,
     const tnsr::II<DataVector, 3>& inv_conformal_metric,
     const tnsr::Ijj<DataVector, 3>& conformal_christoffel_second_kind) const {
@@ -732,7 +773,7 @@ void ApparentHorizon<ConformalGeometry>::apply(
       n_dot_longitudinal_shift_excess, center_, rotation_, solution_for_lapse_,
       solution_for_negative_expansion_, negative_expansion_shift_, face_normal,
       deriv_unnormalized_face_normal, face_normal_magnitude, x,
-      extrinsic_curvature_trace, shift_background, deriv_shift_background,
+      extrinsic_curvature_trace, shift_background,
       longitudinal_shift_background, inv_conformal_metric,
       conformal_christoffel_second_kind);
 }

@@ -241,19 +241,13 @@ std::ostream& operator<<(std::ostream& os,
  * \parallel v^i$ it is the rigid rotation divided by $\gamma$. $R^i$ is tangent
  * to the Lorentz-contracted Kerr horizon.
  *
- * The velocity is the background shift at the center $c^i$ of the excision
- * surface. It is extrapolated from each point on the surface with the
- * derivative of the background shift,
- *
- * \begin{equation}
- * v^i = \beta_\mathrm{background}^i
- *   - (x^j - c^j)\,\partial_j\beta_\mathrm{background}^i,
- * \end{equation}
- *
- * and averaged over the points of the element face. This is exact for a
- * background shift that is affine in the coordinates, such as the orbital
- * rotation, expansion and linear velocity of a binary (see
- * `Xcts::AnalyticData::Binary`).
+ * The velocity $v^i$ is the boost velocity of the negative-expansion solution,
+ * which must therefore be a `KerrSchild` or `SphericalKerrSchild` solution (the
+ * latter cannot be boosted, so $v^i = 0$). As for `SolutionShift: Comoving`,
+ * the solution must be boosted with the background shift at the center $c^i$
+ * of the excision surface, so that it is at rest in the comoving frame, e.g.
+ * $v^i = \Omega_0\times c + \dot{a}\,c + v_0$ for a black hole in a binary
+ * (see `Xcts::AnalyticData::Binary`).
  */
 template <Xcts::Geometry ConformalGeometry>
 class ApparentHorizon
@@ -319,7 +313,8 @@ class ApparentHorizon
           "boosted, spinning black holes. 'ComovingWithBoostedTangential': "
           "like 'Comoving', but replace the rigid rotation 'Omega x (r - "
           "Center)' by the rotation of the horizon generators of a black hole "
-          "that moves with the background shift at 'Center'. 'Rotation' takes "
+          "that moves with the boost velocity of the solution, which must be a "
+          "'KerrSchild' or 'SphericalKerrSchild' solution. 'Rotation' takes "
           "its rest-frame value.";
     };
     using options = tmpl::list<Solution, SolutionShift>;
@@ -429,8 +424,6 @@ class ApparentHorizon
       domain::Tags::Coordinates<3, Frame::Inertial>,
       gr::Tags::TraceExtrinsicCurvature<DataVector>,
       Tags::ShiftBackground<DataVector, 3, Frame::Inertial>,
-      ::Tags::deriv<Tags::ShiftBackground<DataVector, 3, Frame::Inertial>,
-                    tmpl::size_t<3>, Frame::Inertial>,
       Tags::LongitudinalShiftBackgroundMinusDtConformalMetric<DataVector, 3,
                                                               Frame::Inertial>,
       tmpl::conditional_t<ConformalGeometry == Xcts::Geometry::Curved,
@@ -458,7 +451,6 @@ class ApparentHorizon
       const tnsr::I<DataVector, 3>& x,
       const Scalar<DataVector>& extrinsic_curvature_trace,
       const tnsr::I<DataVector, 3>& shift_background,
-      const tnsr::iJ<DataVector, 3>& deriv_shift_background,
       const tnsr::II<DataVector, 3>& longitudinal_shift_background) const;
 
   void apply(
@@ -478,7 +470,6 @@ class ApparentHorizon
       const tnsr::I<DataVector, 3>& x,
       const Scalar<DataVector>& extrinsic_curvature_trace,
       const tnsr::I<DataVector, 3>& shift_background,
-      const tnsr::iJ<DataVector, 3>& deriv_shift_background,
       const tnsr::II<DataVector, 3>& longitudinal_shift_background,
       const tnsr::II<DataVector, 3>& inv_conformal_metric,
       const tnsr::Ijj<DataVector, 3>& conformal_christoffel_second_kind) const;

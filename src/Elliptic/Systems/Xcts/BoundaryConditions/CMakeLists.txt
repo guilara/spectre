@@ -35,4 +35,6 @@ target_link_libraries(
   Serialization
   SpecialRelativity
   Utilities
+  PRIVATE
+  XctsPointwiseFunctions
   )

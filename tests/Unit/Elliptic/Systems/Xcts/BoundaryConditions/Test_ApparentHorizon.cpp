@@ -3,8 +3,11 @@
 
 #include "Framework/TestingFramework.hpp"
 
+#include <cmath>
 #include <cstddef>
+#include <limits>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -37,10 +40,13 @@
 #include "Options/Protocols/FactoryCreation.hpp"
 #include "PointwiseFunctions/AnalyticData/Xcts/Binary.hpp"
 #include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/KerrSchild.hpp"
+#include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/SphericalKerrSchild.hpp"
 #include "PointwiseFunctions/AnalyticSolutions/Xcts/Factory.hpp"
+#include "PointwiseFunctions/AnalyticSolutions/Xcts/Flatness.hpp"
 #include "PointwiseFunctions/AnalyticSolutions/Xcts/WrappedGr.hpp"
 #include "PointwiseFunctions/GeneralRelativity/KerrHorizon.hpp"
 #include "PointwiseFunctions/InitialDataUtilities/InitialGuess.hpp"
+#include "PointwiseFunctions/SpecialRelativity/LorentzContractionMatrix.hpp"
 #include "Utilities/GetOutput.hpp"
 #include "Utilities/ProtocolHelpers.hpp"
 #include "Utilities/Serialization/RegisterDerivedClassesWithCharm.hpp"
@@ -172,9 +178,6 @@ void apply_boundary_condition(
   make_metric_riemannian(make_not_null(&inv_conformal_metric));
   auto [face_normal, deriv_unnormalized_face_normal, face_normal_magnitude] =
       make_spherical_face_normal(x, center, inv_conformal_metric);
-  // The derivative of the background shift is only used with
-  // `ComovingWithBoostedTangential`, which isn't used here
-  tnsr::iJ<DataVector, 3> deriv_shift_background{get<0>(x).size(), 0.};
   apply_boundary_condition_impl<Xcts::Geometry::Curved, false>(
       n_dot_conformal_factor_gradient,
       n_dot_lapse_times_conformal_factor_gradient, shift_excess,
@@ -182,9 +185,8 @@ void apply_boundary_condition(
       n_dot_longitudinal_shift_excess, center, rotation, std::move(face_normal),
       std::move(deriv_unnormalized_face_normal),
       std::move(face_normal_magnitude), x, extrinsic_curvature_trace,
-      shift_background, std::move(deriv_shift_background),
-      longitudinal_shift_background, std::move(inv_conformal_metric),
-      conformal_christoffel_second_kind);
+      shift_background, longitudinal_shift_background,
+      std::move(inv_conformal_metric), conformal_christoffel_second_kind);
 }
 
 void apply_boundary_condition_flat_cartesian(
@@ -202,9 +204,6 @@ void apply_boundary_condition_flat_cartesian(
     const tnsr::II<DataVector, 3>& longitudinal_shift_background) {
   auto [face_normal, deriv_unnormalized_face_normal, face_normal_magnitude] =
       make_spherical_face_normal_flat_cartesian(x, center);
-  // The derivative of the background shift is only used with
-  // `ComovingWithBoostedTangential`, which isn't used here
-  tnsr::iJ<DataVector, 3> deriv_shift_background{get<0>(x).size(), 0.};
   apply_boundary_condition_impl<Xcts::Geometry::FlatCartesian, false>(
       n_dot_conformal_factor_gradient,
       n_dot_lapse_times_conformal_factor_gradient, shift_excess,
@@ -212,8 +211,7 @@ void apply_boundary_condition_flat_cartesian(
       n_dot_longitudinal_shift_excess, center, rotation, std::move(face_normal),
       std::move(deriv_unnormalized_face_normal),
       std::move(face_normal_magnitude), x, extrinsic_curvature_trace,
-      shift_background, std::move(deriv_shift_background),
-      longitudinal_shift_background);
+      shift_background, longitudinal_shift_background);
 }
 
 void apply_boundary_condition_linearized(
@@ -610,13 +608,12 @@ void test_consistency_with_kerr(
       std::numeric_limits<double>::signaling_NaN();
   get<2>(get<Tags::ShiftExcess<DataVector, 3, Frame::Inertial>>(surface_vars)) =
       std::numeric_limits<double>::signaling_NaN();
-  // The background shift is constant (or zero), so its derivative vanishes
-  const tnsr::iJ<DataVector, 3> deriv_shift_background{face_num_points, 0.};
-  const auto apply_horizon =
-      [&](const ApparentHorizon<Xcts::Geometry::Curved>& horizon,
-          const auto local_surface_vars, const auto local_n_dot_surface_fluxes,
-          const tnsr::I<DataVector, 3>& local_shift_background,
-          const tnsr::iJ<DataVector, 3>& local_deriv_shift_background) {
+  const auto apply_horizon = [&](const ApparentHorizon<Xcts::Geometry::Curved>&
+                                     horizon,
+                                 const auto local_surface_vars,
+                                 const auto local_n_dot_surface_fluxes,
+                                 const tnsr::I<DataVector, 3>&
+                                     local_shift_background) {
     horizon.apply(
         make_not_null(&get<Tags::ConformalFactorMinusOne<DataVector>>(
             *local_surface_vars)),
@@ -637,7 +634,7 @@ void test_consistency_with_kerr(
         deriv_shift_excess, face_normal, deriv_unnormalized_face_normal,
         face_normal_magnitude, x,
         get<gr::Tags::TraceExtrinsicCurvature<DataVector>>(background_fields),
-        local_shift_background, local_deriv_shift_background,
+        local_shift_background,
         get<Tags::LongitudinalShiftBackgroundMinusDtConformalMetric<
             DataVector, 3, Frame::Inertial>>(background_fields),
         get<Tags::InverseConformalMetric<DataVector, 3, Frame::Inertial>>(
@@ -647,8 +644,7 @@ void test_consistency_with_kerr(
             background_fields));
   };
   apply_horizon(kerr_horizon, make_not_null(&surface_vars),
-                make_not_null(&n_dot_surface_fluxes), shift_background,
-                deriv_shift_background);
+                make_not_null(&n_dot_surface_fluxes), shift_background);
   // Check the result.
   if (superposed_lapse_bc_condition) {
     const auto& binary =
@@ -686,126 +682,339 @@ void test_consistency_with_kerr(
     auto rescaled_n_dot_surface_fluxes = n_dot_surface_fluxes_expected;
     apply_horizon(kerr_horizon, make_not_null(&rescaled_surface_vars),
                   make_not_null(&rescaled_n_dot_surface_fluxes),
-                  shift_background, deriv_shift_background);
-    CHECK_ITERABLE_APPROX(
+                  shift_background);
+    const auto& rescaled_shift_excess =
         get<Tags::ShiftExcess<DataVector, 3, Frame::Inertial>>(
-            rescaled_surface_vars),
+            rescaled_surface_vars);
+    const auto& expected_shift_excess =
         get<Tags::ShiftExcess<DataVector, 3, Frame::Inertial>>(
-            surface_vars_expected));
+            surface_vars_expected);
+    CHECK_ITERABLE_APPROX(rescaled_shift_excess, expected_shift_excess);
   }
+}
 
-  if (negative_expansion_shift ==
-      NegativeExpansionShift::ComovingWithBoostedTangential) {
-    INFO("Boosted rotation of the horizon generators");
-    // With a vanishing background shift the boosted rotation reduces to the
-    // rigid rotation, which is checked above. Here we add an affine background
-    // shift beta = A x + b, as for a binary with orbital angular velocity,
-    // expansion and linear velocity. The only difference to `Comoving` is the
-    // rotation term, which replaces the rigid rotation Omega x r by
-    //   R = [zeta - (1 - 1/gamma) (n.zeta) n] / (gamma (1 - v.(Omega x r)))
-    // with zeta = Omega x [r + (gamma - 1) (n.r) n], the velocity
-    // v = beta(center) = A center + b, gamma = 1 / sqrt(1 - v^2) and n = v/|v|.
-    const double orbital_angular_velocity = 0.05;
-    const double expansion = 0.01;
-    const std::array<double, 3> linear_velocity{{0.1, -0.3, 0.2}};
-    std::array<std::array<double, 3>, 3> affine_matrix{};
-    affine_matrix[0] = {{expansion, -orbital_angular_velocity, 0.}};
-    affine_matrix[1] = {{orbital_angular_velocity, expansion, 0.}};
-    affine_matrix[2] = {{0., 0., expansion}};
-    tnsr::I<DataVector, 3> affine_shift_background{face_num_points, 0.};
-    tnsr::iJ<DataVector, 3> deriv_affine_shift_background{face_num_points,
-                                                         0.};
-    std::array<double, 3> velocity = linear_velocity;
-    for (size_t i = 0; i < 3; ++i) {
-      affine_shift_background.get(i) = gsl::at(linear_velocity, i);
-      for (size_t j = 0; j < 3; ++j) {
-        const double a_ij = gsl::at(gsl::at(affine_matrix, i), j);
-        affine_shift_background.get(i) += a_ij * x.get(j);
-        deriv_affine_shift_background.get(j, i) = a_ij;
-        gsl::at(velocity, i) += a_ij * gsl::at(center, j);
+// With `ComovingWithBoostedTangential` the rigid rotation Omega x r is replaced
+// by the rotation of the horizon generators of a black hole that moves with
+// the boost velocity v of the negative-expansion solution,
+//   R = [zeta - (1 - 1/gamma) (n.zeta) n] / (gamma (1 - v.(Omega x r)))
+// with zeta = Omega x [r + (gamma - 1) (n.r) n], gamma = 1 / sqrt(1 - v^2) and
+// n = v/|v|. Everything else is the same as with `Comoving`.
+void test_boosted_rotation() {
+  INFO("Boosted rotation of the horizon generators");
+  const double mass = 0.45;
+  const std::array<double, 3> center{{8., 0., 0.}};
+  const std::array<double, 3> dimensionless_spin{{0., 0., 0.8}};
+  const double r_plus =
+      mass * (1. + sqrt(1. - dot(dimensionless_spin, dimensionless_spin)));
+  const std::array<double, 3> rotation = -0.5 * dimensionless_spin / r_plus;
+  // An affine background shift beta = A x + b, as for a binary with orbital
+  // angular velocity, expansion and linear velocity. The black hole moves with
+  // the background shift at its center, v = A center + b.
+  const double orbital_angular_velocity = 0.05;
+  const double expansion = 0.01;
+  const std::array<double, 3> linear_velocity{{0.1, -0.3, 0.2}};
+  std::array<std::array<double, 3>, 3> affine_matrix{};
+  affine_matrix[0] = {{expansion, -orbital_angular_velocity, 0.}};
+  affine_matrix[1] = {{orbital_angular_velocity, expansion, 0.}};
+  affine_matrix[2] = {{0., 0., expansion}};
+  std::array<double, 3> velocity = linear_velocity;
+  for (size_t i = 0; i < 3; ++i) {
+    for (size_t j = 0; j < 3; ++j) {
+      gsl::at(velocity, i) +=
+          gsl::at(gsl::at(affine_matrix, i), j) * gsl::at(center, j);
+    }
+  }
+  const double speed = magnitude(velocity);
+  const double lorentz_factor = 1. / sqrt(1. - square(speed));
+  const std::array<double, 3> direction_of_motion = velocity / speed;
+  CAPTURE(velocity);
+  // The negative-expansion solution is boosted with the velocity of the black
+  // hole. The conformal background is the unboosted solution.
+  const KerrSchild boosted_solution{
+      mass, dimensionless_spin, std::array<double, 3>{{0., 0., 0.}}, velocity};
+  const KerrSchild solution{mass, dimensionless_spin,
+                            std::array<double, 3>{{0., 0., 0.}}};
+
+  // The Lorentz-contracted surface of constant Kerr-Schild radius
+  // r = 0.9 r_+ of the boosted solution, which lies inside its horizon. In the
+  // rest frame (spin along z) it is the spheroid
+  //   X = (R sin(theta) cos(phi), R sin(theta) sin(phi), r cos(theta))
+  // with R = sqrt(r^2 + a^2), and in the lab frame x = Lambda^-1 X.
+  const double spin_parameter = mass * magnitude(dimensionless_spin);
+  const double ks_radius = 0.9 * r_plus;
+  const double embedding_radius =
+      sqrt(square(ks_radius) + square(spin_parameter));
+  const auto contraction = sr::lorentz_contraction_matrix(velocity);
+  const auto inverse_contraction =
+      sr::inverse_lorentz_contraction_matrix(velocity);
+  const size_t num_points = 30;
+  tnsr::I<DataVector, 3> rest_frame_surface{num_points};
+  for (size_t p = 0; p < num_points; ++p) {
+    // Fibonacci points in the spheroidal angles
+    const double cos_theta = 1. - 2. * (static_cast<double>(p) + 0.5) /
+                                      static_cast<double>(num_points);
+    const double sin_theta = sqrt(1. - square(cos_theta));
+    const double phi = M_PI * (3. - sqrt(5.)) * static_cast<double>(p);
+    get<0>(rest_frame_surface)[p] = embedding_radius * sin_theta * cos(phi);
+    get<1>(rest_frame_surface)[p] = embedding_radius * sin_theta * sin(phi);
+    get<2>(rest_frame_surface)[p] = ks_radius * cos_theta;
+  }
+  tnsr::I<DataVector, 3> x_centered{num_points, 0.};
+  for (size_t i = 0; i < 3; ++i) {
+    for (size_t j = 0; j < 3; ++j) {
+      x_centered.get(i) +=
+          inverse_contraction.get(i, j) * rest_frame_surface.get(j);
+    }
+  }
+  // Unnormalized face normal, pointing into the excised region:
+  //   N_i = -Lambda^j_i G_j with G = r^2 X + a^2 Z e_z,
+  // which is proportional to the gradient of the Kerr-Schild radius r(Lambda
+  // x). Its derivative follows from dr/dX_l = G_l / (r (2 r^2 - |X|^2 + a^2))
+  // and
+  //   dG_j/dX_l = 2 r (dr/dX_l) X_j + r^2 delta_jl + a^2 delta_jz delta_lz.
+  tnsr::I<DataVector, 3> gradient_direction = rest_frame_surface;
+  for (size_t i = 0; i < 3; ++i) {
+    gradient_direction.get(i) *= square(ks_radius);
+  }
+  get<2>(gradient_direction) +=
+      square(spin_parameter) * get<2>(rest_frame_surface);
+  const DataVector radial_derivative_denominator =
+      ks_radius *
+      (2. * square(ks_radius) + square(spin_parameter) -
+       square(get<0>(rest_frame_surface)) - square(get<1>(rest_frame_surface)) -
+       square(get<2>(rest_frame_surface)));
+  std::array<std::array<DataVector, 3>, 3> deriv_gradient_direction{};
+  for (size_t j = 0; j < 3; ++j) {
+    for (size_t l = 0; l < 3; ++l) {
+      gsl::at(gsl::at(deriv_gradient_direction, j), l) =
+          2. * ks_radius * gradient_direction.get(l) /
+          radial_derivative_denominator * rest_frame_surface.get(j);
+      if (j == l) {
+        gsl::at(gsl::at(deriv_gradient_direction, j), l) += square(ks_radius);
+      }
+      if (j == 2 and l == 2) {
+        gsl::at(gsl::at(deriv_gradient_direction, j), l) +=
+            square(spin_parameter);
       }
     }
-    const double speed = magnitude(velocity);
-    const double lorentz_factor = 1. / sqrt(1. - square(speed));
-    const std::array<double, 3> direction_of_motion = velocity / speed;
-    CAPTURE(velocity);
-
-    // Expected difference R - Omega x r
-    const DataVector n_dot_r = direction_of_motion[0] * get<0>(x_centered) +
-                               direction_of_motion[1] * get<1>(x_centered) +
-                               direction_of_motion[2] * get<2>(x_centered);
-    tnsr::I<DataVector, 3> rest_frame_x = x_centered;
-    for (size_t i = 0; i < 3; ++i) {
-      rest_frame_x.get(i) +=
-          (lorentz_factor - 1.) * n_dot_r * gsl::at(direction_of_motion, i);
+  }
+  tnsr::i<DataVector, 3> unnormalized_face_normal{num_points, 0.};
+  tnsr::ij<DataVector, 3> deriv_unnormalized_face_normal{num_points, 0.};
+  for (size_t i = 0; i < 3; ++i) {
+    for (size_t j = 0; j < 3; ++j) {
+      unnormalized_face_normal.get(i) -=
+          contraction.get(j, i) * gradient_direction.get(j);
+      for (size_t k = 0; k < 3; ++k) {
+        for (size_t l = 0; l < 3; ++l) {
+          // d_k N_i = -Lambda^j_i (dG_j/dX_l) Lambda^l_k
+          deriv_unnormalized_face_normal.get(k, i) -=
+              contraction.get(j, i) *
+              gsl::at(gsl::at(deriv_gradient_direction, j), l) *
+              contraction.get(l, k);
+        }
+      }
     }
-    const auto cross = [](const std::array<double, 3>& a,
-                          const tnsr::I<DataVector, 3>& b) {
-      tnsr::I<DataVector, 3> result{b.begin()->size()};
-      get<0>(result) = a[1] * get<2>(b) - a[2] * get<1>(b);
-      get<1>(result) = a[2] * get<0>(b) - a[0] * get<2>(b);
-      get<2>(result) = a[0] * get<1>(b) - a[1] * get<0>(b);
-      return result;
-    };
-    const auto zeta = cross(rotation, rest_frame_x);
-    const auto rigid_rotation = cross(rotation, x_centered);
-    const DataVector n_dot_zeta = direction_of_motion[0] * get<0>(zeta) +
-                                  direction_of_motion[1] * get<1>(zeta) +
-                                  direction_of_motion[2] * get<2>(zeta);
-    const DataVector denominator =
-        lorentz_factor *
-        (1. - (velocity[0] * get<0>(rigid_rotation) +
-               velocity[1] * get<1>(rigid_rotation) +
-               velocity[2] * get<2>(rigid_rotation)));
-    tnsr::I<DataVector, 3> expected_difference{face_num_points};
-    for (size_t i = 0; i < 3; ++i) {
-      expected_difference.get(i) =
-          (zeta.get(i) - (1. - 1. / lorentz_factor) * n_dot_zeta *
-                             gsl::at(direction_of_motion, i)) /
-              denominator -
-          rigid_rotation.get(i);
-    }
-    // The boosted rotation must differ from the rigid one, or the test is void
-    CHECK(max(abs(get<0>(expected_difference))) > 1.e-4);
+  }
+  auto x = x_centered;
+  for (size_t i = 0; i < 3; ++i) {
+    x.get(i) += gsl::at(center, i);
+  }
+  const auto background_fields = solution.variables(
+      x_centered,
+      tmpl::list<
+          Tags::InverseConformalMetric<DataVector, 3, Frame::Inertial>,
+          Tags::ConformalChristoffelSecondKind<DataVector, 3, Frame::Inertial>,
+          gr::Tags::TraceExtrinsicCurvature<DataVector>,
+          Tags::LongitudinalShiftBackgroundMinusDtConformalMetric<
+              DataVector, 3, Frame::Inertial>,
+          Tags::ConformalFactorMinusOne<DataVector>,
+          Tags::LapseTimesConformalFactorMinusOne<DataVector>>{});
+  const auto& inv_conformal_metric =
+      get<Tags::InverseConformalMetric<DataVector, 3, Frame::Inertial>>(
+          background_fields);
+  const auto face_normal_magnitude =
+      magnitude(unnormalized_face_normal, inv_conformal_metric);
+  auto face_normal = unnormalized_face_normal;
+  for (size_t i = 0; i < 3; ++i) {
+    face_normal.get(i) /= get(face_normal_magnitude);
+  }
 
-    const ApparentHorizon<Xcts::Geometry::Curved> comoving_horizon{
-        center, rotation, std::make_unique<KerrSchild>(solution),
+  // Expected difference R - Omega x r
+  const DataVector n_dot_r = direction_of_motion[0] * get<0>(x_centered) +
+                             direction_of_motion[1] * get<1>(x_centered) +
+                             direction_of_motion[2] * get<2>(x_centered);
+  tnsr::I<DataVector, 3> rest_frame_x = x_centered;
+  for (size_t i = 0; i < 3; ++i) {
+    rest_frame_x.get(i) +=
+        (lorentz_factor - 1.) * n_dot_r * gsl::at(direction_of_motion, i);
+  }
+  const auto cross = [](const std::array<double, 3>& a,
+                        const tnsr::I<DataVector, 3>& b) {
+    tnsr::I<DataVector, 3> result{b.begin()->size()};
+    get<0>(result) = a[1] * get<2>(b) - a[2] * get<1>(b);
+    get<1>(result) = a[2] * get<0>(b) - a[0] * get<2>(b);
+    get<2>(result) = a[0] * get<1>(b) - a[1] * get<0>(b);
+    return result;
+  };
+  const auto zeta = cross(rotation, rest_frame_x);
+  const auto rigid_rotation = cross(rotation, x_centered);
+  const DataVector n_dot_zeta = direction_of_motion[0] * get<0>(zeta) +
+                                direction_of_motion[1] * get<1>(zeta) +
+                                direction_of_motion[2] * get<2>(zeta);
+  const DataVector denominator =
+      lorentz_factor * (1. - (velocity[0] * get<0>(rigid_rotation) +
+                              velocity[1] * get<1>(rigid_rotation) +
+                              velocity[2] * get<2>(rigid_rotation)));
+  tnsr::I<DataVector, 3> expected_difference{num_points};
+  for (size_t i = 0; i < 3; ++i) {
+    expected_difference.get(i) =
+        (zeta.get(i) - (1. - 1. / lorentz_factor) * n_dot_zeta *
+                           gsl::at(direction_of_motion, i)) /
+            denominator -
+        rigid_rotation.get(i);
+  }
+  // The boosted rotation must differ from the rigid one, or the test is void
+  CHECK(max(abs(get<0>(expected_difference))) > 1.e-4);
+
+  const auto make_horizon = [&](const NegativeExpansionShift shift) {
+    return ApparentHorizon<Xcts::Geometry::Curved>{
+        center, rotation, std::nullopt,
         std::make_optional(
             ApparentHorizon<Xcts::Geometry::Curved>::NegativeExpansionOptions{
-                std::make_unique<KerrSchild>(solution),
-                NegativeExpansionShift::Comoving})};
-    const ApparentHorizon<Xcts::Geometry::Curved> boosted_horizon{
-        center, rotation, std::make_unique<KerrSchild>(solution),
-        std::make_optional(
-            ApparentHorizon<Xcts::Geometry::Curved>::NegativeExpansionOptions{
-                std::make_unique<KerrSchild>(solution),
-                NegativeExpansionShift::ComovingWithBoostedTangential})};
-    auto comoving_surface_vars = surface_vars_expected;
-    auto comoving_n_dot_surface_fluxes = n_dot_surface_fluxes_expected;
-    apply_horizon(comoving_horizon, make_not_null(&comoving_surface_vars),
-                  make_not_null(&comoving_n_dot_surface_fluxes),
-                  affine_shift_background, deriv_affine_shift_background);
-    auto boosted_surface_vars = surface_vars_expected;
-    auto boosted_n_dot_surface_fluxes = n_dot_surface_fluxes_expected;
-    apply_horizon(boosted_horizon, make_not_null(&boosted_surface_vars),
-                  make_not_null(&boosted_n_dot_surface_fluxes),
-                  affine_shift_background, deriv_affine_shift_background);
+                std::make_unique<KerrSchild>(boosted_solution), shift})};
+  };
+  const auto comoving_horizon = make_horizon(NegativeExpansionShift::Comoving);
+  const auto boosted_horizon =
+      make_horizon(NegativeExpansionShift::ComovingWithBoostedTangential);
+  using SurfaceVars = Variables<tmpl::list<
+      Tags::ConformalFactorMinusOne<DataVector>,
+      Tags::LapseTimesConformalFactorMinusOne<DataVector>,
+      Tags::ShiftExcess<DataVector, 3, Frame::Inertial>,
+      ::Tags::NormalDotFlux<Tags::ConformalFactorMinusOne<DataVector>>,
+      ::Tags::NormalDotFlux<
+          Tags::LapseTimesConformalFactorMinusOne<DataVector>>,
+      ::Tags::NormalDotFlux<
+          Tags::ShiftExcess<DataVector, 3, Frame::Inertial>>>>;
+  const tnsr::i<DataVector, 3> deriv_conformal_factor{
+      num_points, std::numeric_limits<double>::signaling_NaN()};
+  const tnsr::i<DataVector, 3> deriv_lapse_times_conformal_factor{
+      num_points, std::numeric_limits<double>::signaling_NaN()};
+  const tnsr::iJ<DataVector, 3> deriv_shift_excess{
+      num_points, std::numeric_limits<double>::signaling_NaN()};
+  const auto apply_horizon = [&](const ApparentHorizon<Xcts::Geometry::Curved>&
+                                     horizon,
+                                 const tnsr::I<DataVector, 3>&
+                                     shift_background) {
+    // The condition on the conformal factor reads the normal flux of the
+    // shift excess, which is set to zero here
+    SurfaceVars vars{num_points, 0.};
+    get<Tags::ConformalFactorMinusOne<DataVector>>(vars) =
+        get<Tags::ConformalFactorMinusOne<DataVector>>(background_fields);
+    get<Tags::LapseTimesConformalFactorMinusOne<DataVector>>(vars) =
+        get<Tags::LapseTimesConformalFactorMinusOne<DataVector>>(
+            background_fields);
+    horizon.apply(
+        make_not_null(&get<Tags::ConformalFactorMinusOne<DataVector>>(vars)),
+        make_not_null(
+            &get<Tags::LapseTimesConformalFactorMinusOne<DataVector>>(vars)),
+        make_not_null(
+            &get<Tags::ShiftExcess<DataVector, 3, Frame::Inertial>>(vars)),
+        make_not_null(&get<::Tags::NormalDotFlux<
+                          Tags::ConformalFactorMinusOne<DataVector>>>(vars)),
+        make_not_null(
+            &get<::Tags::NormalDotFlux<
+                Tags::LapseTimesConformalFactorMinusOne<DataVector>>>(vars)),
+        make_not_null(
+            &get<::Tags::NormalDotFlux<
+                Tags::ShiftExcess<DataVector, 3, Frame::Inertial>>>(vars)),
+        deriv_conformal_factor, deriv_lapse_times_conformal_factor,
+        deriv_shift_excess, face_normal, deriv_unnormalized_face_normal,
+        face_normal_magnitude, x,
+        get<gr::Tags::TraceExtrinsicCurvature<DataVector>>(background_fields),
+        shift_background,
+        get<Tags::LongitudinalShiftBackgroundMinusDtConformalMetric<
+            DataVector, 3, Frame::Inertial>>(background_fields),
+        inv_conformal_metric,
+        get<Tags::ConformalChristoffelSecondKind<DataVector, 3,
+                                                 Frame::Inertial>>(
+            background_fields));
+    return vars;
+  };
+
+  // The rotation term depends only on the velocity of the solution, not on the
+  // background shift. Check with the affine background shift, which is
+  // consistent with the velocity at the center, and with a vanishing one.
+  tnsr::I<DataVector, 3> affine_shift_background{num_points, 0.};
+  for (size_t i = 0; i < 3; ++i) {
+    affine_shift_background.get(i) = gsl::at(linear_velocity, i);
+    for (size_t j = 0; j < 3; ++j) {
+      affine_shift_background.get(i) +=
+          gsl::at(gsl::at(affine_matrix, i), j) * x.get(j);
+    }
+  }
+  const tnsr::I<DataVector, 3> zero_shift_background{num_points, 0.};
+  for (const auto* shift_background :
+       std::array<const tnsr::I<DataVector, 3>*, 2>{
+           {&affine_shift_background, &zero_shift_background}}) {
+    const auto comoving_vars =
+        apply_horizon(comoving_horizon, *shift_background);
+    const auto boosted_vars = apply_horizon(boosted_horizon, *shift_background);
     const auto& comoving_shift_excess =
-        get<Tags::ShiftExcess<DataVector, 3, Frame::Inertial>>(
-            comoving_surface_vars);
+        get<Tags::ShiftExcess<DataVector, 3, Frame::Inertial>>(comoving_vars);
     const auto& boosted_shift_excess =
-        get<Tags::ShiftExcess<DataVector, 3, Frame::Inertial>>(
-            boosted_surface_vars);
-    tnsr::I<DataVector, 3> difference{face_num_points};
+        get<Tags::ShiftExcess<DataVector, 3, Frame::Inertial>>(boosted_vars);
+    tnsr::I<DataVector, 3> difference{num_points};
     for (size_t i = 0; i < 3; ++i) {
       difference.get(i) =
           boosted_shift_excess.get(i) - comoving_shift_excess.get(i);
     }
     CHECK_ITERABLE_APPROX(difference, expected_difference);
     // The other boundary conditions are the same as with `Comoving`
-    CHECK_VARIABLES_APPROX(boosted_n_dot_surface_fluxes,
-                           comoving_n_dot_surface_fluxes);
+    CHECK_ITERABLE_APPROX(
+        get<::Tags::NormalDotFlux<Tags::ConformalFactorMinusOne<DataVector>>>(
+            boosted_vars),
+        get<::Tags::NormalDotFlux<Tags::ConformalFactorMinusOne<DataVector>>>(
+            comoving_vars));
+    CHECK_ITERABLE_APPROX(
+        get<::Tags::NormalDotFlux<
+            Tags::LapseTimesConformalFactorMinusOne<DataVector>>>(boosted_vars),
+        get<::Tags::NormalDotFlux<
+            Tags::LapseTimesConformalFactorMinusOne<DataVector>>>(
+            comoving_vars));
   }
+}
+
+// `ComovingWithBoostedTangential` takes the velocity from a Kerr solution
+void test_boosted_rotation_requires_kerr() {
+  INFO("Boosted rotation requires a Kerr solution");
+  using Horizon = ApparentHorizon<Xcts::Geometry::Curved>;
+  CHECK_THROWS_WITH(
+      (Horizon{{{0., 0., 0.}},
+               {{0., 0., 0.}},
+               std::nullopt,
+               std::make_optional(Horizon::NegativeExpansionOptions{
+                   std::make_unique<Xcts::Solutions::Flatness>(),
+                   NegativeExpansionShift::ComovingWithBoostedTangential})}),
+      Catch::Matchers::ContainsSubstring(
+          "so the solution must be a 'KerrSchild' or 'SphericalKerrSchild' "
+          "solution"));
+  // Other modes don't need a Kerr solution
+  CHECK_NOTHROW((Horizon{{{0., 0., 0.}},
+                         {{0., 0., 0.}},
+                         std::nullopt,
+                         std::make_optional(Horizon::NegativeExpansionOptions{
+                             std::make_unique<Xcts::Solutions::Flatness>(),
+                             NegativeExpansionShift::Comoving})}));
+  CHECK_NOTHROW((Horizon{
+      {{0., 0., 0.}},
+      {{0., 0., 0.}},
+      std::nullopt,
+      std::make_optional(Horizon::NegativeExpansionOptions{
+          std::make_unique<
+              Xcts::Solutions::WrappedGr<gr::Solutions::SphericalKerrSchild>>(
+              1., std::array<double, 3>{{0., 0., 0.5}},
+              std::array<double, 3>{{0., 0., 0.}}),
+          NegativeExpansionShift::ComovingWithBoostedTangential})}));
 }
 
 }  // namespace
@@ -887,6 +1096,8 @@ SPECTRE_TEST_CASE("Unit.Xcts.BoundaryConditions.ApparentHorizon",
   test_consistency_with_kerr(true, true, ComovingWithTangential);
   test_consistency_with_kerr(true, false, ComovingWithBoostedTangential);
   test_consistency_with_kerr(true, true, ComovingWithBoostedTangential);
+  test_boosted_rotation();
+  test_boosted_rotation_requires_kerr();
 }
 
 }  // namespace Xcts::BoundaryConditions
