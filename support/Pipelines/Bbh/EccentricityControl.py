@@ -9,7 +9,10 @@ import click
 import pandas as pd
 import yaml
 
-from spectre.Pipelines.Bbh.InitialData import generate_id
+from spectre.Pipelines.Bbh.InitialData import (
+    generate_id,
+    horizon_rotations_without_orbital_rotation,
+)
 from spectre.Pipelines.Bbh.Inspiral import (
     INSPIRAL_INPUT_FILE_TEMPLATE,
     start_inspiral,
@@ -154,7 +157,18 @@ def eccentricity_control(
     separation = x_A - x_B
     x_offset = x_A - target_params["MassB"] * separation
     y_offset, z_offset = binary_data["CenterOfMassOffset"]
-    binary_domain = id_input_file["DomainCreator"]["BinaryCompactObject"]
+    # The horizon rotations contain the orbital frame rotation, which
+    # `generate_id` adds again with the new orbital angular velocity. Remove it
+    # (see `orbital_horizon_rotation`).
+    negative_expansion_bc = id_params.get("negative_expansion_bc", True)
+    solution_shift = id_params.get("solution_shift", "Comoving")
+    horizon_rotation_a, horizon_rotation_b = (
+        horizon_rotations_without_orbital_rotation(
+            id_input_file,
+            negative_expansion_bc=negative_expansion_bc,
+            solution_shift=solution_shift,
+        )
+    )
     generate_id(
         target_params,
         # New orbital parameters
@@ -164,17 +178,15 @@ def eccentricity_control(
         # Initial guesses for ID control
         conformal_mass_a=binary_data["ObjectRight"]["KerrSchild"]["Mass"],
         conformal_mass_b=binary_data["ObjectLeft"]["KerrSchild"]["Mass"],
-        horizon_rotation_a=binary_domain["ObjectA"]["Interior"][
-            "ExciseWithBoundaryCondition"
-        ]["ApparentHorizon"]["Rotation"],
-        horizon_rotation_b=binary_domain["ObjectB"]["Interior"][
-            "ExciseWithBoundaryCondition"
-        ]["ApparentHorizon"]["Rotation"],
+        horizon_rotation_a=list(horizon_rotation_a),
+        horizon_rotation_b=list(horizon_rotation_b),
         center_of_mass_offset=[x_offset, y_offset, z_offset],
         linear_velocity=binary_data["LinearVelocity"],
         # Scheduling options
         refinement_level=id_params["control_refinement_level"],
         polynomial_order=id_params["control_polynomial_order"],
+        negative_expansion_bc=negative_expansion_bc,
+        solution_shift=solution_shift,
         control=True,
         evolve=evolve,
         eccentricity_control=True,

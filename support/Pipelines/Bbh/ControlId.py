@@ -15,6 +15,7 @@ from spectre.Pipelines.Bbh.InitialData import (
     SolutionShift,
     TargetParams,
     generate_id,
+    horizon_rotations_without_orbital_rotation,
 )
 from spectre.support.DirectoryStructure import Segment
 
@@ -134,8 +135,9 @@ def control_id(
       polynomial_order: p-refinement used in control loop.
       negative_expansion_bc: Place the excisions inside of apparent horizons.
       solution_shift: How the shift of the negative-expansion solutions is
-        imposed at the excisions, 'Comoving', 'ComovingWithTangential' or
-        'ComovingWithBoostedTangential'. With
+        imposed at the excisions, 'Comoving', 'ComovingWithTangential',
+        'ComovingWithBoostedTangential' or 'ComovingWithConformalTangential'.
+        With
         'ComovingWithTangential', the tangential part of the comoving shift of
         the solutions includes the frame dragging of the spin, so the horizon
         rotation acts as a correction around zero.
@@ -152,7 +154,6 @@ def control_id(
         id_metadata, id_input_file = yaml.safe_load_all(open_input_file)
     target_params = id_metadata["TargetParams"]
     binary_data = id_input_file["Background"]["Binary"]
-    domain_data = id_input_file["DomainCreator"]["BinaryCompactObject"]
 
     # Get initial xyz offset
     # Note: CenterOfMassOffset contains only the yz offsets, so we need to get
@@ -167,26 +168,21 @@ def control_id(
     x_offset = x_A - Newtonian_x_A
     y_offset, z_offset = binary_data["CenterOfMassOffset"]
 
-    # Get initial horizon rotations
-    orbital_angular_velocity = binary_data["AngularVelocity"]
-    # The orbital angular velocity is only added to the horizon rotation when
-    # the tangential shift of the negative-expansion solution is not imposed
-    # (see `id_parameters`). With the tangential shift, the frame dragging of
-    # the spin is also imposed through the solution, so the horizon rotation
+    # Get initial horizon rotations without the orbital frame rotation, which
+    # `id_parameters` adds again (see `orbital_horizon_rotation`). With the
+    # tangential shift of the negative-expansion solution, the frame dragging
+    # of the spin is also imposed through the solution, so the horizon rotation
     # read here is a correction around zero (see `generate_id`).
-    rotation_offset = (
-        0.0
-        if negative_expansion_bc and solution_shift == "ComovingWithTangential"
-        else orbital_angular_velocity
+    orbital_angular_velocity = binary_data["AngularVelocity"]
+    horizon_rotation_a, horizon_rotation_b = (
+        horizon_rotations_without_orbital_rotation(
+            id_input_file,
+            negative_expansion_bc=negative_expansion_bc,
+            solution_shift=solution_shift,
+        )
     )
-    horizon_rotation_a = domain_data["ObjectA"]["Interior"][
-        "ExciseWithBoundaryCondition"
-    ]["ApparentHorizon"]["Rotation"]
-    horizon_rotation_a[2] -= rotation_offset
-    horizon_rotation_b = domain_data["ObjectB"]["Interior"][
-        "ExciseWithBoundaryCondition"
-    ]["ApparentHorizon"]["Rotation"]
-    horizon_rotation_b[2] -= rotation_offset
+    horizon_rotation_a = list(horizon_rotation_a)
+    horizon_rotation_b = list(horizon_rotation_b)
 
     # Combine initial choices of free data in a dictionary
     initial_free_data = dict(

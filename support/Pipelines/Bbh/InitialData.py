@@ -48,13 +48,97 @@ DEFAULT_TARGET_PARAMS: Dict[TargetParams, float] = {
 # excisions. These are the values of the 'SolutionShift' option of the
 # 'ApparentHorizon' boundary condition that the pipeline supports.
 SolutionShift = Literal[
-    "Comoving", "ComovingWithTangential", "ComovingWithBoostedTangential"
+    "Comoving",
+    "ComovingWithTangential",
+    "ComovingWithBoostedTangential",
+    "ComovingWithConformalTangential",
 ]
 SOLUTION_SHIFT_VALUES = [
     "Comoving",
     "ComovingWithTangential",
     "ComovingWithBoostedTangential",
+    "ComovingWithConformalTangential",
 ]
+
+
+def orbital_horizon_rotation(
+    orbital_angular_velocity: float,
+    velocity: Sequence[float],
+    negative_expansion_bc: bool,
+    solution_shift: SolutionShift,
+) -> float:
+    """z component of the orbital frame rotation in the horizon rotation.
+
+    The pipeline adds this term to the z component of the horizon rotation
+    parameters ('Rotation' of the 'ApparentHorizon' boundary condition), which
+    otherwise only contain the spin of the black hole.
+
+    - With the tangential shift of the negative-expansion solution
+      ('ComovingWithTangential'), the orbital frame rotation is already
+      contained in the comoving shift of the solution, so the term is zero.
+    - With 'ComovingWithConformalTangential', the rotation parameters are rates
+      per rest-frame time of the black hole, and the boundary condition divides
+      them by the Lorentz factor gamma of its velocity. The orbital frame
+      rotation is a rate per coordinate time, so the term is gamma * Omega_0.
+      This neglects the precession of the gyroscope frame of the black hole.
+    - Otherwise the term is Omega_0.
+
+    Arguments:
+      orbital_angular_velocity: Omega_0.
+      velocity: Velocity of the black hole, i.e. the boost velocity of its
+        negative-expansion solution.
+      negative_expansion_bc: Whether the negative-expansion boundary condition
+        is used.
+      solution_shift: How the shift of the negative-expansion solution is
+        imposed.
+    """
+    if not negative_expansion_bc:
+        return orbital_angular_velocity
+    if solution_shift == "ComovingWithTangential":
+        return 0.0
+    if solution_shift == "ComovingWithConformalTangential":
+        velocity = np.asarray(velocity, dtype=float)
+        return orbital_angular_velocity / np.sqrt(
+            1.0 - np.dot(velocity, velocity)
+        )
+    return orbital_angular_velocity
+
+
+def horizon_rotations_without_orbital_rotation(
+    id_input_file: dict,
+    negative_expansion_bc: bool,
+    solution_shift: SolutionShift,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Horizon rotations of an initial data input file without the orbital
+    frame rotation (see 'orbital_horizon_rotation').
+
+    These are the values to pass as 'horizon_rotation_a/b' to 'generate_id' or
+    'id_parameters', which add the orbital frame rotation again.
+
+    Returns the horizon rotations of black hole A (on the positive x-axis) and
+    B.
+    """
+    binary_data = id_input_file["Background"]["Binary"]
+    domain_data = id_input_file["DomainCreator"]["BinaryCompactObject"]
+    orbital_angular_velocity = binary_data["AngularVelocity"]
+    result = []
+    for obj, kerr in [("ObjectA", "ObjectRight"), ("ObjectB", "ObjectLeft")]:
+        horizon_rotation = np.array(
+            domain_data[obj]["Interior"]["ExciseWithBoundaryCondition"][
+                "ApparentHorizon"
+            ]["Rotation"],
+            dtype=float,
+        )
+        horizon_rotation[2] -= orbital_horizon_rotation(
+            orbital_angular_velocity,
+            velocity=binary_data[kerr]["KerrSchild"].get(
+                "Velocity", [0.0, 0.0, 0.0]
+            ),
+            negative_expansion_bc=negative_expansion_bc,
+            solution_shift=solution_shift,
+        )
+        result.append(horizon_rotation)
+    return result[0], result[1]
 
 
 def L1_distance(m1, m2, separation):
@@ -176,17 +260,16 @@ def id_parameters(
       negative_expansion_bc: Place the excision boundaries inside of the
         apparent horizons.
       solution_shift: How the shift of the negative-expansion solutions is
-        imposed at the excisions, 'Comoving', 'ComovingWithTangential' or
-        'ComovingWithBoostedTangential'. Only used if 'negative_expansion_bc'
-        is True.
+        imposed at the excisions, 'Comoving', 'ComovingWithTangential',
+        'ComovingWithBoostedTangential' or 'ComovingWithConformalTangential'.
+        Only used if 'negative_expansion_bc' is True. It determines the
+        orbital frame rotation added to the horizon rotations (see
+        'orbital_horizon_rotation').
       target_params: Target parameters for the initial data control loop.
     """
     assert solution_shift in SOLUTION_SHIFT_VALUES, (
         f"Invalid 'solution_shift' {solution_shift!r}. Must be one of "
         f"{SOLUTION_SHIFT_VALUES}."
-    )
-    imposes_tangential_shift = (
-        negative_expansion_bc and solution_shift == "ComovingWithTangential"
     )
     for required_target in [
         "MassA",
@@ -209,17 +292,8 @@ def id_parameters(
     # Spins
     chi_A = np.asarray(target_params["DimensionlessSpinA"])
     r_plus_A = conformal_mass_a * (1.0 + np.sqrt(1 - np.dot(chi_A, chi_A)))
-    Omega_A = horizon_rotation_a
-    # Do not add orbital_angular_velocity if imposing the tangential shift
-    # of the negative-expansion solution, since it already includes it (as
-    # well as the frame dragging of the spin)
-    Omega_A[2] += 0.0 if imposes_tangential_shift else orbital_angular_velocity
     chi_B = np.asarray(target_params["DimensionlessSpinB"])
     r_plus_B = conformal_mass_b * (1.0 + np.sqrt(1 - np.dot(chi_B, chi_B)))
-    Omega_B = horizon_rotation_b
-    # Do not add orbital_angular_velocity if imposing the tangential shift
-    # of the negative-expansion solution (see above)
-    Omega_B[2] += 0.0 if imposes_tangential_shift else orbital_angular_velocity
     # Falloff widths of superposition
     L1_dist_A = L1_distance(conformal_mass_a, conformal_mass_b, separation)
     L1_dist_B = separation - L1_dist_A
@@ -254,6 +328,21 @@ def id_parameters(
     # hole, which is where the conformal spins are defined.
     chi_A_rest = rest_frame_spin(chi_A, velocity_A)
     chi_B_rest = rest_frame_spin(chi_B, velocity_B)
+    # Horizon rotations: add the orbital frame rotation to the z component
+    Omega_A = np.array(horizon_rotation_a, dtype=float)
+    Omega_A[2] += orbital_horizon_rotation(
+        orbital_angular_velocity,
+        velocity=velocity_A,
+        negative_expansion_bc=negative_expansion_bc,
+        solution_shift=solution_shift,
+    )
+    Omega_B = np.array(horizon_rotation_b, dtype=float)
+    Omega_B[2] += orbital_horizon_rotation(
+        orbital_angular_velocity,
+        velocity=velocity_B,
+        negative_expansion_bc=negative_expansion_bc,
+        solution_shift=solution_shift,
+    )
     if negative_expansion_bc:
         # For high spins, we need to place the excisions closer to the outer
         # horizon in order to avoid the inner horizon.
@@ -404,6 +493,13 @@ def generate_id(
         of a black hole moving with the background shift at its center
         (Lorentz contracted, with a position-dependent rate). The horizon
         rotation is set as for 'Comoving'.
+        'ComovingWithConformalTangential': like 'Comoving', but the rigid
+        horizon rotation is replaced by the tangential comoving shift of the
+        solutions, plus the deviation of the horizon rotation from the Kerr
+        value in terms of the rotational conformal Killing vectors of the
+        horizons. The horizon rotation is set as for 'Comoving', but with the
+        orbital angular velocity multiplied by the Lorentz factor of each
+        black hole.
         (default: 'Comoving')
       pipeline_dir: Directory of the simulation, in which the pipeline
         creates its runs. Required when 'evolve' is set to True. The initial
@@ -751,7 +847,11 @@ def generate_id(
         "boosted, spinning black holes. 'ComovingWithBoostedTangential': like "
         "'Comoving', but the rigid horizon rotation is replaced by the "
         "rotation of the horizon generators of a black hole moving with the "
-        "background shift at its center."
+        "background shift at its center. 'ComovingWithConformalTangential': "
+        "like 'Comoving', but the rigid horizon rotation is replaced by the "
+        "tangential comoving shift of the solutions, plus the deviation of "
+        "the horizon rotation from the Kerr value in terms of the rotational "
+        "conformal Killing vectors of the horizons."
     ),
 )
 @click.option(

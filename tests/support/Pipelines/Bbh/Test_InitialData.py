@@ -6,12 +6,19 @@ import shutil
 import unittest
 from pathlib import Path
 
+import numpy as np
 import numpy.testing as npt
 import yaml
 from click.testing import CliRunner
 
 from spectre.Informer import unit_test_build_path
-from spectre.Pipelines.Bbh.InitialData import generate_id_command, id_parameters
+from spectre.Pipelines.Bbh.InitialData import (
+    SOLUTION_SHIFT_VALUES,
+    generate_id_command,
+    horizon_rotations_without_orbital_rotation,
+    id_parameters,
+    orbital_horizon_rotation,
+)
 from spectre.support.Logging import configure_logging
 
 
@@ -110,6 +117,150 @@ class TestInitialData(unittest.TestCase):
             + params["ConformalMassLeft"] * (params["XLeft"] - 0.1),
             0.0,
         )
+
+    def test_orbital_horizon_rotation(self):
+        velocity = [0.3, -0.2, 0.1]
+        gamma = 1.0 / np.sqrt(1.0 - np.dot(velocity, velocity))
+        for solution_shift in SOLUTION_SHIFT_VALUES:
+            # Without the negative-expansion condition the orbital frame
+            # rotation is always added
+            self.assertEqual(
+                orbital_horizon_rotation(0.01, velocity, False, solution_shift),
+                0.01,
+            )
+        self.assertEqual(
+            orbital_horizon_rotation(0.01, velocity, True, "Comoving"), 0.01
+        )
+        self.assertEqual(
+            orbital_horizon_rotation(
+                0.01, velocity, True, "ComovingWithBoostedTangential"
+            ),
+            0.01,
+        )
+        self.assertEqual(
+            orbital_horizon_rotation(
+                0.01, velocity, True, "ComovingWithTangential"
+            ),
+            0.0,
+        )
+        self.assertAlmostEqual(
+            orbital_horizon_rotation(
+                0.01, velocity, True, "ComovingWithConformalTangential"
+            ),
+            gamma * 0.01,
+        )
+
+    def test_conformal_tangential(self):
+        # With 'ComovingWithConformalTangential' the orbital frame rotation in
+        # the horizon rotation is multiplied by the Lorentz factor of each
+        # black hole
+        params = id_parameters(
+            conformal_mass_a=0.6,
+            conformal_mass_b=0.4,
+            horizon_rotation_a=[-0.04, -0.08, -0.1],
+            horizon_rotation_b=[-0.3, -0.4, -0.4],
+            center_of_mass_offset=[0.1, 0.2, 0.3],
+            linear_velocity=[0.1, 0.2, 0.3],
+            separation=20.0,
+            orbital_angular_velocity=0.01,
+            radial_expansion_velocity=-1.0e-5,
+            refinement_level=1,
+            polynomial_order=5,
+            negative_expansion_bc=True,
+            solution_shift="ComovingWithConformalTangential",
+            target_params={
+                "MassA": 0.6,
+                "MassB": 0.4,
+                "DimensionlessSpinA": [0.1, 0.2, 0.3],
+                "DimensionlessSpinB": [0.4, 0.5, 0.6],
+            },
+        )
+        self.assertEqual(
+            params["SolutionShift"], "ComovingWithConformalTangential"
+        )
+        for side, rotation in [
+            ("Right", [-0.04, -0.08, -0.1]),
+            ("Left", [-0.3, -0.4, -0.4]),
+        ]:
+            velocity = [
+                params[f"ConformalVelocity{side}_{xyz}"] for xyz in "xyz"
+            ]
+            gamma = 1.0 / np.sqrt(1.0 - np.dot(velocity, velocity))
+            npt.assert_allclose(
+                [params[f"HorizonRotation{side}_{xyz}"] for xyz in "xyz"],
+                [rotation[0], rotation[1], rotation[2] + gamma * 0.01],
+            )
+
+    def test_horizon_rotations_without_orbital_rotation(self):
+        # Reading the horizon rotations back from an input file removes the
+        # orbital frame rotation that `id_parameters` added
+        for negative_expansion_bc in [True, False]:
+            for solution_shift in SOLUTION_SHIFT_VALUES:
+                params = id_parameters(
+                    conformal_mass_a=0.6,
+                    conformal_mass_b=0.4,
+                    horizon_rotation_a=[-0.04, -0.08, -0.1],
+                    horizon_rotation_b=[-0.3, -0.4, -0.4],
+                    center_of_mass_offset=[0.1, 0.2, 0.3],
+                    linear_velocity=[0.1, 0.2, 0.3],
+                    separation=20.0,
+                    orbital_angular_velocity=0.01,
+                    radial_expansion_velocity=-1.0e-5,
+                    refinement_level=1,
+                    polynomial_order=5,
+                    negative_expansion_bc=negative_expansion_bc,
+                    solution_shift=solution_shift,
+                    target_params={
+                        "MassA": 0.6,
+                        "MassB": 0.4,
+                        "DimensionlessSpinA": [0.1, 0.2, 0.3],
+                        "DimensionlessSpinB": [0.4, 0.5, 0.6],
+                    },
+                )
+                horizon_bc = lambda side: {
+                    "Interior": {
+                        "ExciseWithBoundaryCondition": {
+                            "ApparentHorizon": {
+                                "Rotation": [
+                                    params[f"HorizonRotation{side}_{xyz}"]
+                                    for xyz in "xyz"
+                                ]
+                            }
+                        }
+                    }
+                }
+                kerr = lambda side: {
+                    "KerrSchild": {
+                        "Velocity": [
+                            params[f"ConformalVelocity{side}_{xyz}"]
+                            for xyz in "xyz"
+                        ]
+                    }
+                }
+                id_input_file = {
+                    "Background": {
+                        "Binary": {
+                            "AngularVelocity": params["OrbitalAngularVelocity"],
+                            "ObjectRight": kerr("Right"),
+                            "ObjectLeft": kerr("Left"),
+                        }
+                    },
+                    "DomainCreator": {
+                        "BinaryCompactObject": {
+                            "ObjectA": horizon_bc("Right"),
+                            "ObjectB": horizon_bc("Left"),
+                        }
+                    },
+                }
+                rotation_a, rotation_b = (
+                    horizon_rotations_without_orbital_rotation(
+                        id_input_file,
+                        negative_expansion_bc=negative_expansion_bc,
+                        solution_shift=solution_shift,
+                    )
+                )
+                npt.assert_allclose(rotation_a, [-0.04, -0.08, -0.1])
+                npt.assert_allclose(rotation_b, [-0.3, -0.4, -0.4])
 
     def test_cli(self):
         common_args = [
@@ -265,6 +416,54 @@ class TestInitialData(unittest.TestCase):
                 horizon_bc["NegativeExpansion"]["SolutionShift"],
                 "ComovingWithTangential",
             )
+        # Test with the Kerr tangential shift and the conformal rotation offset.
+        # The initial guess for the spin part of the horizon rotations is the
+        # same as for 'Comoving', but the orbital frame rotation is multiplied
+        # by the Lorentz factor of each black hole.
+        rotations = {}
+        for solution_shift in ["Comoving", "ComovingWithConformalTangential"]:
+            try:
+                generate_id_command(
+                    common_args
+                    + [
+                        "-o",
+                        str(self.test_dir / solution_shift),
+                        "--solution-shift",
+                        solution_shift,
+                        "--no-submit",
+                    ]
+                )
+            except SystemExit as e:
+                self.assertEqual(e.code, 0)
+            with open(
+                self.test_dir
+                / solution_shift
+                / "0000_InitialData/InitialData.yaml",
+                "r",
+            ) as open_input_file:
+                metadata, input_file = yaml.safe_load_all(open_input_file)
+            self.assertEqual(
+                metadata["Next"]["With"]["solution_shift"], solution_shift
+            )
+            domain = input_file["DomainCreator"]["BinaryCompactObject"]
+            for obj in ["ObjectA", "ObjectB"]:
+                self.assertEqual(
+                    domain[obj]["Interior"]["ExciseWithBoundaryCondition"][
+                        "ApparentHorizon"
+                    ]["NegativeExpansion"]["SolutionShift"],
+                    solution_shift,
+                )
+            rotations[solution_shift] = (
+                horizon_rotations_without_orbital_rotation(
+                    input_file,
+                    negative_expansion_bc=True,
+                    solution_shift=solution_shift,
+                )
+            )
+        for comoving, conformal in zip(
+            rotations["Comoving"], rotations["ComovingWithConformalTangential"]
+        ):
+            npt.assert_allclose(conformal, comoving)
 
 
 if __name__ == "__main__":
