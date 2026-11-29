@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <limits>
 #include <numbers>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -1081,8 +1082,15 @@ void test_conformal_tangential(const std::array<double, 3>& velocity) {
       num_points, std::numeric_limits<double>::signaling_NaN()};
   const tnsr::iJ<DataVector, 3> deriv_shift_excess{
       num_points, std::numeric_limits<double>::signaling_NaN()};
+  const auto kerr_lapse = get<gr::Tags::Lapse<DataVector>>(solution.variables(
+      x_centered, tmpl::list<gr::Tags::Lapse<DataVector>>{}));
+  // Apply the boundary condition with the conformal factor and lapse of the
+  // Kerr solution, or with a different conformal factor `conformal_factor` and
+  // the Kerr lapse, alpha psi = alpha_Kerr psi
   const auto apply_horizon = [&](const std::array<double, 3>& rotation,
-                                 const NegativeExpansionShift shift) {
+                                 const NegativeExpansionShift shift,
+                                 const std::optional<double> conformal_factor =
+                                     std::nullopt) {
     const ApparentHorizon<Xcts::Geometry::Curved> horizon{
         center, rotation, std::nullopt,
         std::make_optional(
@@ -1091,11 +1099,18 @@ void test_conformal_tangential(const std::array<double, 3>& velocity) {
     // The condition on the conformal factor reads the normal flux of the
     // shift excess, which is set to zero here
     SurfaceVars vars{num_points, 0.};
-    get<Tags::ConformalFactorMinusOne<DataVector>>(vars) =
-        get<Tags::ConformalFactorMinusOne<DataVector>>(background_fields);
-    get<Tags::LapseTimesConformalFactorMinusOne<DataVector>>(vars) =
-        get<Tags::LapseTimesConformalFactorMinusOne<DataVector>>(
-            background_fields);
+    if (conformal_factor.has_value()) {
+      get(get<Tags::ConformalFactorMinusOne<DataVector>>(vars)) =
+          *conformal_factor - 1.;
+      get(get<Tags::LapseTimesConformalFactorMinusOne<DataVector>>(vars)) =
+          get(kerr_lapse) * *conformal_factor - 1.;
+    } else {
+      get<Tags::ConformalFactorMinusOne<DataVector>>(vars) =
+          get<Tags::ConformalFactorMinusOne<DataVector>>(background_fields);
+      get<Tags::LapseTimesConformalFactorMinusOne<DataVector>>(vars) =
+          get<Tags::LapseTimesConformalFactorMinusOne<DataVector>>(
+              background_fields);
+    }
     horizon.apply(
         make_not_null(&get<Tags::ConformalFactorMinusOne<DataVector>>(vars)),
         make_not_null(
@@ -1194,6 +1209,35 @@ void test_conformal_tangential(const std::array<double, 3>& velocity) {
             vars),
         get<::Tags::NormalDotFlux<Tags::ConformalFactorMinusOne<DataVector>>>(
             conformal_vars));
+  }
+
+  // With a conformal factor different from the Kerr solution (psi != 1) and
+  // the Kerr lapse, the orthogonal and tangential parts of the comoving shift
+  // are projected with the same (current) normal, so the imposed shift is
+  // still the comoving shift of the Kerr solution, as for
+  // `ComovingWithTangential`. With `Comoving`, epsilon is computed with the
+  // unit normal of the Kerr metric, so its normal part differs.
+  {
+    INFO("Conformal factor different from Kerr");
+    const double conformal_factor = 1.3;
+    for (const auto& [shift, rotation] :
+         {std::pair{NegativeExpansionShift::ComovingWithConformalTangential,
+                    kerr_rotation},
+          std::pair{NegativeExpansionShift::ComovingWithTangential,
+                    std::array<double, 3>{{0., 0., 0.}}}}) {
+      CAPTURE(shift);
+      const auto vars = apply_horizon(rotation, shift, conformal_factor);
+      const auto& shift_excess =
+          get<Tags::ShiftExcess<DataVector, 3, Frame::Inertial>>(vars);
+      CHECK_ITERABLE_APPROX(shift_excess, expected_shift_excess);
+    }
+    const auto comoving_vars = apply_horizon(
+        kerr_rotation, NegativeExpansionShift::Comoving, conformal_factor);
+    CHECK(max(abs(normal_component(
+                      get<Tags::ShiftExcess<DataVector, 3, Frame::Inertial>>(
+                          comoving_vars)) -
+                  normal_component(expected_shift_excess) -
+                  normal_component(rigid_rotation))) > 1.e-3);
   }
 
   // A deviation of the rotation parameters from their Kerr value adds the

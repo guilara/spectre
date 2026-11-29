@@ -213,22 +213,11 @@ void normal_gradient_term_curved(
 // about the center of the black hole) is not a symmetry of the solution, so it
 // does not enter the shift of the solution.
 //
-// With `ComovingWithTangential`, only the part -lapse of epsilon is returned.
-// The orthogonal part s_i shift^i is then imposed with the normal of the
-// current spatial metric, together with the tangential part, by imposing the
-// full shift of the solution (see `apparent_horizon_impl`).
-//
-// With `ComovingWithConformalTangential` and a `conformal_tangential` input
-// (the velocity v of the black hole and the conformal rotation offset
-// Delta^i = gamma^-1 L^i_j (Omega^j - Omega_Kerr^j)), the returned
-// `solution_shift` is instead the tangential shift
-//   P_K [beta_Kerr + v + Delta],
-// where P_K^i_j = delta^i_j - s^i s_j projects with the unit normal of the Kerr
-// metric. Epsilon is computed as with `Comoving`.
-struct ConformalTangentialInput {
-  std::reference_wrapper<const tnsr::I<DataVector, 3>> conformal_offset;
-};
-
+// With `ComovingWithTangential` and `ComovingWithConformalTangential`, only the
+// part -lapse of epsilon is returned. The orthogonal part s_i shift^i is then
+// imposed with the normal of the current spatial metric, together with the
+// tangential part, by imposing the full shift of the solution (see
+// `apparent_horizon_impl`).
 void negative_expansion_quantities(
     const gsl::not_null<Scalar<DataVector>*> expansion,
     const gsl::not_null<Scalar<DataVector>*> beta_orthogonal_correction,
@@ -238,9 +227,7 @@ void negative_expansion_quantities(
     const std::array<double, 3>& velocity, const tnsr::I<DataVector, 3>& x,
     const tnsr::i<DataVector, 3>& conformal_face_normal,
     const Scalar<DataVector>& unnormalized_conformal_face_normal_magnitude,
-    const tnsr::ij<DataVector, 3>& deriv_unnormalized_face_normal,
-    const std::optional<ConformalTangentialInput>& conformal_tangential =
-        std::nullopt) {
+    const tnsr::ij<DataVector, 3>& deriv_unnormalized_face_normal) {
   using analytic_tags =
       tmpl::list<gr::Tags::InverseSpatialMetric<DataVector, 3>,
                  ::Tags::deriv<gr::Tags::SpatialMetric<DataVector, 3>,
@@ -318,34 +305,15 @@ void negative_expansion_quantities(
     solution_shift->get(i) = shift.get(i) + gsl::at(velocity, i);
   }
   if (negative_expansion_shift ==
-      NegativeExpansionShift::ComovingWithTangential) {
+          NegativeExpansionShift::ComovingWithTangential or
+      negative_expansion_shift ==
+          NegativeExpansionShift::ComovingWithConformalTangential) {
     get(*beta_orthogonal_correction) = -get(lapse);
     return;
   }
   normal_dot_flux(beta_orthogonal_correction, face_normal, *solution_shift);
   get(*beta_orthogonal_correction) *= -1.;
   get(*beta_orthogonal_correction) -= get(lapse);
-  if (negative_expansion_shift ==
-          NegativeExpansionShift::ComovingWithConformalTangential and
-      conformal_tangential.has_value()) {
-    // Tangential shift P_K [beta_Kerr + v + Delta]. The frame rotation of the
-    // background shift enters only through the rotation parameters (and hence
-    // through the conformal Killing vectors). Use the magnitude buffer for
-    // s_j V^j, since it's no longer needed.
-    for (size_t i = 0; i < 3; ++i) {
-      solution_shift->get(i) +=
-          conformal_tangential->conformal_offset.get().get(i);
-    }
-    DataVector& normal_component = get(face_normal_magnitude);
-    normal_component = get<0>(face_normal) * get<0>(*solution_shift) +
-                       get<1>(face_normal) * get<1>(*solution_shift) +
-                       get<2>(face_normal) * get<2>(*solution_shift);
-    // The face normal points into the excised region, n = -s, so the
-    // projector is the same with n
-    for (size_t i = 0; i < 3; ++i) {
-      solution_shift->get(i) -= normal_component * face_normal_raised.get(i);
-    }
-  }
 }
 
 // Add the rotation of the horizon generators of a black hole moving with
@@ -470,7 +438,6 @@ void apparent_horizon_impl(
       solution_for_negative_expansion.has_value() and
       negative_expansion_shift ==
           NegativeExpansionShift::ComovingWithConformalTangential;
-  std::optional<ConformalTangentialInput> conformal_tangential_input{};
   if (conformal_tangential) {
     // Deviation of the rotation parameters from their Kerr value,
     // Omega - Omega_Kerr with Omega_Kerr = -chi / (2 r_+), imposed with the
@@ -501,8 +468,6 @@ void apparent_horizon_impl(
           make_not_null(&conformal_offset), x_kerr, rotation_offset, kerr->mass,
           kerr->dimensionless_spin, kerr->velocity, kerr->coordinates);
     }
-    conformal_tangential_input =
-        ConformalTangentialInput{std::cref(conformal_offset)};
   }
   if (solution_for_negative_expansion.has_value()) {
     negative_expansion_quantities(
@@ -511,8 +476,7 @@ void apparent_horizon_impl(
         negative_expansion_shift,
         black_hole_velocity(**solution_for_negative_expansion,
                             negative_expansion_shift),
-        x, face_normal, face_normal_magnitude, deriv_unnormalized_face_normal,
-        conformal_tangential_input);
+        x, face_normal, face_normal_magnitude, deriv_unnormalized_face_normal);
     ASSERT(max(get(expansion_of_solution)) <
                100.0 * std::numeric_limits<double>::epsilon(),
            "Expansion of solution is not negative everywhere.");
@@ -553,12 +517,21 @@ void apparent_horizon_impl(
                          make_not_null(&get<::Tags::TempScalar<1>>(buffer)),
                          rotation, x, kerr->velocity);
   } else if (conformal_tangential) {
-    // Tangential shift of the solution in the comoving frame of the black hole
-    // plus the conformal rotation offset, both projected with the Kerr normal
-    // (computed by `negative_expansion_quantities`). It replaces the rigid
-    // rotation.
+    // Full comoving shift of the solution, beta_co = beta_Kerr + v, as with
+    // `ComovingWithTangential` (see below), plus the conformal rotation offset
+    // projected with the conformal normal, \bar{P}^i_j = delta^i_j -
+    // \bar{s}^i \bar{s}_j. It replaces the rigid rotation. Use the
+    // `beta_orthogonal` buffer for \bar{s}_j Delta^j. The face normal points
+    // into the excised region, n = -\bar{s}, so the projector is the same.
+    const tnsr::I<DataVector, 3>& conformal_offset =
+        get<::Tags::TempI<5, 3>>(buffer);
+    DataVector& normal_component = get(beta_orthogonal);
+    normal_component = get<0>(face_normal) * get<0>(conformal_offset) +
+                       get<1>(face_normal) * get<1>(conformal_offset) +
+                       get<2>(face_normal) * get<2>(conformal_offset);
     for (size_t i = 0; i < 3; ++i) {
-      shift_excess->get(i) += solution_shift.get(i);
+      shift_excess->get(i) += solution_shift.get(i) + conformal_offset.get(i) -
+                              normal_component * face_normal_raised.get(i);
     }
   } else {
     for (LeviCivitaIterator<3> it; it; ++it) {
