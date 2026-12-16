@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 
 PROJECTIONS = ["perspective", "spherical"]
 # Observers whose velocity is computed from the black hole and camera position
-OBSERVERS = ["fido", "equatorial-orbit", "retrograde-equatorial-orbit"]
+OBSERVERS = ["zamo", "equatorial-orbit", "retrograde-equatorial-orbit"]
 
 
 def _require_ray_tracer():
@@ -400,38 +400,40 @@ def equatorial_orbit_velocity(
     return (-omega * y, omega * x, 0.0)
 
 
-def fiducial_observer_velocity(
-    mass: float, spin: float, position: Sequence[float]
-):
-    """Coordinate velocity of the fiducial observer (FIDO) at a position.
+def zamo_velocity(mass: float, spin: float, position: Sequence[float]):
+    """Coordinate velocity of the zero-angular-momentum observer (ZAMO).
 
-    The fiducial (normal, Eulerian) observer has a four-velocity orthogonal to
-    the surfaces of constant t, n^a = (1, -beta^i) / alpha, so its coordinate
-    velocity is dx^i/dt = -beta^i. In the Cartesian Kerr-Schild coordinates of
-    `gr::Solutions::KerrSchild`, with mass M at the origin and dimensionless
-    spin chi along z,
+    The ZAMO (Bardeen, Press & Teukolsky 1972), also called the fiducial
+    observer (FIDO) of Boyer-Lindquist slices, has a four-velocity orthogonal
+    to the surfaces of constant Boyer-Lindquist time. It stays at fixed
+    Boyer-Lindquist r and theta and is dragged around the spin axis with the
+    angular velocity
 
-        g_ab = eta_ab + 2 H l_a l_b,  H = M r^3 / (r^4 + a^2 z^2),
-        l_a = (1, (r x + a y) / (r^2 + a^2), (r y - a x) / (r^2 + a^2), z / r),
+        omega = dphi/dt = 2 M a r / A,
+        A = (r^2 + a^2)^2 - a^2 Delta sin^2(theta),  Delta = r^2 - 2 M r + a^2,
 
-    with a = chi M and r the Boyer-Lindquist radius,
+    for a Kerr black hole of mass M at the origin with dimensionless spin chi
+    along z, a = chi M. In the Cartesian Kerr-Schild coordinates of
+    `gr::Solutions::KerrSchild`, r is the Boyer-Lindquist radius,
     r^2 = (rho^2 - a^2) / 2 + sqrt((rho^2 - a^2)^2 / 4 + a^2 z^2) for
-    rho^2 = x^2 + y^2 + z^2. The shift is beta^i = 2 H l_i / (1 + 2 H), so
+    rho^2 = x^2 + y^2 + z^2, and cos(theta) = z / r. Kerr-Schild and
+    Boyer-Lindquist time and azimuth differ only by functions of r, which is
+    constant for the ZAMO, so omega is also dphi/dt in Kerr-Schild
+    coordinates. The metric is invariant under rotations about z, so the
+    coordinate velocity is
 
-        dx^i/dt = -2 H l_i / (1 + 2 H).
+        dx^i/dt = omega (-y, x, 0).
 
-    The Kerr-Schild slices are horizon-penetrating, so the fiducial observer
-    exists everywhere outside the singularity, also inside the ergoregion and
-    the horizon. It falls toward the black hole (radially for zero spin) and
-    depends on the slicing: it is not the zero-angular-momentum observer of
-    Boyer-Lindquist slices.
+    The ZAMO has zero angular momentum, u_phi = 0, and exists only outside the
+    horizon r_+ = M + sqrt(M^2 - a^2), where it needs a diverging thrust to
+    hover. For zero spin it is the static observer.
 
     Arguments:
       mass: Mass M of the black hole.
       spin: Dimensionless spin chi along z, |chi| < 1.
       position: Coordinates (x, y, z) of the observer.
 
-    Returns: The coordinate velocity (vx, vy, vz) = -beta^i.
+    Returns: The coordinate velocity (vx, vy, vz) = omega (-y, x, 0).
     """
     a = spin * mass
     x, y, z = position
@@ -439,21 +441,19 @@ def fiducial_observer_velocity(
     r_squared = 0.5 * (radius_squared - a**2) + np.sqrt(
         0.25 * (radius_squared - a**2) ** 2 + a**2 * z**2
     )
-    if r_squared <= 0.0:
-        raise ValueError(
-            f"The position {tuple(position)} is on the singularity of the"
-            " Kerr-Schild coordinates."
-        )
     r = np.sqrt(r_squared)
-    h = mass * r**3 / (r**4 + a**2 * z**2)
-    l_lower = np.array(
-        [
-            (r * x + a * y) / (r_squared + a**2),
-            (r * y - a * x) / (r_squared + a**2),
-            z / r,
-        ]
-    )
-    return tuple(-2.0 * h * l_lower / (1.0 + 2.0 * h))
+    horizon_radius = mass + np.sqrt(mass**2 - a**2)
+    if r <= horizon_radius:
+        raise ValueError(
+            "The ZAMO exists only outside the horizon r_+ ="
+            f" {horizon_radius:g}, but the position {tuple(position)} has"
+            f" Boyer-Lindquist radius r = {r:g}."
+        )
+    sin_theta_squared = 1.0 - z**2 / r_squared
+    delta = r_squared - 2.0 * mass * r + a**2
+    big_a = (r_squared + a**2) ** 2 - a**2 * delta * sin_theta_squared
+    omega = 2.0 * mass * a * r / big_a
+    return (-omega * y, omega * x, 0.0)
 
 
 def _fmt(vector):
@@ -652,10 +652,12 @@ def _check_angular_extent(ctx, param, value):
     type=click.Choice(OBSERVERS),
     help=(
         "Compute the camera velocity for this observer instead of giving "
-        "'--velocity'. 'fido': the fiducial (normal, Eulerian) observer, "
-        "whose four-velocity is orthogonal to the surfaces of constant t, so "
-        "its velocity is minus the shift; in Kerr-Schild coordinates it falls "
-        "toward the black hole. 'equatorial-orbit': circular equatorial "
+        "'--velocity'. 'zamo': the zero-angular-momentum observer, whose "
+        "four-velocity is orthogonal to the surfaces of constant "
+        "Boyer-Lindquist time (the Boyer-Lindquist FIDO). It hovers at fixed "
+        "Boyer-Lindquist radius and is dragged around the spin axis; for zero "
+        "spin it is at rest. Needs a camera outside the horizon. "
+        "'equatorial-orbit': circular equatorial "
         "geodesic orbit "
         "in the same sense as the black hole spins (counterclockwise about +z "
         "for zero spin). 'retrograde-equatorial-orbit': the opposite sense. "
@@ -807,15 +809,15 @@ def render_black_hole_command(
             raise click.UsageError(
                 "Give either '--velocity' or '--observer', not both."
             )
-        if observer != "fido" and inclination != 90.0:
+        if observer != "zamo" and inclination != 90.0:
             raise click.BadParameter(
                 f"The observer '{observer}' orbits in the equatorial plane, so"
                 f" the inclination must be 90 degrees, but is {inclination:g}.",
                 param_hint="'--inclination'",
             )
         try:
-            if observer == "fido":
-                velocity = fiducial_observer_velocity(
+            if observer == "zamo":
+                velocity = zamo_velocity(
                     mass=mass, spin=spin, position=camera.geometry()[0]
                 )
             else:

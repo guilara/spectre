@@ -17,12 +17,12 @@ from spectre.Visualization.RenderBlackHole import (
     CameraSetup,
     downsample,
     equatorial_orbit_velocity,
-    fiducial_observer_velocity,
     render_black_hole,
     render_black_hole_command,
     render_flat,
     render_sky_map,
     sky_colors,
+    zamo_velocity,
 )
 
 
@@ -172,36 +172,66 @@ class TestRenderBlackHole(unittest.TestCase):
                 atol=1e-12,
             )
 
-    def test_fiducial_observer_velocity(self):
+    def test_zamo_velocity(self):
         mass = 1.3
         rng = np.random.default_rng(seed=0)
         for spin in [0.0, 0.7, -0.5, 0.99]:
-            # Random positions in a shell from inside the horizon to far away,
-            # on and off the equatorial plane
+            a = spin * mass
+            horizon_radius = mass + np.sqrt(mass**2 - a**2)
             for _ in range(20):
-                direction = rng.normal(size=3)
-                direction /= np.linalg.norm(direction)
-                position = rng.uniform(1.0, 60.0) * mass * direction
+                # Random Boyer-Lindquist position outside the horizon, also in
+                # the ergoregion. In Kerr-Schild coordinates
+                # x^2 + y^2 = (r^2 + a^2) sin^2(theta) and z = r cos(theta).
+                r = horizon_radius * rng.uniform(1.01, 40.0)
+                theta = rng.uniform(0.0, np.pi)
+                azimuth = rng.uniform(0.0, 2.0 * np.pi)
+                position = np.array(
+                    [
+                        np.sqrt(r**2 + a**2) * np.sin(theta) * np.cos(azimuth),
+                        np.sqrt(r**2 + a**2) * np.sin(theta) * np.sin(azimuth),
+                        r * np.cos(theta),
+                    ]
+                )
                 with self.subTest(spin=spin, position=position):
                     four_velocity = np.array(
-                        [
-                            1.0,
-                            *fiducial_observer_velocity(mass, spin, position),
-                        ]
+                        [1.0, *zamo_velocity(mass, spin, position)]
                     )
                     metric = kerr_schild_spacetime_metric(mass, spin, position)
-                    # Orthogonal to the surfaces of constant t: u_i = 0
                     lowered = metric @ four_velocity
-                    npt.assert_allclose(lowered[1:], 0.0, atol=1e-13)
-                    # Timelike, also inside the horizon
-                    self.assertLess(four_velocity @ lowered, 0.0)
-        # Schwarzschild: radial infall with -beta = -(2M/r) / (1 + 2M/r) x/r
-        position = np.array([3.0, -4.0, 12.0])
-        r = np.linalg.norm(position)
-        npt.assert_allclose(
-            fiducial_observer_velocity(1.0, 0.0, position),
-            -(2.0 / r) / (1.0 + 2.0 / r) * position / r,
+                    norm_squared = four_velocity @ lowered
+                    # Timelike, also in the ergoregion
+                    self.assertLess(norm_squared, 0.0)
+                    # Zero angular momentum: u_phi = u_a (d_phi)^a = 0 with
+                    # d_phi = (0, -y, x, 0)
+                    axial = np.array([0.0, -position[1], position[0], 0.0])
+                    self.assertAlmostEqual(
+                        lowered @ axial / np.sqrt(-norm_squared),
+                        0.0,
+                        delta=1e-12 * r,
+                    )
+                    # Relative to the Kerr-Schild normal observer,
+                    # n_a = (-alpha_KS, 0, 0, 0), the ZAMO is boosted radially
+                    # with Lorentz factor alpha_KS / alpha_BL, where
+                    # alpha_KS^2 = 1 / (1 + 2 H) and
+                    # alpha_BL^2 = Sigma Delta / A.
+                    sigma = r**2 + a**2 * np.cos(theta) ** 2
+                    delta = r**2 - 2.0 * mass * r + a**2
+                    big_a = (r**2 + a**2) ** 2 - a**2 * delta * np.sin(
+                        theta
+                    ) ** 2
+                    alpha_ks = 1.0 / np.sqrt(1.0 + 2.0 * mass * r / sigma)
+                    alpha_bl = np.sqrt(sigma * delta / big_a)
+                    lorentz_factor = alpha_ks / np.sqrt(-norm_squared)
+                    self.assertAlmostEqual(
+                        lorentz_factor / (alpha_ks / alpha_bl), 1.0, places=12
+                    )
+        # Schwarzschild: the static observer
+        self.assertEqual(
+            zamo_velocity(1.0, 0.0, (3.0, -4.0, 12.0)), (0.0, 0.0, 0.0)
         )
+        # Only outside the horizon
+        with self.assertRaisesRegex(ValueError, "outside the horizon"):
+            zamo_velocity(1.0, 0.5, (1.5, 0.0, 0.0))
 
     def test_equatorial_orbit_velocity(self):
         mass = 1.3
@@ -427,10 +457,10 @@ class TestRenderBlackHole(unittest.TestCase):
             catch_exceptions=False,
         )
         self.assertEqual(result.exit_code, 0, msg=result.output)
-        # The fiducial observer works at any inclination
+        # The ZAMO works at any inclination
         result = runner.invoke(
             render_black_hole_command,
-            args + ["--force", "--observer", "fido", "--inclination", "60"],
+            args + ["--force", "--observer", "zamo", "--inclination", "60"],
             catch_exceptions=False,
         )
         self.assertEqual(result.exit_code, 0, msg=result.output)
