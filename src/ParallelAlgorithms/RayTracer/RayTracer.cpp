@@ -258,7 +258,7 @@ void RayTracer<BackgroundSpacetime, RaySource>::operator()(
     for (size_t j = 0; j < options_.num_output_steps; ++j) {
       for (size_t k = 0; k < num_vars; ++k) {
         ray_traces_.value()(i, j, k) =
-            std::numeric_limits<double>::signaling_NaN();
+            std::numeric_limits<double>::quiet_NaN();
       }
     }
   }
