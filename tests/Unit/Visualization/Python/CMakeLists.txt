@@ -109,6 +109,16 @@ spectre_add_python_bindings_test(
   None
   TIMEOUT 10)
 
+# The ray tracer is only built with Kokkos
+if (TARGET Kokkos::kokkos)
+  spectre_add_python_bindings_test(
+    "Unit.Visualization.Python.RenderBlackHole"
+    Test_RenderBlackHole.py
+    "unit;visualization;python"
+    PyRayTracer
+    TIMEOUT 30)
+endif()
+
 if(BUILD_PYTHON_BINDINGS)
   # Test_PlotPowerMonitors imports the ScalarWave bindings for the '--sh' SW
   # and CSW paths, in addition to the GeneralizedHarmonic ones it declares

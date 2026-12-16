@@ -12,6 +12,9 @@ from spectre.RayTracer import (
     OrthographicProjection,
     PerspectiveProjection,
     RayStatus,
+    initialize,
+    is_initialized,
+    num_threads,
     trace_frame,
 )
 
@@ -30,6 +33,21 @@ class TestRayTracer(unittest.TestCase):
             num_frames=1,
             integration_time=500.0,
         )
+
+    def test_initialize(self):
+        initialize()
+        self.assertTrue(is_initialized())
+        threads = num_threads()
+        self.assertGreaterEqual(threads, 1)
+        # Repeating the call with the same number of threads or None is fine
+        initialize()
+        initialize(num_threads=threads)
+        self.assertEqual(num_threads(), threads)
+        # Kokkos can't be re-initialized with a different number of threads
+        with self.assertRaisesRegex(RuntimeError, "already initialized"):
+            initialize(num_threads=threads + 1)
+        with self.assertRaisesRegex(ValueError, "at least 1"):
+            initialize(num_threads=0)
 
     def test_schwarzschild_shadow(self):
         background = KerrSchild(mass=1.0, spin=[0.0, 0.0, 0.0])

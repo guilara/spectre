@@ -7,6 +7,7 @@
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+#include <stdexcept>
 #include <string>
 
 #include "DataStructures/Tensor/Tensor.hpp"
@@ -14,23 +15,81 @@
 #include "ParallelAlgorithms/RayTracer/RaySources/Factory.hpp"
 #include "ParallelAlgorithms/RayTracer/RayTracer.hpp"
 #include "Utilities/ErrorHandling/SegfaultHandler.hpp"
+#include "Utilities/Kokkos/KokkosCore.hpp"
 #include "Utilities/PrettyType.hpp"
 
 namespace py = pybind11;
 
 namespace ray_tracing {
 
+namespace {
+size_t kokkos_num_threads() {
+  return static_cast<size_t>(Kokkos::DefaultHostExecutionSpace{}.concurrency());
+}
+
+// Initializes Kokkos once per process. Kokkos can't be re-initialized, so the
+// number of threads is fixed by the first call. Later calls only check that
+// they don't ask for a different number of threads.
+void initialize_kokkos(const std::optional<size_t> num_threads) {
+  if (num_threads.has_value() and *num_threads == 0) {
+    throw std::invalid_argument(
+        "The number of threads must be at least 1, or None to use the default "
+        "of the Kokkos backend (for OpenMP: OMP_NUM_THREADS, or all cores).");
+  }
+  if (Kokkos::is_finalized()) {
+    throw std::runtime_error(
+        "Kokkos was already finalized and can't be initialized again in this "
+        "process.");
+  }
+  if (Kokkos::is_initialized()) {
+    if (num_threads.has_value() and *num_threads != kokkos_num_threads()) {
+      throw std::runtime_error(
+          "Kokkos is already initialized with " +
+          std::to_string(kokkos_num_threads()) +
+          " threads, so it can't use the requested " +
+          std::to_string(*num_threads) +
+          ". Call 'initialize' before anything else that uses Kokkos, e.g. "
+          "'trace_frame'.");
+    }
+    return;
+  }
+  Kokkos::InitializationSettings settings{};
+  if (num_threads.has_value()) {
+    settings.set_num_threads(static_cast<int>(*num_threads));
+  }
+  Kokkos::initialize(settings);
+  // Finalize Kokkos when the interpreter exits. All Kokkos views are local
+  // to the bound functions, so none outlive this point.
+  py::module_::import("atexit").attr("register")(
+      py::cpp_function([]() { Kokkos::finalize(); }));
+}
+}  // namespace
+
 PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
   enable_segfault_handler();
   py::module_::import("spectre.DataStructures");
   py::module_::import("spectre.DataStructures.Tensor");
-  if (not Kokkos::is_initialized()) {
-    Kokkos::initialize();
-    // Finalize Kokkos when the interpreter exits. All Kokkos views are local
-    // to the bound functions, so none outlive this point.
-    py::module_::import("atexit").attr("register")(
-        py::cpp_function([]() { Kokkos::finalize(); }));
-  }
+  m.def("initialize", &initialize_kokkos,
+        py::arg("num_threads") = std::nullopt,
+        "Initialize Kokkos with the given number of host threads. Kokkos is "
+        "initialized only once per process, so call this before anything "
+        "else that traces rays. Without a call, 'trace_frame' initializes "
+        "Kokkos with the backend's default number of threads (for OpenMP: "
+        "OMP_NUM_THREADS, or all cores). Repeating the call with the same "
+        "number of threads, or with None, does nothing. The Serial backend "
+        "always runs one thread.");
+  m.def("is_initialized", []() { return Kokkos::is_initialized(); },
+        "Whether Kokkos is initialized");
+  m.def(
+      "num_threads",
+      []() {
+        if (not Kokkos::is_initialized()) {
+          throw std::runtime_error(
+              "Kokkos is not initialized yet. Call 'initialize' first.");
+        }
+        return kokkos_num_threads();
+      },
+      "Number of host threads Kokkos runs on. Kokkos must be initialized.");
   py::class_<BackgroundSpacetime>(m, "BackgroundSpacetime").doc() =
       "Abstract base class for background spacetimes";
   py::class_<WrappedGr<gr::Solutions::KerrSchild>, BackgroundSpacetime>(
@@ -96,6 +155,7 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
          const std::optional<std::string>& output_file_name,
          const std::optional<std::string>& results_subfile_name,
          const std::optional<std::string>& traces_subfile_name) {
+        initialize_kokkos(std::nullopt);
         const TraceOptions options{.abs_tol = abs_tol,
                                    .rel_tol = rel_tol,
                                    .num_output_steps = num_output_steps,

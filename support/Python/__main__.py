@@ -38,6 +38,7 @@ class Cli(click.Group):
             "plot",
             "render-1d",
             "render-3d",
+            "render-black-hole",
             "resubmit",
             "run-next",
             "schedule",
@@ -136,6 +137,12 @@ class Cli(click.Group):
             from spectre.Visualization.Render3D import render_3d_command
 
             return render_3d_command
+        elif name == "render-black-hole":
+            from spectre.Visualization.RenderBlackHole import (
+                render_black_hole_command,
+            )
+
+            return render_black_hole_command
         elif name == "resubmit":
             from spectre.support.Resubmit import resubmit_command
 
