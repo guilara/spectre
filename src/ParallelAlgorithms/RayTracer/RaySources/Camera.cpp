@@ -19,6 +19,8 @@
 #include "DataStructures/Tensor/EagerMath/Magnitude.hpp"
 #include "DataStructures/Tensor/EagerMath/RaiseOrLowerIndex.hpp"
 #include "DataStructures/Tensor/Tensor.hpp"
+#include "Options/Context.hpp"
+#include "Options/ParseError.hpp"
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/BackgroundSpacetime.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/RaySource.hpp"
 #include "PointwiseFunctions/GeneralRelativity/InverseSpacetimeMetric.hpp"
@@ -41,6 +43,24 @@ OrthographicProjection::OrthographicProjection(
     : extent(extent_in) {}
 
 void OrthographicProjection::pup(PUP::er& p) { p | extent; }
+
+SphericalProjection::SphericalProjection(
+    const std::array<double, 2> angular_extent_in,
+    const Options::Context& context)
+    : angular_extent(angular_extent_in) {
+  if (angular_extent[0] <= 0.0 or angular_extent[0] > 360.0) {
+    PARSE_ERROR(context, "The longitude extent must be in (0, 360] degrees, "
+                         "but is "
+                             << angular_extent[0] << ".");
+  }
+  if (angular_extent[1] <= 0.0 or angular_extent[1] > 180.0) {
+    PARSE_ERROR(context, "The latitude extent must be in (0, 180] degrees, "
+                         "but is "
+                             << angular_extent[1] << ".");
+  }
+}
+
+void SphericalProjection::pup(PUP::er& p) { p | angular_extent; }
 
 Camera::Camera(const std::array<double, 3> position,
                const std::array<double, 3> focus,
@@ -187,6 +207,21 @@ tuples::tagged_tuple_from_typelist<typename Camera::tags> Camera::operator()(
             }
             return tuples::tagged_tuple_from_typelist<typename Camera::tags>{
                 time_, std::move(position), momentum(direction_),
+                -integration_time_};
+          },
+          [&](const SphericalProjection& spherical) {
+            // Longitude (positive to the right) and latitude (positive up)
+            const double longitude =
+                0.5 * x_screen * spherical.angular_extent[0] * M_PI / 180.0;
+            const double latitude =
+                -0.5 * y_screen * spherical.angular_extent[1] * M_PI / 180.0;
+            // Unit vector because the tetrad is orthonormal
+            const auto view_direction = tenex::evaluate<ti::A>(
+                cos(latitude) * (cos(longitude) * direction_(ti::A) +
+                                 sin(longitude) * right_(ti::A)) +
+                sin(latitude) * up_(ti::A));
+            return tuples::tagged_tuple_from_typelist<typename Camera::tags>{
+                time_, position_, momentum(view_direction),
                 -integration_time_};
           }},
       projection_);

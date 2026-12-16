@@ -50,6 +50,13 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
                                      OrthographicProjection::help)
       .def(py::init<std::array<double, 2>>(), py::arg("extent"))
       .def_readonly("extent", &OrthographicProjection::extent);
+  py::class_<SphericalProjection>(m, "SphericalProjection",
+                                  SphericalProjection::help)
+      .def(py::init([](const std::array<double, 2> angular_extent) {
+             return SphericalProjection{angular_extent};
+           }),
+           py::arg("angular_extent"))
+      .def_readonly("angular_extent", &SphericalProjection::angular_extent);
   py::class_<Camera, RaySource>(m, "Camera")
       .def(py::init<std::array<double, 3>, std::array<double, 3>,
                     std::array<double, 3>, Camera::Projection::type,

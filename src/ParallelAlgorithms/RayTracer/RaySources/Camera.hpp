@@ -10,6 +10,7 @@
 #include <variant>
 
 #include "DataStructures/Tensor/Tensor.hpp"
+#include "Options/Context.hpp"
 #include "Options/String.hpp"
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/BackgroundSpacetime.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/RaySource.hpp"
@@ -77,6 +78,55 @@ struct OrthographicProjection {
 };
 
 /*!
+ * \brief An equirectangular (panoramic) camera: rays fan out from the camera
+ * position over a range of longitudes and latitudes in the camera frame.
+ *
+ * The screen coordinates $\xi, \eta \in [-1, 1]$ map linearly to the longitude
+ * $\lambda = \xi \Delta\lambda / 2$ (positive to the right) and the latitude
+ * $\beta = -\eta \Delta\beta / 2$ (positive up), where $\Delta\lambda$ and
+ * $\Delta\beta$ are the two components of the angular extent. The camera looks
+ * in the direction
+ * \begin{equation}
+ *   \nu = \cos\beta \, (\cos\lambda \, d + \sin\lambda \, r) + \sin\beta \, u
+ *   \text{,}
+ * \end{equation}
+ * where $d$, $u$, and $r$ are the viewing, up, and right directions of the
+ * camera tetrad. An extent of $[360, 180]$ covers the full sky around the
+ * camera, with the viewing direction at the center of the image. Use
+ * `CenterRays: true` for the full sky so the left and right edges, which both
+ * look backwards, don't duplicate each other.
+ */
+struct SphericalProjection {
+  /// Option group that names this projection in the input file
+  struct Spherical {
+    static constexpr Options::String help =
+        "Equirectangular (panoramic) camera. Rays fan out from the camera "
+        "position, uniformly spaced in longitude and latitude in the camera "
+        "frame. An angular extent of [360, 180] covers the full sky.";
+  };
+  struct AngularExtent {
+    using group = Spherical;
+    using type = std::array<double, 2>;
+    static constexpr Options::String help =
+        "Range of longitudes (horizontal / right, at most 360) and latitudes "
+        "(vertical / up, at most 180) in degrees, centered on the viewing "
+        "direction.";
+  };
+  using options = tmpl::list<AngularExtent>;
+  static constexpr Options::String help = Spherical::help;
+
+  SphericalProjection() = default;
+  explicit SphericalProjection(std::array<double, 2> angular_extent_in,
+                               const Options::Context& context = {});
+
+  std::array<double, 2> angular_extent{};
+
+  // NOLINTNEXTLINE(google-runtime-references)
+  void pup(PUP::er& p);
+  bool operator==(const SphericalProjection& rhs) const = default;
+};
+
+/*!
  * \brief A camera that emits rays ("takes pictures") at periodic frames in
  * time.
  *
@@ -104,6 +154,10 @@ struct OrthographicProjection {
  *   rays use the tetrad at the camera position. Therefore, rays are only
  *   approximately parallel in curved spacetime. This projection is useful to
  *   spawn rays with specific impact parameters.
+ * - `Spherical`: An equirectangular camera. All rays are emitted from the
+ *   camera position, uniformly spaced in longitude and latitude in the camera
+ *   frame (see `SphericalProjection`). An angular extent of [360, 180] images
+ *   the full sky around the camera.
  *
  * The momentum of each ray is normalized as $\Pi_i = p_i / (\alpha p^0)$
  * (see `Tags::Momentum`), as required by `gr::geodesic_equation`.
@@ -129,10 +183,12 @@ class Camera : public RaySource {
   };
 
   struct Projection {
-    using type = std::variant<PerspectiveProjection, OrthographicProjection>;
+    using type = std::variant<PerspectiveProjection, OrthographicProjection,
+                              SphericalProjection>;
     static constexpr Options::String help =
-        "How rays are emitted from the screen. Specify either 'Perspective' "
-        "for a pinhole camera or 'Orthographic' for parallel rays.";
+        "How rays are emitted from the screen. Specify 'Perspective' for a "
+        "pinhole camera, 'Orthographic' for parallel rays, or 'Spherical' for "
+        "an equirectangular (panoramic) camera.";
   };
 
   struct Resolution {

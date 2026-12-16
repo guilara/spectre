@@ -9,6 +9,7 @@
 #include <string>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include "DataStructures/Tensor/EagerMath/DeterminantAndInverse.hpp"
 #include "DataStructures/Tensor/EagerMath/DotProduct.hpp"
@@ -71,12 +72,31 @@ void test_projection_options() {
       TestHelpers::test_creation<Camera::Projection::type>(
           "Orthographic:\n"
           "  Extent: [2.0, 4.0]")));
+  CHECK(std::holds_alternative<SphericalProjection>(
+      TestHelpers::test_creation<Camera::Projection::type>(
+          "Spherical:\n"
+          "  AngularExtent: [360.0, 180.0]")));
   // The projection can't be inferred from its options alone
-  CHECK_THROWS_WITH(TestHelpers::test_creation<Camera::Projection::type>(
-                        "OpeningAngle: [60.0, 40.0]"),
-                    Catch::Matchers::ContainsSubstring(
-                        "Failed to convert value to type "
-                        "PerspectiveProjection or OrthographicProjection"));
+  CHECK_THROWS_WITH(
+      TestHelpers::test_creation<Camera::Projection::type>(
+          "OpeningAngle: [60.0, 40.0]"),
+      Catch::Matchers::ContainsSubstring(
+          "Failed to convert value to type "
+          "PerspectiveProjection or OrthographicProjection or "
+          "SphericalProjection"));
+  // The angular extent of the spherical projection is bounded
+  CHECK_THROWS_WITH(
+      TestHelpers::test_creation<Camera::Projection::type>(
+          "Spherical:\n"
+          "  AngularExtent: [400.0, 180.0]"),
+      Catch::Matchers::ContainsSubstring(
+          "The longitude extent must be in (0, 360] degrees"));
+  CHECK_THROWS_WITH(
+      TestHelpers::test_creation<Camera::Projection::type>(
+          "Spherical:\n"
+          "  AngularExtent: [360.0, 0.0]"),
+      Catch::Matchers::ContainsSubstring(
+          "The latitude extent must be in (0, 180] degrees"));
 }
 
 void check_flat_tetrad(const Camera& camera) {
@@ -156,6 +176,67 @@ void test_orthographic_flat() {
     CHECK_ITERABLE_APPROX(get<Tags::Position<double>>(ray), expected_position);
     CHECK_ITERABLE_APPROX(get<Tags::Momentum<double>>(ray),
                           SINGLE_ARG(tnsr::i<double, 3>{{1.0, 0.0, 0.0}}));
+  }
+}
+
+// Check the momenta Pi_i = -nu_i of selected rays in flat spacetime, where nu
+// is the view direction. The camera at (30, 0, 0) looks along -x with up = +z
+// and right = +y. With `CenterRays: false` and resolution [3, 5], the screen
+// coordinates are xi in {-1, 0, 1} and eta in {-1, -0.5, 0, 0.5, 1}, and ray
+// i = ix + 3 * iy.
+void check_spherical_flat(
+    const std::string& angular_extent,
+    const std::vector<std::pair<size_t, tnsr::i<double, 3>>>&
+        expected_momenta) {
+  auto camera = test_camera(camera_options(
+      "    Spherical:\n"
+      "      AngularExtent: " +
+      angular_extent + "\n"));
+  CHECK(std::holds_alternative<SphericalProjection>(camera.projection()));
+  const WrappedGr<gr::Solutions::Minkowski<3>> background_spacetime{};
+  camera.initialize(/* frame */ 0, background_spacetime);
+  check_flat_tetrad(camera);
+  for (const auto& [ray_index, expected_momentum] : expected_momenta) {
+    CAPTURE(ray_index);
+    const auto ray = camera(ray_index, background_spacetime);
+    CHECK(get<Tags::Position<double>>(ray) ==
+          tnsr::I<double, 3>{camera.position()});
+    CHECK_ITERABLE_APPROX(get<Tags::Momentum<double>>(ray), expected_momentum);
+  }
+}
+
+void test_spherical_flat() {
+  INFO("Spherical projection in flat spacetime");
+  {
+    INFO("Half sky: longitudes [-90, 90], latitudes [-90, 90]");
+    check_spherical_flat(
+        "[180.0, 180.0]",
+        {// Central ray looks along the viewing direction (-x)
+         {7_st, tnsr::i<double, 3>{{1.0, 0.0, 0.0}}},
+         // Top-middle ray looks straight up (+z)
+         {1_st, tnsr::i<double, 3>{{0.0, 0.0, -1.0}}},
+         // Bottom-middle ray looks straight down (-z)
+         {13_st, tnsr::i<double, 3>{{0.0, 0.0, 1.0}}},
+         // Left-middle ray looks left (-y)
+         {6_st, tnsr::i<double, 3>{{0.0, 1.0, 0.0}}},
+         // Right-middle ray looks right (+y)
+         {8_st, tnsr::i<double, 3>{{0.0, -1.0, 0.0}}},
+         // Left ray at latitude 45 degrees looks left and up
+         {3_st, tnsr::i<double, 3>{{0.0, M_SQRT1_2, -M_SQRT1_2}}},
+         // Middle ray at latitude -45 degrees looks forward and down
+         {10_st, tnsr::i<double, 3>{{M_SQRT1_2, 0.0, M_SQRT1_2}}}});
+  }
+  {
+    INFO("Full sky: longitudes [-180, 180], latitudes [-90, 90]");
+    check_spherical_flat(
+        "[360.0, 180.0]",
+        {// Central ray looks along the viewing direction (-x)
+         {7_st, tnsr::i<double, 3>{{1.0, 0.0, 0.0}}},
+         // Left- and right-middle rays both look backwards (+x)
+         {6_st, tnsr::i<double, 3>{{-1.0, 0.0, 0.0}}},
+         {8_st, tnsr::i<double, 3>{{-1.0, 0.0, 0.0}}},
+         // Left ray at latitude 45 degrees looks backwards and up
+         {3_st, tnsr::i<double, 3>{{-M_SQRT1_2, 0.0, -M_SQRT1_2}}}});
   }
 }
 
@@ -241,6 +322,25 @@ void test_curved(const Camera::Projection::type& projection) {
             approx(-x_angle / sqrt(1.0 + square(x_angle) + square(y_angle))));
       CHECK(get<Tags::Position<double>>(ray) ==
             tnsr::I<double, 3>{camera.position()});
+    } else if (std::holds_alternative<SphericalProjection>(projection)) {
+      // The camera sees the ray at the longitude and latitude that correspond
+      // to its screen coordinates. In the camera frame p = E (u - nu), so
+      // p . e = -E nu . e for each spatial tetrad vector e.
+      const auto& angular_extent =
+          std::get<SphericalProjection>(projection).angular_extent;
+      const auto [x_frac, y_frac] = camera.screen_coordinates(ray_index);
+      const double longitude =
+          (2.0 * x_frac - 1.0) * angular_extent[0] * M_PI / 360.0;
+      const double latitude =
+          -(2.0 * y_frac - 1.0) * angular_extent[1] * M_PI / 360.0;
+      CHECK(get(dot_product(p, camera.direction())) / energy ==
+            approx(-cos(latitude) * cos(longitude)));
+      CHECK(get(dot_product(p, camera.right())) / energy ==
+            approx(-cos(latitude) * sin(longitude)));
+      CHECK(get(dot_product(p, camera.up())) / energy ==
+            approx(-sin(latitude)));
+      CHECK(get<Tags::Position<double>>(ray) ==
+            tnsr::I<double, 3>{camera.position()});
     } else {
       // All rays travel in the viewing direction
       CHECK(get(dot_product(p, camera.direction())) / energy == approx(-1.0));
@@ -255,6 +355,7 @@ SPECTRE_TEST_CASE("Unit.RayTracer.RaySources.Camera",
   test_projection_options();
   test_perspective_flat();
   test_orthographic_flat();
+  test_spherical_flat();
   {
     INFO("Perspective projection in Kerr-Schild spacetime");
     test_curved(PerspectiveProjection{{{60.0, 40.0}}});
@@ -262,6 +363,10 @@ SPECTRE_TEST_CASE("Unit.RayTracer.RaySources.Camera",
   {
     INFO("Orthographic projection in Kerr-Schild spacetime");
     test_curved(OrthographicProjection{{{2.0, 4.0}}});
+  }
+  {
+    INFO("Spherical projection in Kerr-Schild spacetime");
+    test_curved(SphericalProjection{{{360.0, 180.0}}});
   }
 }
 
