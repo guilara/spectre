@@ -134,8 +134,16 @@ struct SphericalProjection {
  * At each frame, it initializes a tetrad at its position using the Gram-Schmidt
  * procedure and then emits rays through a rectangular screen with the given
  * resolution (see Sec. II.B of \cite Bohn:2014xxa). The tetrad is built from
- * the coordinate time direction, so the camera is static with respect to the
- * coordinates.
+ * the vectors $(1, v^i)$, $(0, d^i)$, and $(0, u^i)$, in this order, where
+ * $v^i = dx^i/dt$ is the coordinate velocity of the camera (`Velocity`),
+ * $d^i$ points from the camera to the focus, and $u^i$ is the up direction.
+ * So the camera has four-velocity $u^a \propto (1, v^i)$, and $v^i = 0$ is a
+ * camera that is static with respect to the coordinates. The viewing and up
+ * directions are those of the coordinate vectors as seen in the rest frame of
+ * the camera. A moving camera sees the sky aberrated toward its direction of
+ * motion and Doppler shifted. The velocity must make $(1, v^i)$ timelike at
+ * the camera position, e.g. $v^i = -\beta^i$ for the normal (Eulerian)
+ * observer. The camera does not move between frames.
  *
  * The `Projection` determines how rays are emitted from the screen. Choose it
  * by name in the input file, e.g.:
@@ -237,9 +245,18 @@ class Camera : public RaySource {
         "Due to symmetry, only emit rays in the upper half of the camera";
   };
 
+  struct Velocity {
+    using type = std::array<double, 3>;
+    static constexpr Options::String help =
+        "Coordinate velocity dx^i/dt of the camera, so its four-velocity is "
+        "proportional to (1, Velocity). Use [0, 0, 0] for a camera that is "
+        "static with respect to the coordinates. Must be timelike at the "
+        "camera position. The camera does not move between frames.";
+  };
+
   using options = tmpl::list<Position, Focus, Up, Projection, Resolution,
                              CenterRays, StartTime, Interval, NumFrames,
-                             IntegrationTime, OnlyUpperHalf>;
+                             IntegrationTime, OnlyUpperHalf, Velocity>;
 
   Camera() = default;
   Camera(const Camera& /*rhs*/) = default;
@@ -252,9 +269,11 @@ class Camera : public RaySource {
          std::array<double, 3> up, Projection::type projection,
          std::array<size_t, 2> resolution, bool center_rays, double start_time,
          double interval, size_t num_frames, double integration_time,
-         bool only_upper_half = false);
+         bool only_upper_half = false,
+         std::array<double, 3> velocity = {{0.0, 0.0, 0.0}});
 
   const auto& position() const { return position_; }
+  const auto& velocity() const { return velocity_; }
   const auto& four_velocity() const { return four_velocity_; }
   const auto& direction() const { return direction_; }
   const auto& up() const { return up_; }
@@ -308,6 +327,8 @@ class Camera : public RaySource {
   tnsr::i<double, 3> momentum(const tnsr::A<double, 3>& view_direction) const;
 
   tnsr::I<double, 3> position_{};
+  // Coordinate velocity dx^i/dt of the camera
+  std::array<double, 3> velocity_{};
   // Viewing and up directions in coordinate space, from which the tetrad is
   // constructed in each frame
   tnsr::A<double, 3> coordinate_direction_{};

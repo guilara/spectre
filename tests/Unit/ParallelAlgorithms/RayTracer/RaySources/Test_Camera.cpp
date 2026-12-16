@@ -21,7 +21,9 @@
 #include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/KerrSchild.hpp"
 #include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/Minkowski.hpp"
 #include "PointwiseFunctions/GeneralRelativity/InverseSpacetimeMetric.hpp"
+#include "Utilities/Gsl.hpp"
 #include "Utilities/Literals.hpp"
+#include "Utilities/StdHelpers.hpp"
 
 namespace ray_tracing {
 
@@ -46,7 +48,8 @@ Camera test_camera(const std::string& options_string) {
   return camera;
 }
 
-std::string camera_options(const std::string& projection_options) {
+std::string camera_options(const std::string& projection_options,
+                           const std::string& velocity = "[0, 0, 0]") {
   return "Camera:\n"
          "  Position: [30, 0, 0]\n"
          "  Focus: [0, 0, 0]\n"
@@ -59,7 +62,9 @@ std::string camera_options(const std::string& projection_options) {
          "  Interval: 2.0\n"
          "  NumFrames: 10\n"
          "  IntegrationTime: 100.0\n"
-         "  OnlyUpperHalf: false\n";
+         "  OnlyUpperHalf: false\n"
+         "  Velocity: " +
+         velocity + "\n";
 }
 
 void test_projection_options() {
@@ -240,10 +245,73 @@ void test_spherical_flat() {
   }
 }
 
+// A camera that moves toward its focus with speed v sees the sky aberrated
+// toward the viewing direction. A ray that the camera sees at the angle theta'
+// from the viewing direction comes from the angle theta in the coordinate
+// frame, with cos(theta) = (cos(theta') - v) / (1 - v cos(theta')). The
+// azimuth around the viewing direction is unchanged.
+void test_moving_flat() {
+  INFO("Moving camera in flat spacetime");
+  const double speed = 0.6;
+  auto camera = test_camera(camera_options(
+      "    Spherical:\n"
+      "      AngularExtent: [360.0, 180.0]\n",
+      "[-0.6, 0.0, 0.0]"));
+  CHECK(camera.velocity() == std::array{-speed, 0.0, 0.0});
+  const WrappedGr<gr::Solutions::Minkowski<3>> background_spacetime{};
+  camera.initialize(/* frame */ 0, background_spacetime);
+  // Lorentz factor 1.25: the tetrad is boosted along -x
+  CHECK_ITERABLE_APPROX(camera.four_velocity(),
+                        (tnsr::A<double, 3>{{1.25, -0.75, 0.0, 0.0}}));
+  CHECK_ITERABLE_APPROX(camera.direction(),
+                        (tnsr::A<double, 3>{{0.75, -1.25, 0.0, 0.0}}));
+  CHECK_ITERABLE_APPROX(camera.up(),
+                        (tnsr::A<double, 3>{{0.0, 0.0, 0.0, 1.0}}));
+  CHECK_ITERABLE_APPROX(camera.right(),
+                        (tnsr::A<double, 3>{{0.0, 0.0, 1.0, 0.0}}));
+  for (size_t ray_index = 0; ray_index < camera.num_rays(0); ++ray_index) {
+    CAPTURE(ray_index);
+    const auto ray = camera(ray_index, background_spacetime);
+    CHECK(get<Tags::Position<double>>(ray) ==
+          tnsr::I<double, 3>{camera.position()});
+    // In flat spacetime -Pi_i is the unit direction the light comes from
+    const auto& pi = get<Tags::Momentum<double>>(ray);
+    CHECK(get(dot_product(pi, pi)) == approx(1.0));
+    // Direction in the camera frame along (direction, right, up)
+    const auto [x_frac, y_frac] = camera.screen_coordinates(ray_index);
+    const double longitude = (2.0 * x_frac - 1.0) * M_PI;
+    const double latitude = -(2.0 * y_frac - 1.0) * M_PI_2;
+    const double cos_camera = cos(latitude) * cos(longitude);
+    const double right_camera = cos(latitude) * sin(longitude);
+    const double up_camera = sin(latitude);
+    const double sin_camera = sqrt(square(right_camera) + square(up_camera));
+    // The viewing direction is -x, so the angle from it is -(-Pi_x)
+    const double cos_coords = (cos_camera - speed) / (1.0 - speed * cos_camera);
+    CHECK(get<0>(pi) == approx(cos_coords));
+    if (sin_camera > 1.e-8) {
+      const double sin_coords = sqrt(1.0 - square(cos_coords));
+      // Right is +y and up is +z
+      CHECK(-get<1>(pi) == approx(sin_coords * right_camera / sin_camera));
+      CHECK(-get<2>(pi) == approx(sin_coords * up_camera / sin_camera));
+    }
+  }
+  {
+    INFO("The velocity must be timelike");
+    auto light_speed_camera = test_camera(camera_options(
+        "    Perspective:\n"
+        "      OpeningAngle: [60.0, 40.0]\n",
+        "[0.0, 1.0, 0.0]"));
+    CHECK_THROWS_WITH(
+        light_speed_camera.initialize(/* frame */ 0, background_spacetime),
+        Catch::Matchers::ContainsSubstring("is not timelike"));
+  }
+}
+
 // Check identities that hold in any spacetime. The Kerr-Schild spacetime has a
 // nonzero shift and a lapse different from one, so it catches errors in the
 // normalization of the momentum.
-void test_curved(const Camera::Projection::type& projection) {
+void test_curved(const Camera::Projection::type& projection,
+                 const std::array<double, 3>& velocity) {
   const WrappedGr<gr::Solutions::KerrSchild> background_spacetime{
       {/* mass */ 1., /* spin */ {{0.1, 0.2, 0.5}},
        /* center */ {{0., 0., 0.}}}};
@@ -256,8 +324,18 @@ void test_curved(const Camera::Projection::type& projection) {
                 /* start_time */ 0.0,
                 /* interval */ 0.0,
                 /* num_frames */ 1,
-                /* integration_time */ 100.0};
+                /* integration_time */ 100.0,
+                /* only_upper_half */ false,
+                velocity};
   camera.initialize(/* frame */ 0, background_spacetime);
+  {
+    INFO("The four-velocity is proportional to (1, velocity)");
+    for (size_t i = 0; i < 3; ++i) {
+      CHECK(camera.four_velocity().get(i + 1) /
+                get<0>(camera.four_velocity()) ==
+            approx(gsl::at(velocity, i)));
+    }
+  }
   {
     INFO("Initializing again gives identical rays");
     Camera reinitialized_camera = camera;
@@ -356,17 +434,22 @@ SPECTRE_TEST_CASE("Unit.RayTracer.RaySources.Camera",
   test_perspective_flat();
   test_orthographic_flat();
   test_spherical_flat();
-  {
-    INFO("Perspective projection in Kerr-Schild spacetime");
-    test_curved(PerspectiveProjection{{{60.0, 40.0}}});
-  }
-  {
-    INFO("Orthographic projection in Kerr-Schild spacetime");
-    test_curved(OrthographicProjection{{{2.0, 4.0}}});
-  }
-  {
-    INFO("Spherical projection in Kerr-Schild spacetime");
-    test_curved(SphericalProjection{{{360.0, 180.0}}});
+  test_moving_flat();
+  for (const auto& velocity :
+       {std::array{0.0, 0.0, 0.0}, std::array{0.1, -0.2, 0.05}}) {
+    CAPTURE(velocity);
+    {
+      INFO("Perspective projection in Kerr-Schild spacetime");
+      test_curved(PerspectiveProjection{{{60.0, 40.0}}}, velocity);
+    }
+    {
+      INFO("Orthographic projection in Kerr-Schild spacetime");
+      test_curved(OrthographicProjection{{{2.0, 4.0}}}, velocity);
+    }
+    {
+      INFO("Spherical projection in Kerr-Schild spacetime");
+      test_curved(SphericalProjection{{{360.0, 180.0}}}, velocity);
+    }
   }
 }
 

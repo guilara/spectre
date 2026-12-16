@@ -29,6 +29,7 @@
 #include "Utilities/Overloader.hpp"
 #include "Utilities/Serialization/PupStlCpp17.hpp"
 #include "Utilities/StdArrayHelpers.hpp"
+#include "Utilities/StdHelpers.hpp"
 
 namespace ray_tracing {
 
@@ -68,12 +69,13 @@ Camera::Camera(const std::array<double, 3> position,
                const std::array<size_t, 2> resolution, const bool center_rays,
                const double start_time, const double interval,
                const size_t num_frames, const double integration_time,
-               const bool only_upper_half)
+               const bool only_upper_half, const std::array<double, 3> velocity)
     : position_(position),
+      velocity_(velocity),
       coordinate_direction_{{0., focus[0] - position[0], focus[1] - position[1],
                              focus[2] - position[2]}},
       coordinate_up_{{0., up[0], up[1], up[2]}},
-      four_velocity_{{1.0, 0.0, 0.0, 0.0}},
+      four_velocity_{{1.0, velocity[0], velocity[1], velocity[2]}},
       direction_(coordinate_direction_),
       up_(coordinate_up_),
       right_{{0., direction_[2] * up_[3] - direction_[3] * up_[2],
@@ -127,9 +129,21 @@ void Camera::initialize(const size_t frame,
   determinant_and_inverse(make_not_null(&det_spacetime_metric),
                           make_not_null(&spacetime_metric_),
                           inv_spacetime_metric);
-  // Construct the tetrad from the coordinate directions, so that it only
-  // depends on the frame and not on previous calls to this function
-  four_velocity_ = tnsr::A<double, 3>{{1.0, 0.0, 0.0, 0.0}};
+  // Construct the tetrad from the coordinate velocity and directions, so that
+  // it only depends on the frame and not on previous calls to this function
+  four_velocity_ =
+      tnsr::A<double, 3>{{1.0, velocity_[0], velocity_[1], velocity_[2]}};
+  const double four_velocity_norm_squared =
+      get(dot_product(four_velocity_, four_velocity_, spacetime_metric_));
+  if (four_velocity_norm_squared >= 0.0) {
+    ERROR_NO_TRACE("The camera velocity "
+                   << velocity_ << " is not timelike at the camera position "
+                   << position_ << " at time " << time_
+                   << ": g_ab u^a u^b = " << four_velocity_norm_squared
+                   << " for u = (1, velocity). A static camera (velocity 0) "
+                      "is not possible inside an ergoregion; use e.g. the "
+                      "velocity -shift of the normal observer.");
+  }
   direction_ = coordinate_direction_;
   up_ = coordinate_up_;
   gram_schmidt_orthonormalize(
@@ -230,6 +244,7 @@ tuples::tagged_tuple_from_typelist<typename Camera::tags> Camera::operator()(
 void Camera::pup(PUP::er& p) {
   RaySource::pup(p);
   p | position_;
+  p | velocity_;
   p | coordinate_direction_;
   p | coordinate_up_;
   p | four_velocity_;
@@ -251,7 +266,7 @@ void Camera::pup(PUP::er& p) {
 }
 
 bool operator==(const Camera& lhs, const Camera& rhs) {
-  return lhs.position_ == rhs.position_ and
+  return lhs.position_ == rhs.position_ and lhs.velocity_ == rhs.velocity_ and
          lhs.coordinate_direction_ == rhs.coordinate_direction_ and
          lhs.coordinate_up_ == rhs.coordinate_up_ and
          lhs.four_velocity_ == rhs.four_velocity_ and

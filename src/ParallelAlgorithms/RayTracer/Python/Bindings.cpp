@@ -120,12 +120,14 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
       .def(py::init<std::array<double, 3>, std::array<double, 3>,
                     std::array<double, 3>, Camera::Projection::type,
                     std::array<size_t, 2>, bool, double, double, size_t, double,
-                    bool>(),
+                    bool, std::array<double, 3>>(),
            py::arg("position"), py::arg("focus"), py::arg("up"),
            py::arg("projection"), py::arg("resolution"), py::arg("center_rays"),
            py::arg("start_time"), py::arg("interval"), py::arg("num_frames"),
-           py::arg("integration_time"), py::arg("only_upper_half") = false)
+           py::arg("integration_time"), py::arg("only_upper_half") = false,
+           py::arg("velocity") = std::array<double, 3>{{0.0, 0.0, 0.0}})
       .def_property_readonly("position", &Camera::position)
+      .def_property_readonly("velocity", &Camera::velocity)
       .def_property_readonly("four_velocity", &Camera::four_velocity)
       .def_property_readonly("direction", &Camera::direction)
       .def_property_readonly("up", &Camera::up)

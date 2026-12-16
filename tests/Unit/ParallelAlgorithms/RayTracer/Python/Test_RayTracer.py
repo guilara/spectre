@@ -56,6 +56,7 @@ class TestRayTracer(unittest.TestCase):
         # the center pixel lies inside the shadow.
         camera = self.make_camera(PerspectiveProjection(opening_angle=[30, 30]))
         npt.assert_allclose(camera.position, [50.0, 0.0, 0.0])
+        npt.assert_allclose(camera.velocity, [0.0, 0.0, 0.0])
         self.assertEqual(camera.resolution, [3, 3])
         npt.assert_allclose(camera.projection.opening_angle, [30.0, 30.0])
         ray_results, ray_statuses = trace_frame(

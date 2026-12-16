@@ -5,6 +5,7 @@ import logging
 import os
 import shutil
 import unittest
+from dataclasses import replace
 
 import numpy as np
 import numpy.testing as npt
@@ -15,12 +16,36 @@ from spectre.Informer import unit_test_build_path
 from spectre.Visualization.RenderBlackHole import (
     CameraSetup,
     downsample,
+    equatorial_orbit_velocity,
+    fiducial_observer_velocity,
     render_black_hole,
     render_black_hole_command,
     render_flat,
     render_sky_map,
     sky_colors,
 )
+
+
+def kerr_schild_spacetime_metric(mass, spin, position):
+    """Spacetime metric g_ab = eta_ab + 2 H l_a l_b of `gr::Solutions::KerrSchild`
+    with spin chi along z, at the Cartesian position (x, y, z)."""
+    a = spin * mass
+    x, y, z = position
+    radius_squared = x**2 + y**2 + z**2
+    r_squared = 0.5 * (radius_squared - a**2) + np.sqrt(
+        0.25 * (radius_squared - a**2) ** 2 + a**2 * z**2
+    )
+    r = np.sqrt(r_squared)
+    h = mass * r**3 / (r**4 + a**2 * z**2)
+    l = np.array(
+        [
+            1.0,
+            (r * x + a * y) / (r_squared + a**2),
+            (r * y - a * x) / (r_squared + a**2),
+            z / r,
+        ]
+    )
+    return np.diag([-1.0, 1.0, 1.0, 1.0]) + 2.0 * h * np.outer(l, l)
 
 
 class TestRenderBlackHole(unittest.TestCase):
@@ -101,6 +126,154 @@ class TestRenderBlackHole(unittest.TestCase):
             (180.0 - lam) % 360.0,
         )
 
+    def test_moving_camera(self):
+        # A camera moving toward the black hole with speed v sees the sky
+        # aberrated forward. A ray seen at the angle theta' from the viewing
+        # direction comes from the angle theta in the coordinate frame, with
+        # cos(theta) = (cos(theta') - v) / (1 - v cos(theta')).
+        speed = 0.6
+        for projection in ["perspective", "spherical"]:
+            static = CameraSetup(
+                distance=50.0,
+                inclination=90.0,
+                resolution=(7, 5),
+                projection=projection,
+                fov=120.0,
+            )
+            moving = replace(static, velocity=(-speed, 0.0, 0.0))
+            _, direction, up, right = static.geometry()
+            # Static: the sky direction is the camera-frame direction
+            components = static.camera_frame_directions()
+            npt.assert_allclose(np.linalg.norm(components, axis=1), 1.0)
+            npt.assert_allclose(
+                static.flat_space_view_directions(),
+                components[:, 0:1] * direction
+                + components[:, 1:2] * right
+                + components[:, 2:3] * up,
+                atol=1e-14,
+            )
+            # Moving: the tetrad is boosted along the viewing direction
+            four_velocity, *_ = moving.flat_space_tetrad()
+            npt.assert_allclose(four_velocity, [1.25, -0.75, 0.0, 0.0])
+            nu = moving.flat_space_view_directions()
+            npt.assert_allclose(np.linalg.norm(nu, axis=1), 1.0)
+            cos_camera = components[:, 0]
+            npt.assert_allclose(
+                nu @ direction,
+                (cos_camera - speed) / (1.0 - speed * cos_camera),
+                atol=1e-14,
+            )
+            # The azimuth around the viewing direction is unchanged (it is
+            # undefined for rays along the viewing direction)
+            off_axis = np.hypot(components[:, 1], components[:, 2]) > 1e-8
+            npt.assert_allclose(
+                np.arctan2(nu @ up, nu @ right)[off_axis],
+                np.arctan2(components[:, 2], components[:, 1])[off_axis],
+                atol=1e-12,
+            )
+
+    def test_fiducial_observer_velocity(self):
+        mass = 1.3
+        rng = np.random.default_rng(seed=0)
+        for spin in [0.0, 0.7, -0.5, 0.99]:
+            # Random positions in a shell from inside the horizon to far away,
+            # on and off the equatorial plane
+            for _ in range(20):
+                direction = rng.normal(size=3)
+                direction /= np.linalg.norm(direction)
+                position = rng.uniform(1.0, 60.0) * mass * direction
+                with self.subTest(spin=spin, position=position):
+                    four_velocity = np.array(
+                        [
+                            1.0,
+                            *fiducial_observer_velocity(mass, spin, position),
+                        ]
+                    )
+                    metric = kerr_schild_spacetime_metric(mass, spin, position)
+                    # Orthogonal to the surfaces of constant t: u_i = 0
+                    lowered = metric @ four_velocity
+                    npt.assert_allclose(lowered[1:], 0.0, atol=1e-13)
+                    # Timelike, also inside the horizon
+                    self.assertLess(four_velocity @ lowered, 0.0)
+        # Schwarzschild: radial infall with -beta = -(2M/r) / (1 + 2M/r) x/r
+        position = np.array([3.0, -4.0, 12.0])
+        r = np.linalg.norm(position)
+        npt.assert_allclose(
+            fiducial_observer_velocity(1.0, 0.0, position),
+            -(2.0 / r) / (1.0 + 2.0 / r) * position / r,
+        )
+
+    def test_equatorial_orbit_velocity(self):
+        mass = 1.3
+        for spin in [0.0, 0.7, -0.5, 0.99]:
+            for prograde in [True, False]:
+                for distance in [8.0, 50.0]:
+                    with self.subTest(
+                        spin=spin, prograde=prograde, distance=distance
+                    ):
+                        # Any point in the equatorial plane
+                        angle = 0.3
+                        position = (
+                            distance * mass * np.cos(angle),
+                            distance * mass * np.sin(angle),
+                            0.0,
+                        )
+                        velocity = np.array(
+                            equatorial_orbit_velocity(
+                                mass, spin, position, prograde=prograde
+                            )
+                        )
+                        # Rigid rotation about z: Omega = v / (z x position)
+                        self.assertEqual(velocity[2], 0.0)
+                        omega = velocity[1] / position[0]
+                        npt.assert_allclose(
+                            velocity,
+                            omega * np.array([-position[1], position[0], 0.0]),
+                        )
+                        # Prograde orbits rotate with the black hole
+                        sense = np.sign(omega) * (1.0 if spin >= 0.0 else -1.0)
+                        self.assertEqual(sense > 0.0, prograde)
+
+                        # The orbit is a geodesic. For the Killing vector
+                        # k = d_t + Omega d_phi of a stationary axisymmetric
+                        # spacetime, a circular orbit at radius R is a
+                        # geodesic iff d/dR (g_ab k^a k^b) = 0 at fixed
+                        # Omega. Evaluate along the x axis, where
+                        # d_phi = (0, R, 0).
+                        def norm(cylindrical_radius):
+                            k = np.array(
+                                [1.0, 0.0, omega * cylindrical_radius, 0.0]
+                            )
+                            return (
+                                k
+                                @ kerr_schild_spacetime_metric(
+                                    mass, spin, (cylindrical_radius, 0.0, 0.0)
+                                )
+                                @ k
+                            )
+
+                        radius = distance * mass
+                        step = 1e-4 * radius
+                        self.assertLess(norm(radius), 0.0)
+                        derivative = (
+                            norm(radius + step) - norm(radius - step)
+                        ) / (2.0 * step)
+                        self.assertLess(abs(derivative), 1e-8)
+        # Schwarzschild: Kepler's law, Omega^2 = M / r^3
+        velocity = equatorial_orbit_velocity(1.0, 0.0, (0.0, 50.0, 0.0))
+        npt.assert_allclose(
+            velocity, (-np.sqrt(1.0 / 50.0**3) * 50.0, 0.0, 0.0)
+        )
+        # Invalid positions
+        with self.assertRaisesRegex(ValueError, "equatorial plane"):
+            equatorial_orbit_velocity(1.0, 0.5, (10.0, 0.0, 1.0))
+        with self.assertRaisesRegex(ValueError, "ring singularity"):
+            equatorial_orbit_velocity(1.0, 0.5, (0.4, 0.0, 0.0))
+        # The circular photon orbit of Schwarzschild is at r = 3M
+        with self.assertRaisesRegex(ValueError, "photon"):
+            equatorial_orbit_velocity(1.0, 0.0, (2.9, 0.0, 0.0))
+        equatorial_orbit_velocity(1.0, 0.0, (3.1, 0.0, 0.0))
+
     def test_sky_and_images(self):
         sky_map = render_sky_map(width=64)
         self.assertEqual(sky_map.shape, (32, 64, 3))
@@ -121,12 +294,20 @@ class TestRenderBlackHole(unittest.TestCase):
 
     def test_negligible_mass(self):
         # Without a black hole the escaped rays travel along the view direction
-        for projection in ["perspective", "spherical"]:
+        # The ray tracer and `flat_space_view_directions` must agree, also on
+        # the aberration of a moving camera
+        for projection, velocity in [
+            ("perspective", (0.0, 0.0, 0.0)),
+            ("spherical", (0.0, 0.0, 0.0)),
+            ("perspective", (-0.3, 0.2, 0.4)),
+            ("spherical", (-0.3, 0.2, 0.4)),
+        ]:
             camera = CameraSetup(
                 distance=50.0,
                 inclination=60.0,
                 resolution=(6, 4),
                 projection=projection,
+                velocity=velocity,
             )
             output = render_black_hole(
                 mass=1e-10, spin=0.0, camera=camera, num_threads=1
@@ -220,7 +401,9 @@ class TestRenderBlackHole(unittest.TestCase):
         self.assertIn("--force", result.output)
         result = runner.invoke(
             render_black_hole_command,
-            args + ["--force", "--projection", "spherical"],
+            args
+            + ["--force", "--projection", "spherical"]
+            + ["--velocity", "-0.3", "0", "0"],
             catch_exceptions=False,
         )
         self.assertEqual(result.exit_code, 0, msg=result.output)
@@ -233,6 +416,43 @@ class TestRenderBlackHole(unittest.TestCase):
             render_black_hole_command, args + ["--angular-extent", "400", "90"]
         )
         self.assertNotEqual(result.exit_code, 0)
+        result = runner.invoke(
+            render_black_hole_command, args + ["--velocity", "0.8", "0.6", "0"]
+        )
+        self.assertNotEqual(result.exit_code, 0)
+        # An observer on a circular equatorial orbit
+        result = runner.invoke(
+            render_black_hole_command,
+            args + ["--force", "--observer", "retrograde-equatorial-orbit"],
+            catch_exceptions=False,
+        )
+        self.assertEqual(result.exit_code, 0, msg=result.output)
+        # The fiducial observer works at any inclination
+        result = runner.invoke(
+            render_black_hole_command,
+            args + ["--force", "--observer", "fido", "--inclination", "60"],
+            catch_exceptions=False,
+        )
+        self.assertEqual(result.exit_code, 0, msg=result.output)
+        # Either a velocity or an observer
+        result = runner.invoke(
+            render_black_hole_command,
+            args
+            + ["--force", "--observer", "equatorial-orbit"]
+            + ["--velocity", "0", "0.1", "0"],
+        )
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("not both", result.output)
+        # Equatorial orbits need an inclination of 90 degrees
+        for inclination in ["60", "89.9", "270"]:
+            result = runner.invoke(
+                render_black_hole_command,
+                args
+                + ["--force", "--observer", "equatorial-orbit"]
+                + ["--inclination", inclination],
+            )
+            self.assertNotEqual(result.exit_code, 0)
+            self.assertIn("inclination must be 90", result.output)
 
 
 if __name__ == "__main__":

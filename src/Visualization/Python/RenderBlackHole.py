@@ -12,7 +12,7 @@ light came from. All other rays (time limit reached, failed) are mid-gray.
 import logging
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional, Sequence, Tuple
 
 import click
@@ -28,6 +28,8 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 PROJECTIONS = ["perspective", "spherical"]
+# Observers whose velocity is computed from the black hole and camera position
+OBSERVERS = ["fido", "equatorial-orbit", "retrograde-equatorial-orbit"]
 
 
 def _require_ray_tracer():
@@ -41,12 +43,14 @@ def _require_ray_tracer():
 
 @dataclass(frozen=True)
 class CameraSetup:
-    """A static camera at distance D and inclination i that looks at the origin.
+    """A camera at distance D and inclination i that looks at the origin.
 
     The camera sits at `D * (sin i, 0, cos i)`. Its `up` direction is
     perpendicular to the viewing direction and tilted toward +z, so the spin
     axis points up in the image, and `right = direction x up` as in
-    `ray_tracing::Camera`.
+    `ray_tracing::Camera`. The camera moves with the coordinate velocity
+    `velocity` = dx^i/dt, so its four-velocity is proportional to
+    (1, velocity). Zero velocity is a camera at rest in the coordinates.
 
     Attributes:
       distance: Coordinate distance D from the origin.
@@ -60,6 +64,7 @@ class CameraSetup:
         ratio so pixels are square.
       angular_extent: Longitudes and latitudes covered by the spherical
         camera in degrees, at most (360, 180).
+      velocity: Coordinate velocity of the camera.
     """
 
     distance: float
@@ -68,6 +73,7 @@ class CameraSetup:
     projection: str = "perspective"
     fov: float = 30.0
     angular_extent: Tuple[float, float] = (360.0, 180.0)
+    velocity: Tuple[float, float, float] = (0.0, 0.0, 0.0)
 
     def opening_angles(self) -> Tuple[float, float]:
         """Horizontal and vertical field of view of the perspective camera.
@@ -103,38 +109,86 @@ class CameraSetup:
         eta = 2.0 * (iy + 0.5) / ny - 1.0
         return xi, eta
 
+    def camera_frame_directions(self):
+        """Direction each ray looks along in the camera frame (N x 3).
+
+        Components along the camera's (direction, right, up) vectors, as in
+        `ray_tracing::Camera`:
+        - perspective: ~ (1, xi tan(fov_x/2), -eta tan(fov_y/2)), normalized,
+        - spherical: longitude lam = xi LON/2, latitude beta = -eta LAT/2, and
+          (cos(beta) cos(lam), cos(beta) sin(lam), sin(beta)).
+        """
+        xi, eta = self.screen_coordinates()
+        if self.projection == "spherical":
+            half_extent = np.radians(self.angular_extent) / 2.0
+            lam = xi * half_extent[0]
+            beta = -eta * half_extent[1]
+            return np.stack(
+                [
+                    np.cos(beta) * np.cos(lam),
+                    np.cos(beta) * np.sin(lam),
+                    np.sin(beta),
+                ],
+                axis=-1,
+            )
+        tan_half_fov = np.tan(np.radians(self.opening_angles()) / 2.0)
+        components = np.stack(
+            [
+                np.ones_like(xi),
+                xi * tan_half_fov[0],
+                -eta * tan_half_fov[1],
+            ],
+            axis=-1,
+        )
+        return components / np.linalg.norm(components, axis=1)[:, None]
+
+    def flat_space_tetrad(self):
+        """The camera tetrad (u, direction, up, right) in flat spacetime.
+
+        Four-vectors (t, x, y, z) from Gram-Schmidt orthonormalization of
+        (1, velocity), (0, direction), (0, up), and (0, direction x up) with
+        respect to the Minkowski metric, as in `ray_tracing::Camera`. For zero
+        velocity it is the coordinate frame of `geometry`.
+        """
+        _, direction, up, right = self.geometry()
+        minkowski = np.diag([-1.0, 1.0, 1.0, 1.0])
+        tetrad = []
+        for vector in [
+            np.array([1.0, *self.velocity]),
+            np.array([0.0, *direction]),
+            np.array([0.0, *up]),
+            np.array([0.0, *right]),
+        ]:
+            for basis_vector in tetrad:
+                vector = vector - (
+                    (vector @ minkowski @ basis_vector)
+                    / (basis_vector @ minkowski @ basis_vector)
+                    * basis_vector
+                )
+            tetrad.append(vector / np.sqrt(abs(vector @ minkowski @ vector)))
+        return tetrad
+
     def flat_space_view_directions(self):
         """Sky direction seen by each ray in flat space (N x 3 unit vectors).
 
         This is what the ray tracer finds without the black hole: rays are
-        straight, so each ray sees the sky in its view direction nu. It uses
-        the same camera geometry as `ray_tracing::Camera` in flat space:
-        - perspective: nu ~ direction + xi tan(fov_x/2) right
-          - eta tan(fov_y/2) up,
-        - spherical: longitude lam = xi LON/2, latitude beta = -eta LAT/2, and
-          nu = cos(beta) (cos(lam) direction + sin(lam) right) + sin(beta) up.
+        straight, so each ray sees the sky in the direction the light comes
+        from in the coordinate frame. In the camera frame the ray looks along
+        the spatial unit vector nu (`camera_frame_directions`) and has
+        four-momentum p = u - nu, as in `ray_tracing::Camera`. The light comes
+        from -p^i / p^t. For a moving camera this includes the aberration of
+        the sky toward the direction of motion; for zero velocity it is nu.
         """
-        _, direction, up, right = self.geometry()
-        xi, eta = self.screen_coordinates()
-        if self.projection == "spherical":
-            half_extent = np.radians(self.angular_extent) / 2.0
-            lam = (xi * half_extent[0])[:, None]
-            beta = (-eta * half_extent[1])[:, None]
-            return (
-                np.cos(beta)
-                * (
-                    np.cos(lam) * direction[None, :]
-                    + np.sin(lam) * right[None, :]
-                )
-                + np.sin(beta) * up[None, :]
-            )
-        tan_half_fov = np.tan(np.radians(self.opening_angles()) / 2.0)
+        four_velocity, direction, up, right = self.flat_space_tetrad()
+        components = self.camera_frame_directions()
         nu = (
-            direction[None, :]
-            + (xi * tan_half_fov[0])[:, None] * right[None, :]
-            - (eta * tan_half_fov[1])[:, None] * up[None, :]
+            components[:, 0:1] * direction[None, :]
+            + components[:, 1:2] * right[None, :]
+            + components[:, 2:3] * up[None, :]
         )
-        return nu / np.linalg.norm(nu, axis=1)[:, None]
+        p = four_velocity[None, :] - nu
+        sky_direction = -p[:, 1:] / p[:, 0:1]
+        return sky_direction / np.linalg.norm(sky_direction, axis=1)[:, None]
 
     def make_camera(self, integration_time: float):
         """The `spectre.RayTracer.Camera` for one frame at t = 0."""
@@ -159,6 +213,7 @@ class CameraSetup:
             interval=0.0,
             num_frames=1,
             integration_time=integration_time,
+            velocity=list(self.velocity),
         )
 
 
@@ -280,6 +335,127 @@ def downsample(image, factor: int):
     ).mean(axis=(1, 3))
 
 
+def equatorial_orbit_velocity(
+    mass: float, spin: float, position: Sequence[float], prograde: bool = True
+):
+    """Coordinate velocity of a circular equatorial geodesic orbit.
+
+    For a Kerr black hole of mass M at the origin with dimensionless spin
+    chi along the z axis, in the Cartesian Kerr-Schild coordinates of
+    `gr::Solutions::KerrSchild`. The orbit passes through `position`, which
+    must lie in the equatorial plane z = 0. There, the Boyer-Lindquist radius
+    r satisfies x^2 + y^2 = r^2 + a^2 with a = chi M.
+
+    A circular equatorial geodesic has the angular velocity (Bardeen, Press &
+    Teukolsky 1972)
+
+        Omega = s sqrt(M) / (r^(3/2) + s a sqrt(M)),
+
+    where s = +1 for an orbit counterclockwise about +z and s = -1 for one
+    clockwise. Kerr-Schild and Boyer-Lindquist time and azimuth differ only by
+    functions of r, so Omega = dphi/dt is the same in both. The Kerr-Schild
+    metric is invariant under rotations about z, so the orbit is a rigid
+    rotation of (x, y) and the coordinate velocity is
+    dx^i/dt = Omega (-y, x, 0).
+
+    The orbit is timelike only outside the circular photon orbit, i.e. if
+    r^(3/2) - 3 M sqrt(r) + 2 s a sqrt(M) > 0. Between the photon orbit and
+    the innermost stable circular orbit it exists but is unstable, which
+    doesn't matter for a snapshot of the camera.
+
+    Arguments:
+      mass: Mass M of the black hole.
+      spin: Dimensionless spin chi along z, |chi| < 1.
+      position: Coordinates (x, y, z) of the observer, with z = 0.
+      prograde: Orbit in the same sense as the black hole spins (s = sign of
+        chi) or the opposite sense. For zero spin, prograde is
+        counterclockwise about +z.
+
+    Returns: The coordinate velocity (vx, vy, vz) = Omega (-y, x, 0).
+    """
+    x, y, z = position
+    cylindrical_radius = np.hypot(x, y)
+    if abs(z) > 1e-10 * max(cylindrical_radius, mass):
+        raise ValueError(
+            "An equatorial orbit needs a position in the equatorial plane"
+            f" z = 0, but the position is {tuple(position)}. Use an"
+            " inclination of 90 degrees."
+        )
+    a = spin * mass
+    if cylindrical_radius <= abs(a):
+        raise ValueError(
+            f"The position {tuple(position)} is inside the ring singularity"
+            f" of radius |a| = {abs(a):g}."
+        )
+    r = np.sqrt(cylindrical_radius**2 - a**2)
+    sense = (1.0 if spin >= 0.0 else -1.0) * (1.0 if prograde else -1.0)
+    if r**1.5 - 3.0 * mass * np.sqrt(r) + 2.0 * sense * a * np.sqrt(mass) <= 0:
+        raise ValueError(
+            "There is no timelike circular orbit at Boyer-Lindquist radius"
+            f" r = {r:g} ({r / mass:g} M): it is inside the"
+            f" {'prograde' if prograde else 'retrograde'} circular photon"
+            " orbit."
+        )
+    omega = sense * np.sqrt(mass) / (r**1.5 + sense * a * np.sqrt(mass))
+    return (-omega * y, omega * x, 0.0)
+
+
+def fiducial_observer_velocity(
+    mass: float, spin: float, position: Sequence[float]
+):
+    """Coordinate velocity of the fiducial observer (FIDO) at a position.
+
+    The fiducial (normal, Eulerian) observer has a four-velocity orthogonal to
+    the surfaces of constant t, n^a = (1, -beta^i) / alpha, so its coordinate
+    velocity is dx^i/dt = -beta^i. In the Cartesian Kerr-Schild coordinates of
+    `gr::Solutions::KerrSchild`, with mass M at the origin and dimensionless
+    spin chi along z,
+
+        g_ab = eta_ab + 2 H l_a l_b,  H = M r^3 / (r^4 + a^2 z^2),
+        l_a = (1, (r x + a y) / (r^2 + a^2), (r y - a x) / (r^2 + a^2), z / r),
+
+    with a = chi M and r the Boyer-Lindquist radius,
+    r^2 = (rho^2 - a^2) / 2 + sqrt((rho^2 - a^2)^2 / 4 + a^2 z^2) for
+    rho^2 = x^2 + y^2 + z^2. The shift is beta^i = 2 H l_i / (1 + 2 H), so
+
+        dx^i/dt = -2 H l_i / (1 + 2 H).
+
+    The Kerr-Schild slices are horizon-penetrating, so the fiducial observer
+    exists everywhere outside the singularity, also inside the ergoregion and
+    the horizon. It falls toward the black hole (radially for zero spin) and
+    depends on the slicing: it is not the zero-angular-momentum observer of
+    Boyer-Lindquist slices.
+
+    Arguments:
+      mass: Mass M of the black hole.
+      spin: Dimensionless spin chi along z, |chi| < 1.
+      position: Coordinates (x, y, z) of the observer.
+
+    Returns: The coordinate velocity (vx, vy, vz) = -beta^i.
+    """
+    a = spin * mass
+    x, y, z = position
+    radius_squared = x**2 + y**2 + z**2
+    r_squared = 0.5 * (radius_squared - a**2) + np.sqrt(
+        0.25 * (radius_squared - a**2) ** 2 + a**2 * z**2
+    )
+    if r_squared <= 0.0:
+        raise ValueError(
+            f"The position {tuple(position)} is on the singularity of the"
+            " Kerr-Schild coordinates."
+        )
+    r = np.sqrt(r_squared)
+    h = mass * r**3 / (r**4 + a**2 * z**2)
+    l_lower = np.array(
+        [
+            (r * x + a * y) / (r_squared + a**2),
+            (r * y - a * x) / (r_squared + a**2),
+            z / r,
+        ]
+    )
+    return tuple(-2.0 * h * l_lower / (1.0 + 2.0 * h))
+
+
 def _fmt(vector):
     # Adding 0.0 turns -0.0 into 0.0
     return "(" + ", ".join(f"{x + 0.0:.6g}" for x in vector) + ")"
@@ -319,13 +495,8 @@ def render_black_hole(
     ray_tracer.initialize(num_threads=num_threads)
     image_resolution = tuple(camera.resolution)
     # The field of view only depends on the aspect ratio, so it doesn't change
-    fine_camera = CameraSetup(
-        distance=camera.distance,
-        inclination=camera.inclination,
-        resolution=tuple(supersample * n for n in image_resolution),
-        projection=camera.projection,
-        fov=camera.fov,
-        angular_extent=camera.angular_extent,
+    fine_camera = replace(
+        camera, resolution=tuple(supersample * n for n in image_resolution)
     )
     position, direction, up, right = camera.geometry()
     if camera.projection == "spherical":
@@ -343,12 +514,19 @@ def render_black_hole(
         fov_x, fov_y = camera.opening_angles()
         view = f"field of view: {fov_x:.4g} x {fov_y:.4g} deg"
     num_rays = int(np.prod(fine_camera.resolution))
+    if any(v != 0.0 for v in camera.velocity):
+        motion = (
+            f"moving with velocity {_fmt(camera.velocity)}, coordinate speed"
+            f" {np.linalg.norm(camera.velocity):.4g}"
+        )
+    else:
+        motion = "static"
     logger.info(
         f"Black hole (Kerr-Schild): M = {mass:g},"
         f" spin = {_fmt([0.0, 0.0, spin])}, at the origin"
     )
     logger.info(
-        f"Camera (static, {camera.projection}): position {_fmt(position)}"
+        f"Camera ({motion}, {camera.projection}): position {_fmt(position)}"
         f" ({camera.distance / mass:g} M, inclination"
         f" {camera.inclination:g} deg), direction {_fmt(direction)},"
         f" up {_fmt(up)}, right {_fmt(right)}, {view}"
@@ -402,6 +580,15 @@ def render_black_hole(
     return output
 
 
+def _check_velocity(ctx, param, value):
+    if value is not None and np.linalg.norm(value) >= 1.0:
+        raise click.BadParameter(
+            "The coordinate speed must be less than 1, but is"
+            f" {np.linalg.norm(value):g} for {value}."
+        )
+    return value
+
+
 def _check_angular_extent(ctx, param, value):
     lon, lat = value
     if not (0.0 < lon <= 360.0 and 0.0 < lat <= 180.0):
@@ -441,6 +628,39 @@ def _check_angular_extent(ctx, param, value):
     help=(
         "Angle between the spin axis and the camera position in degrees. "
         "90 is edge-on, 0 looks down the spin axis."
+    ),
+)
+@click.option(
+    "--velocity",
+    type=(float, float, float),
+    default=None,
+    show_default="0 0 0",
+    callback=_check_velocity,
+    metavar="VX VY VZ",
+    help=(
+        "Coordinate velocity dx^i/dt of the camera, so its four-velocity is "
+        "proportional to (1, VX, VY, VZ). Zero is a camera at rest in the "
+        "coordinates. A moving camera sees the sky aberrated toward its "
+        "direction of motion. The velocity must be timelike at the camera, "
+        "e.g. minus the shift for the normal observer. The camera is at "
+        "D (sin i, 0, cos i), so e.g. '-0.5 0 0' at inclination 90 moves "
+        "toward the black hole. Can't be combined with '--observer'."
+    ),
+)
+@click.option(
+    "--observer",
+    type=click.Choice(OBSERVERS),
+    help=(
+        "Compute the camera velocity for this observer instead of giving "
+        "'--velocity'. 'fido': the fiducial (normal, Eulerian) observer, "
+        "whose four-velocity is orthogonal to the surfaces of constant t, so "
+        "its velocity is minus the shift; in Kerr-Schild coordinates it falls "
+        "toward the black hole. 'equatorial-orbit': circular equatorial "
+        "geodesic orbit "
+        "in the same sense as the black hole spins (counterclockwise about +z "
+        "for zero spin). 'retrograde-equatorial-orbit': the opposite sense. "
+        "The orbits require '--inclination 90' (the default) and a distance "
+        "outside the circular photon orbit."
     ),
 )
 @click.option(
@@ -546,6 +766,8 @@ def render_black_hole_command(
     spin,
     distance,
     inclination,
+    velocity,
+    observer,
     projection,
     fov,
     angular_extent,
@@ -556,8 +778,10 @@ def render_black_hole_command(
 ):
     """Render a Kerr black hole in front of a textured sky
 
-    Traces light rays backwards in time from a static camera through the
-    analytic Kerr-Schild spacetime. The camera looks at the black hole from
+    Traces light rays backwards in time from a camera through the analytic
+    Kerr-Schild spacetime. The camera is at rest in the coordinates, moves
+    with '--velocity', or follows an '--observer' such as a circular
+    equatorial orbit. The camera looks at the black hole from
     the given distance and inclination. Captured rays are black, escaped rays
     show the sky texture at infinity, and all other rays (time limit reached,
     failed) are mid-gray.
@@ -570,14 +794,6 @@ def render_black_hole_command(
             f" {kwargs['escape_radius']:g}.",
             param_hint="'--escape-radius'",
         )
-    h5_file = output_prefix + ".h5"
-    if os.path.exists(h5_file):
-        if not force:
-            raise click.ClickException(
-                f"The file '{h5_file}' already exists. Use '--force' to"
-                " overwrite it."
-            )
-        os.remove(h5_file)
     camera = CameraSetup(
         distance=distance,
         inclination=inclination,
@@ -586,6 +802,44 @@ def render_black_hole_command(
         fov=fov,
         angular_extent=tuple(angular_extent),
     )
+    if observer is not None:
+        if velocity is not None:
+            raise click.UsageError(
+                "Give either '--velocity' or '--observer', not both."
+            )
+        if observer != "fido" and inclination != 90.0:
+            raise click.BadParameter(
+                f"The observer '{observer}' orbits in the equatorial plane, so"
+                f" the inclination must be 90 degrees, but is {inclination:g}.",
+                param_hint="'--inclination'",
+            )
+        try:
+            if observer == "fido":
+                velocity = fiducial_observer_velocity(
+                    mass=mass, spin=spin, position=camera.geometry()[0]
+                )
+            else:
+                velocity = equatorial_orbit_velocity(
+                    mass=mass,
+                    spin=spin,
+                    position=camera.geometry()[0],
+                    prograde=(observer == "equatorial-orbit"),
+                )
+        except ValueError as error:
+            raise click.BadParameter(str(error), param_hint="'--observer'")
+        logger.info(
+            f"Observer '{observer}': coordinate velocity {_fmt(velocity)}"
+        )
+    if velocity is not None:
+        camera = replace(camera, velocity=tuple(velocity))
+    h5_file = output_prefix + ".h5"
+    if os.path.exists(h5_file):
+        if not force:
+            raise click.ClickException(
+                f"The file '{h5_file}' already exists. Use '--force' to"
+                " overwrite it."
+            )
+        os.remove(h5_file)
     output = render_black_hole(
         mass=mass, spin=spin, camera=camera, h5_file=h5_file, **kwargs
     )
