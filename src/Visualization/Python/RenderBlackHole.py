@@ -43,18 +43,26 @@ def _require_ray_tracer():
 
 @dataclass(frozen=True)
 class CameraSetup:
-    """A camera at distance D and inclination i that looks at the origin.
+    """A camera at radius r and inclination i that looks at the origin.
 
-    The camera sits at `D * (sin i, 0, cos i)`. Its `up` direction is
-    perpendicular to the viewing direction and tilted toward +z, so the spin
-    axis points up in the image, and `right = direction x up` as in
-    `ray_tracing::Camera`. The camera moves with the coordinate velocity
-    `velocity` = dx^i/dt, so its four-velocity is proportional to
-    (1, velocity). Zero velocity is a camera at rest in the coordinates.
+    The camera sits at the Boyer-Lindquist radius r = `distance` and polar
+    angle theta = i (`inclination`) of a Kerr black hole with spin parameter
+    a = chi M (`spin_parameter`) along z, in the plane y = 0. Kerr-Schild and
+    Boyer-Lindquist coordinates share r and theta, and the Cartesian
+    Kerr-Schild coordinates of `gr::Solutions::KerrSchild` are
+    x + i y = (r + i a) sin(theta) e^(i phi), z = r cos(theta), so the camera
+    is at the Cartesian position (sqrt(r^2 + a^2) sin(i), 0, r cos(i)). Its
+    coordinate distance from the origin is sqrt(r^2 + a^2 sin^2(i)), which is
+    r for zero spin or on the spin axis. Its `up` direction is perpendicular
+    to the viewing direction and tilted toward +z, so the spin axis points up
+    in the image, and `right = direction x up` as in `ray_tracing::Camera`.
+    The camera moves with the coordinate velocity `velocity` = dx^i/dt, so
+    its four-velocity is proportional to (1, velocity). Zero velocity is a
+    camera at rest in the coordinates.
 
     Attributes:
-      distance: Coordinate distance D from the origin.
-      inclination: Angle i between +z and the camera position in degrees.
+      distance: Boyer-Lindquist (= Kerr-Schild) radius r of the camera.
+      inclination: Boyer-Lindquist polar angle i of the camera in degrees.
       resolution: Number of rays (nx, ny) across the screen.
       projection: 'perspective' (pinhole camera with horizontal field of view
         'fov') or 'spherical' (equirectangular panorama covering
@@ -65,6 +73,9 @@ class CameraSetup:
       angular_extent: Longitudes and latitudes covered by the spherical
         camera in degrees, at most (360, 180).
       velocity: Coordinate velocity of the camera.
+      spin_parameter: Spin parameter a = chi M of the black hole, which
+        relates r to the Cartesian position. `render_black_hole` sets it
+        from the mass and spin.
     """
 
     distance: float
@@ -74,6 +85,7 @@ class CameraSetup:
     fov: float = 30.0
     angular_extent: Tuple[float, float] = (360.0, 180.0)
     velocity: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+    spin_parameter: float = 0.0
 
     def opening_angles(self) -> Tuple[float, float]:
         """Horizontal and vertical field of view of the perspective camera.
@@ -89,11 +101,20 @@ class CameraSetup:
     def geometry(self):
         """Position and the (coordinate) direction, up, and right vectors."""
         inclination = np.radians(self.inclination)
-        position = self.distance * np.array(
-            [np.sin(inclination), 0.0, np.cos(inclination)]
+        position = np.array(
+            [
+                np.hypot(self.distance, self.spin_parameter)
+                * np.sin(inclination),
+                0.0,
+                self.distance * np.cos(inclination),
+            ]
         )
         direction = -position / np.linalg.norm(position)
-        up = np.array([-np.cos(inclination), 0.0, np.sin(inclination)])
+        # Polar angle of the Cartesian position, which differs from the
+        # Boyer-Lindquist inclination for nonzero spin off the axis and the
+        # equatorial plane
+        polar_angle = np.arctan2(position[0], position[2])
+        up = np.array([-np.cos(polar_angle), 0.0, np.sin(polar_angle)])
         right = np.cross(direction, up)
         return position, direction, up, right
 
@@ -217,9 +238,10 @@ class CameraSetup:
         )
 
 
-# Sky texture: "paint swatches", tiles of 22.5 x 22.5 degrees (8 in theta, 16 in phi),
-# each with its own color, separated by white borders. The borders of constant
-# theta (horizontal in the sky map) have a black dashed line along their middle
+# Sky texture: "paint swatches", tiles of 22.5 x 22.5 degrees (8 in theta, 16
+# in phi), each with its own color, separated by white borders. The borders of
+# constant theta (horizontal in the sky map) have a black dashed line along
+# their middle
 GRID_NUM_THETA = 8
 GRID_NUM_PHI = 16
 GRID_BORDER_WIDTH = 0.1  # full width of the border between tiles, per tile
@@ -478,6 +500,7 @@ def render_black_hole(
       spin: Dimensionless spin along the z axis, |spin| < 1.
       camera: The camera. Its resolution is that of the output images; the
         rays are traced on a grid 'supersample' times finer in each direction.
+        Its 'spin_parameter' is set to 'spin * mass'.
       integration_time: Maximum coordinate time to trace each ray backwards.
       escape_radius: Rays moving outward beyond this radius are 'Escaped'.
       supersample: Trace K x K rays per pixel and average their colors.
@@ -494,6 +517,8 @@ def render_black_hole(
     _require_ray_tracer()
     ray_tracer.initialize(num_threads=num_threads)
     image_resolution = tuple(camera.resolution)
+    # Place the camera at the Boyer-Lindquist radius of this black hole
+    camera = replace(camera, spin_parameter=spin * mass)
     # The field of view only depends on the aspect ratio, so it doesn't change
     fine_camera = replace(
         camera, resolution=tuple(supersample * n for n in image_resolution)
@@ -527,7 +552,7 @@ def render_black_hole(
     )
     logger.info(
         f"Camera ({motion}, {camera.projection}): position {_fmt(position)}"
-        f" ({camera.distance / mass:g} M, inclination"
+        f" (Boyer-Lindquist r = {camera.distance / mass:g} M, inclination"
         f" {camera.inclination:g} deg), direction {_fmt(direction)},"
         f" up {_fmt(up)}, right {_fmt(right)}, {view}"
     )
@@ -618,7 +643,13 @@ def _check_angular_extent(ctx, param, value):
     type=click.FloatRange(min=0.0, min_open=True),
     default=50.0,
     show_default=True,
-    help="Coordinate distance of the camera from the black hole.",
+    help=(
+        "Boyer-Lindquist radius r of the camera, which is also the "
+        "Kerr-Schild radial coordinate. The Cartesian position is "
+        "(sqrt(r^2 + a^2) sin(i), 0, r cos(i)) with a = spin * mass, so for "
+        "nonzero spin the coordinate distance from the origin is larger than "
+        "r off the spin axis."
+    ),
 )
 @click.option(
     "--inclination",
@@ -626,8 +657,8 @@ def _check_angular_extent(ctx, param, value):
     default=90.0,
     show_default=True,
     help=(
-        "Angle between the spin axis and the camera position in degrees. "
-        "90 is edge-on, 0 looks down the spin axis."
+        "Boyer-Lindquist polar angle theta of the camera in degrees, measured "
+        "from the spin axis. 90 is edge-on, 0 looks down the spin axis."
     ),
 )
 @click.option(
@@ -732,8 +763,9 @@ def _check_angular_extent(ctx, param, value):
     default=100.0,
     show_default=True,
     help=(
-        "Rays moving outward beyond this radius are 'Escaped'. Must be larger "
-        "than the distance."
+        "Rays moving outward beyond this coordinate distance from the origin "
+        "are 'Escaped'. Must be larger than the coordinate distance of the "
+        "camera, sqrt(r^2 + a^2 sin^2(i))."
     ),
 )
 @click.option(
@@ -790,12 +822,6 @@ def render_black_hole_command(
     """
     import matplotlib.pyplot as plt
 
-    if kwargs["escape_radius"] <= distance:
-        raise click.BadParameter(
-            f"Must be larger than the distance ({distance:g}), but is"
-            f" {kwargs['escape_radius']:g}.",
-            param_hint="'--escape-radius'",
-        )
     camera = CameraSetup(
         distance=distance,
         inclination=inclination,
@@ -803,7 +829,17 @@ def render_black_hole_command(
         projection=projection,
         fov=fov,
         angular_extent=tuple(angular_extent),
+        spin_parameter=spin * mass,
     )
+    # The escape radius is a coordinate distance from the origin
+    camera_coordinate_distance = np.linalg.norm(camera.geometry()[0])
+    if kwargs["escape_radius"] <= camera_coordinate_distance:
+        raise click.BadParameter(
+            "Must be larger than the coordinate distance of the camera from"
+            f" the origin ({camera_coordinate_distance:g}), but is"
+            f" {kwargs['escape_radius']:g}.",
+            param_hint="'--escape-radius'",
+        )
     if observer is not None:
         if velocity is not None:
             raise click.UsageError(

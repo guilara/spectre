@@ -27,8 +27,9 @@ from spectre.Visualization.RenderBlackHole import (
 
 
 def kerr_schild_spacetime_metric(mass, spin, position):
-    """Spacetime metric g_ab = eta_ab + 2 H l_a l_b of `gr::Solutions::KerrSchild`
-    with spin chi along z, at the Cartesian position (x, y, z)."""
+    """Spacetime metric g_ab = eta_ab + 2 H l_a l_b of
+    `gr::Solutions::KerrSchild` with spin chi along z, at the Cartesian
+    position (x, y, z)."""
     a = spin * mass
     x, y, z = position
     radius_squared = x**2 + y**2 + z**2
@@ -64,6 +65,42 @@ class TestRenderBlackHole(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def test_geometry(self):
+        for spin_parameter in [0.0, 0.7, 0.999]:
+            for inclination in [0.0, 30.0, 90.0, 135.0]:
+                camera = CameraSetup(
+                    distance=5.0,
+                    inclination=inclination,
+                    resolution=(4, 4),
+                    spin_parameter=spin_parameter,
+                )
+                position, direction, up, right = camera.geometry()
+                # Recover the Boyer-Lindquist radius from the Cartesian
+                # Kerr-Schild position
+                rho_squared = np.dot(position, position)
+                a_squared = spin_parameter**2
+                r = np.sqrt(
+                    0.5 * (rho_squared - a_squared)
+                    + np.sqrt(
+                        0.25 * (rho_squared - a_squared) ** 2
+                        + a_squared * position[2] ** 2
+                    )
+                )
+                npt.assert_allclose(r, 5.0)
+                npt.assert_allclose(
+                    position[2] / r,
+                    np.cos(np.radians(inclination)),
+                    atol=1e-14,
+                )
+                npt.assert_allclose(position[1], 0.0)
+                npt.assert_allclose(
+                    direction, -position / np.linalg.norm(position)
+                )
+                npt.assert_allclose(np.linalg.norm(up), 1.0)
+                npt.assert_allclose(np.dot(up, direction), 0.0, atol=1e-14)
+                self.assertGreaterEqual(up[2], 0.0)
+                npt.assert_allclose(right, np.cross(direction, up))
 
     def test_flat_space_view_directions(self):
         for inclination in [90.0, 30.0]:
