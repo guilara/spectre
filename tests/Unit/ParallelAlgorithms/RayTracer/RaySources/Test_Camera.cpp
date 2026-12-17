@@ -486,7 +486,7 @@ void check_screen_direction(const CameraProjection& projection,
                             const std::array<double, 3>& right,
                             const std::array<double, 3>& up) {
   CAPTURE(pixel_index);
-  Approx custom_approx = Approx::custom().epsilon(1.e-8).scale(1.0);
+  const Approx custom_approx = Approx::custom().epsilon(1.e-8).scale(1.0);
   const auto result = screen_direction(projection, resolution, center_rays,
                                        pixel_index, forward, right, up);
   CHECK(magnitude(result.direction) == approx(1.0));

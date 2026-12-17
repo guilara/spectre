@@ -169,19 +169,23 @@ struct ScreenDirection {
  *
  * - Perspective, with $f_m = \tan(\theta_m / 2)$ for opening angles
  *   $\theta_m$:
+ *
  *   \begin{align}
  *     w &= d + s_1 f_1 r - s_2 f_2 u \text{,} \quad \nu = w / |w| \text{,} \\
  *     A_{Am} &= c_A \cdot (I - \nu \nu^T) V_m / |w| \text{,} \quad
  *     V_1 = 2 f_1 r / M_1 \text{,} \quad V_2 = -2 f_2 u / M_2 \text{.}
  *   \end{align}
+ *
  * - Spherical, with angular extent $\Delta\lambda, \Delta\beta$:
  *   $\lambda = s_1 \Delta\lambda / 2$, $\beta = -s_2 \Delta\beta / 2$,
  *   $h_0 = d \cos\lambda + r \sin\lambda$, $\nu = h_0 \cos\beta + u
  *   \sin\beta$, and
+ *
  *   \begin{equation}
  *     A = B \, \mathrm{diag}(\cos\beta \, \Delta\lambda / M_1,
  *       -\Delta\beta / M_2) \text{,} \quad B_{Am} = c_A \cdot b_m \text{,}
  *   \end{equation}
+ *
  *   with $b_1 = -d \sin\lambda + r \cos\lambda$ and
  *   $b_2 = -h_0 \sin\beta + u \cos\beta$. For a full panorama
  *   ($\Delta\lambda = 360$ degrees) the longitude is wrapped periodically into

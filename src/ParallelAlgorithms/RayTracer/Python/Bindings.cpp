@@ -15,6 +15,7 @@
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/Factory.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/Factory.hpp"
 #include "ParallelAlgorithms/RayTracer/RayTracer.hpp"
+#include "ParallelAlgorithms/RayTracer/ReferenceBeams.hpp"
 #include "Utilities/ErrorHandling/SegfaultHandler.hpp"
 #include "Utilities/Kokkos/KokkosCore.hpp"
 #include "Utilities/PrettyType.hpp"

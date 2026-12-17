@@ -15,10 +15,12 @@
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/WrappedGr.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/Camera.hpp"
 #include "ParallelAlgorithms/RayTracer/RayTracer.hpp"
+#include "ParallelAlgorithms/RayTracer/ReferenceBeams.hpp"
 #include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/KerrSchild.hpp"
 #include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/Minkowski.hpp"
 #include "Utilities/GetOutput.hpp"
 #include "Utilities/Gsl.hpp"
+#include "Utilities/Math.hpp"
 #include "Utilities/StdArrayHelpers.hpp"
 
 namespace ray_tracing {
@@ -107,7 +109,7 @@ SkyJacobian launch_sky_jacobian(const Camera& camera,
 }
 
 void check_all_escaped(const ReferenceBeam& beam, const double target_radius) {
-  Approx custom_approx = Approx::custom().epsilon(1.e-10).scale(1.0);
+  const Approx custom_approx = Approx::custom().epsilon(1.e-10).scale(1.0);
   for (size_t k = 0; k < 5; ++k) {
     CAPTURE(k);
     CHECK(gsl::at(beam.ray_statuses, k) == RayStatus::Escaped);
@@ -146,7 +148,7 @@ void test_flat_static() {
   INFO("Static camera in flat spacetime: S^T S = I");
   WrappedGr<gr::Solutions::Minkowski<3>> background_spacetime{};
   const double target_radius = 100.0;
-  Approx custom_approx = Approx::custom().epsilon(1.e-9).scale(1.0);
+  const Approx custom_approx = Approx::custom().epsilon(1.e-9).scale(1.0);
   for (const auto& projection :
        {CameraProjection{PerspectiveProjection{{{60.0, 40.0}}}},
         CameraProjection{SphericalProjection{{{360.0, 180.0}}}}}) {
@@ -204,7 +206,7 @@ void test_flat_boosted() {
   INFO("Boosted camera in flat spacetime: S^T S = I / (alpha k^0)^2");
   WrappedGr<gr::Solutions::Minkowski<3>> background_spacetime{};
   const double target_radius = 100.0;
-  Approx custom_approx = Approx::custom().epsilon(1.e-9).scale(1.0);
+  const Approx custom_approx = Approx::custom().epsilon(1.e-9).scale(1.0);
   TraceOptions options{};
   options.abs_tol = 1.e-8;
   options.rel_tol = 1.e-8;
@@ -460,7 +462,7 @@ void test_flags() {
 
 }  // namespace
 
-// [[TimeOut, 30]]
+// [[TimeOut, 10]]
 SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.ReferenceBeams",
                   "[Unit][ParallelAlgorithms]") {
   test_first_outward_crossing();
