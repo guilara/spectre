@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <pup.h>
 #include <pup_stl.h>
@@ -24,8 +25,10 @@
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/BackgroundSpacetime.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/RaySource.hpp"
 #include "PointwiseFunctions/GeneralRelativity/InverseSpacetimeMetric.hpp"
+#include "Utilities/ErrorHandling/Assert.hpp"
 #include "Utilities/ErrorHandling/Error.hpp"
 #include "Utilities/GetOutput.hpp"
+#include "Utilities/Gsl.hpp"
 #include "Utilities/Overloader.hpp"
 #include "Utilities/Serialization/PupStlCpp17.hpp"
 #include "Utilities/StdArrayHelpers.hpp"
@@ -62,6 +65,136 @@ SphericalProjection::SphericalProjection(
 }
 
 void SphericalProjection::pup(PUP::er& p) { p | angular_extent; }
+
+namespace {
+// Euclidean cross product of camera rest-frame components, using the flat-space
+// `cross_product` on tensors
+std::array<double, 3> cross(const std::array<double, 3>& a,
+                            const std::array<double, 3>& b) {
+  const auto result =
+      cross_product(tnsr::I<double, 3>{a}, tnsr::I<double, 3>{b});
+  return {{get<0>(result), get<1>(result), get<2>(result)}};
+}
+
+// Pixel spacing M_m of the screen coordinate s_m = 2 (i_m + b) / M_m - 1
+std::array<double, 2> pixel_spacing(const std::array<size_t, 2>& resolution,
+                                    const bool center_rays) {
+  std::array<double, 2> spacing{};
+  for (size_t m = 0; m < 2; ++m) {
+    const size_t num_points = gsl::at(resolution, m);
+    if (num_points == 0 or (not center_rays and num_points == 1)) {
+      ERROR("The pixel grid has zero intervals in dimension "
+            << m << ": resolution " << resolution << " with "
+            << (center_rays ? "centered" : "edge")
+            << " rays. Edge grids need at least two rays per dimension to "
+               "define a pixel step.");
+    }
+    gsl::at(spacing, m) =
+        static_cast<double>(center_rays ? num_points : num_points - 1);
+  }
+  return spacing;
+}
+}  // namespace
+
+ScreenDirection screen_direction(
+    const CameraProjection& projection, const std::array<size_t, 2>& resolution,
+    const bool center_rays, const std::array<double, 2>& pixel_index,
+    const std::array<double, 3>& forward, const std::array<double, 3>& right,
+    const std::array<double, 3>& up, const double pole_tolerance) {
+  ASSERT(abs(magnitude(forward) - 1.0) < 1.e-12 and
+             abs(magnitude(right) - 1.0) < 1.e-12 and
+             abs(magnitude(up) - 1.0) < 1.e-12 and
+             abs(dot(forward, right)) < 1.e-12 and
+             abs(dot(forward, up)) < 1.e-12 and abs(dot(right, up)) < 1.e-12,
+         "The forward " << forward << ", right " << right << " and up " << up
+                        << " directions must be orthonormal.");
+  ASSERT(magnitude(cross(right, up) + forward) < 1.e-12,
+         "The triad must satisfy right x up = -forward, but right x up = "
+             << cross(right, up) << " and forward = " << forward);
+  const auto spacing = pixel_spacing(resolution, center_rays);
+  const double offset = center_rays ? 0.5 : 0.0;
+  const std::array<double, 2> screen{
+      {2.0 * (pixel_index[0] + offset) / spacing[0] - 1.0,
+       2.0 * (pixel_index[1] + offset) / spacing[1] - 1.0}};
+
+  ScreenDirection result{};
+  // Derivative of nu per pixel step m = 1, 2
+  std::array<std::array<double, 3>, 2> dnu{};
+  std::visit(
+      Overloader{
+          [&](const PerspectiveProjection& perspective) {
+            for (size_t m = 0; m < 2; ++m) {
+              const double angle = gsl::at(perspective.opening_angle, m);
+              if (not(angle > 0.0 and angle < 180.0)) {
+                ERROR(
+                    "The perspective opening angles must be in (0, 180) "
+                    "degrees for a continuous screen projection, but are "
+                    << perspective.opening_angle << ".");
+              }
+            }
+            const std::array<double, 2> tan_half_angle{
+                {tan(perspective.opening_angle[0] * M_PI / 360.0),
+                 tan(perspective.opening_angle[1] * M_PI / 360.0)}};
+            const auto w = forward + (screen[0] * tan_half_angle[0]) * right -
+                           (screen[1] * tan_half_angle[1]) * up;
+            const double norm_w = magnitude(w);
+            result.direction = w / norm_w;
+            const std::array<std::array<double, 3>, 2> v{
+                {(2.0 * tan_half_angle[0] / spacing[0]) * right,
+                 (-2.0 * tan_half_angle[1] / spacing[1]) * up}};
+            for (size_t m = 0; m < 2; ++m) {
+              const auto& v_m = gsl::at(v, m);
+              gsl::at(dnu, m) =
+                  (v_m - dot(result.direction, v_m) * result.direction) /
+                  norm_w;
+            }
+          },
+          [&](const OrthographicProjection& /*orthographic*/) {
+            ERROR(
+                "The orthographic projection emits parallel rays, so it has "
+                "no angular beam. Use a perspective or spherical projection "
+                "for angular beams.");
+          },
+          [&](const SphericalProjection& spherical) {
+            const double extent_longitude =
+                spherical.angular_extent[0] * M_PI / 180.0;
+            const double extent_latitude =
+                spherical.angular_extent[1] * M_PI / 180.0;
+            double longitude = 0.5 * screen[0] * extent_longitude;
+            if (spherical.angular_extent[0] == 360.0) {
+              // Full panorama: the longitude is periodic
+              longitude = std::remainder(longitude, 2.0 * M_PI);
+            }
+            const double latitude = -0.5 * screen[1] * extent_latitude;
+            const auto h0 = cos(longitude) * forward + sin(longitude) * right;
+            result.direction = cos(latitude) * h0 + sin(latitude) * up;
+            const auto b1 = -sin(longitude) * forward + cos(longitude) * right;
+            const auto b2 = -sin(latitude) * h0 + cos(latitude) * up;
+            dnu[0] = (cos(latitude) * extent_longitude / spacing[0]) * b1;
+            dnu[1] = (-extent_latitude / spacing[1]) * b2;
+          }},
+      projection);
+
+  // Tangents c_1 = nu x u / |nu x u| and c_2 = nu x c_1, so c_1 x c_2 = nu
+  const auto nu_cross_up = cross(result.direction, up);
+  const double norm_nu_cross_up = magnitude(nu_cross_up);
+  if (norm_nu_cross_up < pole_tolerance) {
+    result.degenerate_pole = true;
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    result.tangents = {{{{nan, nan, nan}}, {{nan, nan, nan}}}};
+    result.pixel_jacobian = {{{{nan, nan}}, {{nan, nan}}}};
+    return result;
+  }
+  result.tangents[0] = nu_cross_up / norm_nu_cross_up;
+  result.tangents[1] = cross(result.direction, result.tangents[0]);
+  for (size_t a = 0; a < 2; ++a) {
+    for (size_t m = 0; m < 2; ++m) {
+      gsl::at(gsl::at(result.pixel_jacobian, a), m) =
+          dot(gsl::at(result.tangents, a), gsl::at(dnu, m));
+    }
+  }
+  return result;
+}
 
 Camera::Camera(const std::array<double, 3> position,
                const std::array<double, 3> focus,
@@ -187,6 +320,33 @@ tnsr::i<double, 3> Camera::momentum(
   return tnsr::i<double, 3>{{get<1>(p_lower) / alpha_p0,
                              get<2>(p_lower) / alpha_p0,
                              get<3>(p_lower) / alpha_p0}};
+}
+
+ScreenDirection Camera::screen_direction(
+    const std::array<double, 2>& pixel_index,
+    const double pole_tolerance) const {
+  return ray_tracing::screen_direction(
+      projection_, resolution_, center_rays_, pixel_index, rest_frame_forward,
+      rest_frame_right, rest_frame_up, pole_tolerance);
+}
+
+tnsr::A<double, 3> Camera::lift(
+    const std::array<double, 3>& rest_frame_vector) const {
+  // Components are ordered (right, forward, up)
+  return tenex::evaluate<ti::A>(rest_frame_vector[0] * right_(ti::A) +
+                                rest_frame_vector[1] * direction_(ti::A) +
+                                rest_frame_vector[2] * up_(ti::A));
+}
+
+tnsr::i<double, 3> Camera::launch_momentum(
+    const std::array<double, 3>& rest_frame_direction) const {
+  return momentum(lift(rest_frame_direction));
+}
+
+double Camera::launch_energy(
+    const std::array<double, 3>& rest_frame_direction) const {
+  // k^0 = u^0 - nu^0
+  return lapse_ * (get<0>(four_velocity_) - get<0>(lift(rest_frame_direction)));
 }
 
 tuples::tagged_tuple_from_typelist<typename Camera::tags> Camera::operator()(

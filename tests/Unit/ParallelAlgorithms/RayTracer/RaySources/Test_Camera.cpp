@@ -11,6 +11,7 @@
 #include <variant>
 #include <vector>
 
+#include "DataStructures/Tensor/EagerMath/CrossProduct.hpp"
 #include "DataStructures/Tensor/EagerMath/DeterminantAndInverse.hpp"
 #include "DataStructures/Tensor/EagerMath/DotProduct.hpp"
 #include "DataStructures/Tensor/Tensor.hpp"
@@ -23,6 +24,7 @@
 #include "PointwiseFunctions/GeneralRelativity/InverseSpacetimeMetric.hpp"
 #include "Utilities/Gsl.hpp"
 #include "Utilities/Literals.hpp"
+#include "Utilities/StdArrayHelpers.hpp"
 #include "Utilities/StdHelpers.hpp"
 
 namespace ray_tracing {
@@ -269,6 +271,18 @@ void test_moving_flat() {
                         (tnsr::A<double, 3>{{0.0, 0.0, 0.0, 1.0}}));
   CHECK_ITERABLE_APPROX(camera.right(),
                         (tnsr::A<double, 3>{{0.0, 0.0, 1.0, 0.0}}));
+  {
+    INFO("Rest-frame components are lifted through the moving tetrad");
+    CHECK_ITERABLE_APPROX(camera.lift(Camera::rest_frame_right),
+                          camera.right());
+    CHECK_ITERABLE_APPROX(camera.lift(Camera::rest_frame_forward),
+                          camera.direction());
+    CHECK_ITERABLE_APPROX(camera.lift(Camera::rest_frame_up), camera.up());
+    // The camera moves toward the light it sees straight ahead, so the
+    // coordinate frame measures the energy reduced by the Doppler factor
+    // sqrt((1 + v) / (1 - v)) = 2: alpha k^0 = u^0 - d^0 = 1.25 - 0.75
+    CHECK(camera.launch_energy(Camera::rest_frame_forward) == approx(0.5));
+  }
   for (size_t ray_index = 0; ray_index < camera.num_rays(0); ++ray_index) {
     CAPTURE(ray_index);
     const auto ray = camera(ray_index, background_spacetime);
@@ -384,6 +398,25 @@ void test_curved(const Camera::Projection::type& projection,
           approx(0.0).margin(1.e-12));
     const double energy = -get(dot_product(p, camera.four_velocity()));
     CHECK(energy > 0.0);
+    if (std::holds_alternative<OrthographicProjection>(projection)) {
+      CHECK_THROWS_WITH(camera.screen_direction({{0.0, 0.0}}),
+                        Catch::Matchers::ContainsSubstring("no angular beam"));
+    } else {
+      INFO("The continuous projection reproduces the emitted rays");
+      const std::array<double, 2> pixel_index{
+          {static_cast<double>(ray_index % 4),
+           static_cast<double>(ray_index / 4)}};
+      const auto screen = camera.screen_direction(pixel_index);
+      CHECK_FALSE(screen.degenerate_pole);
+      CHECK_ITERABLE_APPROX(camera.launch_momentum(screen.direction), pi);
+      // p = k / (alpha k^0), and the camera measures unit energy for k
+      CHECK(camera.launch_energy(screen.direction) == approx(1.0 / energy));
+      // The lifted direction is a unit vector orthogonal to u
+      const auto nu = camera.lift(screen.direction);
+      CHECK(get(dot_product(nu, nu, spacetime_metric)) == approx(1.0));
+      CHECK(get(dot_product(nu, camera.four_velocity(), spacetime_metric)) ==
+            approx(0.0).margin(1.e-12));
+    }
     if (std::holds_alternative<PerspectiveProjection>(projection)) {
       // The camera sees the ray at the angle that corresponds to its screen
       // coordinates
@@ -426,6 +459,214 @@ void test_curved(const Camera::Projection::type& projection,
   }
 }
 
+std::array<double, 3> cross(const std::array<double, 3>& a,
+                            const std::array<double, 3>& b) {
+  const auto result =
+      cross_product(tnsr::I<double, 3>{a}, tnsr::I<double, 3>{b});
+  return {{get<0>(result), get<1>(result), get<2>(result)}};
+}
+
+// Rotate a vector about a fixed axis (Rodrigues' formula). Rotations preserve
+// the orientation of the triad, so the pixel Jacobian must not change.
+std::array<double, 3> rotate(const std::array<double, 3>& v) {
+  const double norm = sqrt(14.0);
+  const std::array<double, 3> axis{{1.0 / norm, 2.0 / norm, 3.0 / norm}};
+  const double angle = 0.7;
+  return cos(angle) * v + sin(angle) * cross(axis, v) +
+         (1.0 - cos(angle)) * dot(axis, v) * axis;
+}
+
+// Check the tangent basis and compare the pixel Jacobian A_{Am} against
+// central differences of the direction in fractional pixel coordinates
+void check_screen_direction(const CameraProjection& projection,
+                            const std::array<size_t, 2>& resolution,
+                            const bool center_rays,
+                            const std::array<double, 2>& pixel_index,
+                            const std::array<double, 3>& forward,
+                            const std::array<double, 3>& right,
+                            const std::array<double, 3>& up) {
+  CAPTURE(pixel_index);
+  Approx custom_approx = Approx::custom().epsilon(1.e-8).scale(1.0);
+  const auto result = screen_direction(projection, resolution, center_rays,
+                                       pixel_index, forward, right, up);
+  CHECK(magnitude(result.direction) == approx(1.0));
+  if (result.degenerate_pole) {
+    // Only directions along the up axis are degenerate
+    CHECK(abs(dot(result.direction, up)) == approx(1.0));
+    CHECK(std::isnan(result.pixel_jacobian[0][0]));
+    return;
+  }
+  const auto& [c1, c2] = result.tangents;
+  CHECK(magnitude(c1) == approx(1.0));
+  CHECK(magnitude(c2) == approx(1.0));
+  CHECK(dot(c1, c2) == approx(0.0).margin(1.e-14));
+  CHECK(dot(c1, result.direction) == approx(0.0).margin(1.e-14));
+  CHECK(dot(c2, result.direction) == approx(0.0).margin(1.e-14));
+  CHECK_ITERABLE_APPROX(cross(c1, c2), result.direction);
+  // c_1 has no component along the up direction (consistent orientation)
+  CHECK(dot(c1, up) == approx(0.0).margin(1.e-14));
+  const double delta = 1.e-5;
+  for (size_t m = 0; m < 2; ++m) {
+    CAPTURE(m);
+    auto index_plus = pixel_index;
+    auto index_minus = pixel_index;
+    gsl::at(index_plus, m) += delta;
+    gsl::at(index_minus, m) -= delta;
+    const auto nu_plus = screen_direction(projection, resolution, center_rays,
+                                          index_plus, forward, right, up)
+                             .direction;
+    const auto nu_minus = screen_direction(projection, resolution, center_rays,
+                                           index_minus, forward, right, up)
+                              .direction;
+    const auto dnu = (nu_plus - nu_minus) / (2.0 * delta);
+    // The derivative of a unit vector is tangent to the sphere
+    CHECK(dot(dnu, result.direction) == custom_approx(0.0));
+    for (size_t a = 0; a < 2; ++a) {
+      CAPTURE(a);
+      CHECK(dot(gsl::at(result.tangents, a), dnu) ==
+            custom_approx(gsl::at(gsl::at(result.pixel_jacobian, a), m)));
+    }
+  }
+  {
+    INFO("The Jacobian is independent of the orientation of the triad");
+    const auto rotated =
+        screen_direction(projection, resolution, center_rays, pixel_index,
+                         rotate(forward), rotate(right), rotate(up));
+    CHECK_ITERABLE_APPROX(rotated.direction, rotate(result.direction));
+    CHECK_ITERABLE_APPROX(rotated.tangents[0], rotate(c1));
+    CHECK_ITERABLE_APPROX(rotated.tangents[1], rotate(c2));
+    CHECK_ITERABLE_APPROX(rotated.pixel_jacobian, result.pixel_jacobian);
+  }
+}
+
+void test_screen_direction() {
+  INFO("Continuous screen projection");
+  const auto& forward = Camera::rest_frame_forward;
+  const auto& right = Camera::rest_frame_right;
+  const auto& up = Camera::rest_frame_up;
+  {
+    INFO("Rest-frame triad has the orientation of the camera tetrad");
+    CHECK_ITERABLE_APPROX(cross(right, up), -forward);
+  }
+  const std::array<size_t, 2> resolution{{6, 5}};
+  for (const auto& projection :
+       {CameraProjection{PerspectiveProjection{{{60.0, 40.0}}}},
+        CameraProjection{PerspectiveProjection{{{120.0, 90.0}}}},
+        CameraProjection{SphericalProjection{{{90.0, 60.0}}}},
+        CameraProjection{SphericalProjection{{{180.0, 120.0}}}},
+        CameraProjection{SphericalProjection{{{360.0, 180.0}}}}}) {
+    CAPTURE(projection.index());
+    for (const bool center_rays : {true, false}) {
+      CAPTURE(center_rays);
+      // Corners, interior, and fractional indices beyond the screen edges
+      for (const auto& pixel_index :
+           std::vector<std::array<double, 2>>{{{0.0, 0.0}},
+                                              {{5.0, 4.0}},
+                                              {{0.0, 4.0}},
+                                              {{2.3, 1.7}},
+                                              {{-0.5, 2.0}},
+                                              {{5.5, 3.5}},
+                                              {{1.0, -0.25}}}) {
+        check_screen_direction(projection, resolution, center_rays, pixel_index,
+                               forward, right, up);
+      }
+    }
+  }
+  {
+    INFO("Explicit values at the screen center");
+    // Odd resolution with centered rays puts pixel 2 at the center
+    const auto perspective =
+        screen_direction(PerspectiveProjection{{{60.0, 40.0}}}, {{5, 5}}, true,
+                         {{2.0, 2.0}}, forward, right, up);
+    CHECK_ITERABLE_APPROX(perspective.direction, forward);
+    // Tangents point right and down, like the pixel offsets
+    CHECK_ITERABLE_APPROX(perspective.tangents[0], right);
+    CHECK_ITERABLE_APPROX(perspective.tangents[1], -up);
+    CHECK(perspective.pixel_jacobian[0][0] ==
+          approx(2.0 * tan(M_PI / 6.0) / 5.0));
+    CHECK(perspective.pixel_jacobian[1][1] ==
+          approx(2.0 * tan(M_PI / 9.0) / 5.0));
+    CHECK(perspective.pixel_jacobian[0][1] == approx(0.0).margin(1.e-14));
+    CHECK(perspective.pixel_jacobian[1][0] == approx(0.0).margin(1.e-14));
+  }
+  {
+    INFO("Spherical Jacobian is diagonal: east and south");
+    // Edge grid: M = (6, 4) intervals, extent 180 x 120 degrees
+    const std::array<double, 2> pixel_index{{1.0, 1.0}};
+    const auto spherical =
+        screen_direction(SphericalProjection{{{180.0, 120.0}}}, {{7, 5}}, false,
+                         pixel_index, forward, right, up);
+    // s = (-2/3, -1/2), longitude -60 degrees, latitude 30 degrees
+    const double latitude = M_PI / 6.0;
+    CHECK(spherical.pixel_jacobian[0][0] == approx(cos(latitude) * M_PI / 6.0));
+    CHECK(spherical.pixel_jacobian[1][1] == approx(2.0 * M_PI / 3.0 / 4.0));
+    CHECK(spherical.pixel_jacobian[0][1] == approx(0.0).margin(1.e-14));
+    CHECK(spherical.pixel_jacobian[1][0] == approx(0.0).margin(1.e-14));
+  }
+  {
+    INFO("Full panorama is periodic in longitude");
+    for (const bool center_rays : {true, false}) {
+      CAPTURE(center_rays);
+      const std::array<size_t, 2> panorama_resolution{{8, 5}};
+      const double period = center_rays ? 8.0 : 7.0;
+      const SphericalProjection panorama{{{360.0, 120.0}}};
+      for (const double x_index : {-0.5, -0.25, 0.0, 3.3}) {
+        CAPTURE(x_index);
+        const auto result =
+            screen_direction(panorama, panorama_resolution, center_rays,
+                             {{x_index, 1.5}}, forward, right, up);
+        const auto shifted =
+            screen_direction(panorama, panorama_resolution, center_rays,
+                             {{x_index + period, 1.5}}, forward, right, up);
+        CHECK_ITERABLE_APPROX(shifted.direction, result.direction);
+        CHECK_ITERABLE_APPROX(shifted.tangents, result.tangents);
+        CHECK_ITERABLE_APPROX(shifted.pixel_jacobian, result.pixel_jacobian);
+        // Finite differences straddle the seam
+        check_screen_direction(panorama, panorama_resolution, center_rays,
+                               {{x_index, 1.5}}, forward, right, up);
+      }
+    }
+  }
+  {
+    INFO("Poles are flagged");
+    // Edge grid with latitude extent 180: top and bottom rows are the poles
+    const SphericalProjection full_sky{{{360.0, 180.0}}};
+    for (const double y_index : {0.0, 4.0}) {
+      const auto pole = screen_direction(full_sky, {{7, 5}}, false,
+                                         {{2.0, y_index}}, forward, right, up);
+      CHECK(pole.degenerate_pole);
+      CHECK_ITERABLE_APPROX(pole.direction, (y_index == 0.0 ? up : -up));
+    }
+    CHECK_FALSE(screen_direction(full_sky, {{7, 5}}, false, {{2.0, 0.5}},
+                                 forward, right, up)
+                    .degenerate_pole);
+  }
+  {
+    INFO("Invalid projections and grids are rejected");
+    CHECK_THROWS_WITH(
+        screen_direction(OrthographicProjection{{{2.0, 4.0}}}, {{3, 5}}, true,
+                         {{1.0, 1.0}}, forward, right, up),
+        Catch::Matchers::ContainsSubstring("no angular beam"));
+    CHECK_THROWS_WITH(
+        screen_direction(PerspectiveProjection{{{60.0, 40.0}}}, {{1, 5}}, false,
+                         {{0.0, 1.0}}, forward, right, up),
+        Catch::Matchers::ContainsSubstring("zero intervals"));
+    CHECK_THROWS_WITH(
+        screen_direction(SphericalProjection{{{90.0, 60.0}}}, {{3, 0}}, true,
+                         {{0.0, 0.0}}, forward, right, up),
+        Catch::Matchers::ContainsSubstring("zero intervals"));
+    CHECK_THROWS_WITH(
+        screen_direction(PerspectiveProjection{{{180.0, 40.0}}}, {{3, 5}}, true,
+                         {{0.0, 1.0}}, forward, right, up),
+        Catch::Matchers::ContainsSubstring("must be in (0, 180) degrees"));
+    // A single centered ray has one interval and is fine
+    CHECK_FALSE(screen_direction(PerspectiveProjection{{{60.0, 40.0}}},
+                                 {{1, 1}}, true, {{0.0, 0.0}}, forward, right,
+                                 up)
+                    .degenerate_pole);
+  }
+}
+
 }  // namespace
 
 SPECTRE_TEST_CASE("Unit.RayTracer.RaySources.Camera",
@@ -435,6 +676,7 @@ SPECTRE_TEST_CASE("Unit.RayTracer.RaySources.Camera",
   test_orthographic_flat();
   test_spherical_flat();
   test_moving_flat();
+  test_screen_direction();
   for (const auto& velocity :
        {std::array{0.0, 0.0, 0.0}, std::array{0.1, -0.2, 0.05}}) {
     CAPTURE(velocity);

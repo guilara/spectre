@@ -9,6 +9,7 @@
 #include <pybind11/stl.h>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "DataStructures/Tensor/Tensor.hpp"
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/Factory.hpp"
@@ -99,6 +100,9 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
                  gr::Solutions::KerrSchild{mass, spin, {0., 0., 0.}}};
            }),
            py::arg("mass"), py::arg("spin"));
+  py::class_<WrappedGr<gr::Solutions::Minkowski<3>>, BackgroundSpacetime>(
+      m, "Minkowski")
+      .def(py::init<>());
   py::class_<RaySource>(m, "RaySource").doc() =
       "Abstract base class for ray sources";
   py::class_<PerspectiveProjection>(m, "PerspectiveProjection",
@@ -200,6 +204,83 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
       "Trace the rays of a frame on this rank. Returns the final state of each "
       "ray (an array of shape (num_rays, 7) with columns X, Y, Z, Px, Py, Pz, "
       "Redshift) and why each ray stopped (an array of RayStatus values).");
+  py::enum_<BeamStatus>(m, "BeamStatus", "Outcome of a five-ray reference beam")
+      .value("Valid", BeamStatus::Valid)
+      .value("DegeneratePole", BeamStatus::DegeneratePole)
+      .value("Missing", BeamStatus::Missing)
+      .value("Ambiguous", BeamStatus::Ambiguous)
+      .value("Grazing", BeamStatus::Grazing)
+      .value("NotSmooth", BeamStatus::NotSmooth);
+  py::class_<ScreenDirection>(
+      m, "ScreenDirection",
+      "Outward unit direction of a pixel in camera rest-frame components "
+      "(right, forward, up), the tangents c_A with c_1 x c_2 = direction, and "
+      "the pixel Jacobian A[A][m] = c_A . d(direction)/d(pixel index m).")
+      .def_readonly("direction", &ScreenDirection::direction)
+      .def_readonly("tangents", &ScreenDirection::tangents)
+      .def_readonly("pixel_jacobian", &ScreenDirection::pixel_jacobian)
+      .def_readonly("degenerate_pole", &ScreenDirection::degenerate_pole);
+  py::class_<ReferenceBeam>(
+      m, "ReferenceBeam",
+      "Result of a five-ray reference beam at one pixel. Rays are ordered "
+      "(central, +c_1, -c_1, +c_2, -c_2). 'sky_jacobian[A]' is the column "
+      "S_A = (n_{+A} - n_{-A}) / (2h) of the Cartesian sky direction at the "
+      "target sphere, NaN unless 'status' is BeamStatus.Valid.")
+      .def_readonly("status", &ReferenceBeam::status)
+      .def_readonly("screen", &ReferenceBeam::screen)
+      .def_readonly("launch_energy", &ReferenceBeam::launch_energy)
+      .def_readonly("ray_statuses", &ReferenceBeam::ray_statuses)
+      .def_readonly("crossing_times", &ReferenceBeam::crossing_times)
+      .def_readonly("crossing_position", &ReferenceBeam::crossing_position)
+      .def_readonly("sky_direction", &ReferenceBeam::sky_direction)
+      .def_readonly("sky_jacobian", &ReferenceBeam::sky_jacobian);
+  const BeamOptions default_beam_options{};
+  m.def(
+      "trace_reference_beams",
+      [](BackgroundSpacetime& background_spacetime, Camera& camera,
+         const std::vector<std::array<double, 2>>& pixel_indices,
+         const double target_radius, const size_t frame,
+         const double angular_step, const double abs_tol, const double rel_tol,
+         const std::optional<double> escape_radius, const double max_redshift,
+         const double pole_tolerance, const double grazing_tolerance,
+         const size_t num_crossing_samples, const double smoothness_tolerance) {
+        initialize_kokkos(std::nullopt);
+        const TraceOptions options{.abs_tol = abs_tol,
+                                   .rel_tol = rel_tol,
+                                   .escape_radius = escape_radius,
+                                   .max_redshift = max_redshift};
+        const BeamOptions beam_options{
+            .target_radius = target_radius,
+            .angular_step = angular_step,
+            .pole_tolerance = pole_tolerance,
+            .grazing_tolerance = grazing_tolerance,
+            .num_crossing_samples = num_crossing_samples,
+            .smoothness_tolerance = smoothness_tolerance};
+        return trace_reference_beams(make_not_null(&background_spacetime),
+                                     make_not_null(&camera), frame,
+                                     pixel_indices, options, beam_options);
+      },
+      py::arg("background_spacetime"), py::arg("camera"),
+      py::arg("pixel_indices"), py::arg("target_radius"), py::arg("frame") = 0,
+      py::arg("angular_step") = default_beam_options.angular_step,
+      py::arg("abs_tol") = default_options.abs_tol,
+      py::arg("rel_tol") = default_options.rel_tol,
+      py::arg("escape_radius") = default_options.escape_radius,
+      py::arg("max_redshift") = default_options.max_redshift,
+      py::arg("pole_tolerance") = default_beam_options.pole_tolerance,
+      py::arg("grazing_tolerance") = default_beam_options.grazing_tolerance,
+      py::arg("num_crossing_samples") =
+          default_beam_options.num_crossing_samples,
+      py::arg("smoothness_tolerance") =
+          default_beam_options.smoothness_tolerance,
+      "Trace five-ray reference beams at the given (possibly fractional) "
+      "pixel indices [i_right, i_down] of a perspective or spherical camera. "
+      "Each beam launches the central ray and rays perturbed by the angular "
+      "step h (radians) along the two screen tangents, integrates them "
+      "backward to their first outward crossing of the sphere of radius "
+      "'target_radius', and differences the sky directions there. Returns a "
+      "list of ReferenceBeam, one per pixel. Raises for orthographic "
+      "cameras.");
 }
 
 }  // namespace ray_tracing

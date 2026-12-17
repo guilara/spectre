@@ -126,6 +126,84 @@ struct SphericalProjection {
   bool operator==(const SphericalProjection& rhs) const = default;
 };
 
+/// The projections a `Camera` supports
+using CameraProjection =
+    std::variant<PerspectiveProjection, OrthographicProjection,
+                 SphericalProjection>;
+
+/*!
+ * \brief Outward unit direction of a pixel, an orthonormal tangent basis, and
+ * the derivative of the direction per pixel step.
+ *
+ * All vectors are Euclidean components in an orthonormal frame, e.g. the rest
+ * frame of the camera. See `screen_direction`.
+ */
+struct ScreenDirection {
+  /// Outward unit direction $\nu$ (from the camera toward the sky)
+  std::array<double, 3> direction{};
+  /// Orthonormal tangents $c_1, c_2$ of the unit sphere at $\nu$, with
+  /// $c_1 \times c_2 = \nu$. NaN if `degenerate_pole`.
+  std::array<std::array<double, 3>, 2> tangents{};
+  /// $A_{Am} = c_A \cdot \partial_m \nu$, where $\partial_m$ is the derivative
+  /// with respect to the (fractional) pixel index $i_m$. Indexed as
+  /// `pixel_jacobian[A][m]`. NaN if `degenerate_pole`.
+  std::array<std::array<double, 2>, 2> pixel_jacobian{};
+  /// True if $\nu$ is (anti-)parallel to the up direction within the pole
+  /// tolerance, so the tangent basis is undefined.
+  bool degenerate_pole = false;
+};
+
+/*!
+ * \brief Continuous screen projection of a perspective or spherical camera at
+ * fractional pixel indices, and its derivative per pixel step.
+ *
+ * For a grid of width and height $N_1, N_2$ (`resolution`) the pixel spacing
+ * is set by $M_m = N_m$ for `center_rays` and $M_m = N_m - 1$ otherwise. Grids
+ * with $M_m = 0$ are rejected. The zero-based, possibly fractional pixel index
+ * $i_m$ (`pixel_index`, increasing to the right and down) maps to the screen
+ * coordinate $s_m = 2 (i_m + b) / M_m - 1$, with $b = 1/2$ for `center_rays`
+ * and $b = 0$ otherwise. This agrees with `Camera::screen_coordinates` at
+ * integer indices.
+ *
+ * Given the ordered forward, right and up unit vectors $d, r, u$:
+ *
+ * - Perspective, with $f_m = \tan(\theta_m / 2)$ for opening angles
+ *   $\theta_m$:
+ *   \begin{align}
+ *     w &= d + s_1 f_1 r - s_2 f_2 u \text{,} \quad \nu = w / |w| \text{,} \\
+ *     A_{Am} &= c_A \cdot (I - \nu \nu^T) V_m / |w| \text{,} \quad
+ *     V_1 = 2 f_1 r / M_1 \text{,} \quad V_2 = -2 f_2 u / M_2 \text{.}
+ *   \end{align}
+ * - Spherical, with angular extent $\Delta\lambda, \Delta\beta$:
+ *   $\lambda = s_1 \Delta\lambda / 2$, $\beta = -s_2 \Delta\beta / 2$,
+ *   $h_0 = d \cos\lambda + r \sin\lambda$, $\nu = h_0 \cos\beta + u
+ *   \sin\beta$, and
+ *   \begin{equation}
+ *     A = B \, \mathrm{diag}(\cos\beta \, \Delta\lambda / M_1,
+ *       -\Delta\beta / M_2) \text{,} \quad B_{Am} = c_A \cdot b_m \text{,}
+ *   \end{equation}
+ *   with $b_1 = -d \sin\lambda + r \cos\lambda$ and
+ *   $b_2 = -h_0 \sin\beta + u \cos\beta$. For a full panorama
+ *   ($\Delta\lambda = 360$ degrees) the longitude is wrapped periodically into
+ *   $[-\pi, \pi]$, so $\nu(i_1 + M_1) = \nu(i_1)$.
+ *
+ * The tangents are $c_1 = \nu \times u / |\nu \times u|$ and
+ * $c_2 = \nu \times c_1$, so $c_1 \times c_2 = \nu$. For the triad
+ * orientation required below, $c_1 = r$ and $c_2 = -u$ (right and down) at the
+ * screen center. Where $|\nu \times u|$ is below `pole_tolerance` the result is
+ * flagged as a degenerate pole.
+ *
+ * The triad must be orthonormal with $r \times u = -d$ in the components it is
+ * given in, which is the orientation of the `Camera` tetrad (see
+ * `Camera::rest_frame_forward`). Orthographic projections have no angular
+ * beam and are rejected with an error.
+ */
+ScreenDirection screen_direction(
+    const CameraProjection& projection, const std::array<size_t, 2>& resolution,
+    bool center_rays, const std::array<double, 2>& pixel_index,
+    const std::array<double, 3>& forward, const std::array<double, 3>& right,
+    const std::array<double, 3>& up, double pole_tolerance = 1.e-10);
+
 /*!
  * \brief A camera that emits rays ("takes pictures") at periodic frames in
  * time.
@@ -191,8 +269,7 @@ class Camera : public RaySource {
   };
 
   struct Projection {
-    using type = std::variant<PerspectiveProjection, OrthographicProjection,
-                              SphericalProjection>;
+    using type = CameraProjection;
     static constexpr Options::String help =
         "How rays are emitted from the screen. Specify 'Perspective' for a "
         "pinhole camera, 'Orthographic' for parallel rays, or 'Spherical' for "
@@ -310,6 +387,51 @@ class Camera : public RaySource {
    * graphics.
    */
   std::array<double, 2> screen_coordinates(size_t ray_index) const;
+
+  /// \name Camera rest-frame components
+  /// Euclidean components of spatial vectors in the rest frame of the camera
+  /// are ordered (right, forward, up). This triad is right-handed in the
+  /// orientation of the spacetime, i.e. right $\times$ up = -forward, because
+  /// `right()` is the cross product of the four-velocity, `direction()` and
+  /// `up()`.
+  /// @{
+  static constexpr std::array<double, 3> rest_frame_right{{1.0, 0.0, 0.0}};
+  static constexpr std::array<double, 3> rest_frame_forward{{0.0, 1.0, 0.0}};
+  static constexpr std::array<double, 3> rest_frame_up{{0.0, 0.0, 1.0}};
+  /// @}
+
+  /*!
+   * \brief Continuous screen projection at the (possibly fractional) pixel
+   * index, in camera rest-frame components.
+   *
+   * See `ray_tracing::screen_direction`. At integer pixel indices the
+   * direction is the one the camera emits the corresponding ray in (see
+   * `launch_momentum`). Errors for the orthographic projection. Requires the
+   * camera to be initialized.
+   */
+  ScreenDirection screen_direction(const std::array<double, 2>& pixel_index,
+                                   double pole_tolerance = 1.e-10) const;
+
+  /// Lift a spatial vector in camera rest-frame components to a spacetime
+  /// vector through the tetrad of the current frame.
+  tnsr::A<double, 3> lift(const std::array<double, 3>& rest_frame_vector) const;
+
+  /*!
+   * \brief Momentum $\Pi_i = g_{i\mu} k^\mu / (\alpha k^0)$ of a ray launched
+   * at the camera with outward unit direction $\nu$ (camera rest-frame
+   * components).
+   *
+   * The future-directed null momentum is $k = u - \nu$ with $\nu$ lifted
+   * through the tetrad, so the camera measures unit energy. Rays are traced
+   * backward in time, so they move outward along $\nu$.
+   */
+  tnsr::i<double, 3> launch_momentum(
+      const std::array<double, 3>& rest_frame_direction) const;
+
+  /// Energy $E_c = \alpha k^0$ that the normal observer measures for the ray
+  /// with momentum `launch_momentum(rest_frame_direction)`, relative to the
+  /// unit energy measured by the camera.
+  double launch_energy(const std::array<double, 3>& rest_frame_direction) const;
 
   tuples::tagged_tuple_from_typelist<tags> operator()(
       size_t ray_index,
