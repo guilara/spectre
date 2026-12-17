@@ -7,6 +7,10 @@ Rays are traced backwards in time from a static camera through the analytic
 Kerr-Schild spacetime with `spectre.RayTracer`. Captured rays are black.
 Escaped rays are colored by a sky texture at infinity, in the direction the
 light came from. All other rays (time limit reached, failed) are mid-gray.
+
+With '--beams' the rays are traced as light beams instead (`trace_beams`) and
+each pixel integrates the sky over its footprint (`RenderBeams`), and with
+'--replay-beams' saved beams are rendered without tracing.
 """
 
 import logging
@@ -17,6 +21,17 @@ from typing import Optional, Sequence, Tuple
 
 import click
 import numpy as np
+from click.core import ParameterSource
+
+from spectre.Visualization.RenderBeams import (
+    BeamImage,
+    display_image,
+    merge_beams,
+    render_beam_files,
+    render_beams,
+    srgb_to_linear,
+    subdivision_samples,
+)
 
 try:
     import spectre.RayTracer as ray_tracer
@@ -465,6 +480,19 @@ def sky_colors(directions):
     theta = np.arccos(np.clip(directions[:, 2] / norm, -1.0, 1.0))
     phi = np.arctan2(directions[:, 1], directions[:, 0])
     return sky_colors_from_angles(theta, phi)
+
+
+# Width of the dashed lines of the sky texture in radians, its finest feature
+SKY_TEXTURE_RESOLUTION = GRID_LINE_WIDTH * np.pi / GRID_NUM_THETA
+
+
+def linear_sky_colors(directions):
+    """Linear RGB intensity of the sky texture in the given directions.
+
+    The texture colors are sRGB encoded, so this decodes them. The beam
+    renderer averages linear intensities and encodes the display copy again.
+    """
+    return srgb_to_linear(sky_colors(directions))
 
 
 def render_sky_map(width: int = 1024):
@@ -986,6 +1014,159 @@ def render_black_hole(
     return output
 
 
+def render_black_hole_beams(
+    mass: float,
+    spin: float,
+    camera: CameraSetup,
+    integration_time: float = 500.0,
+    escape_radius: float = 100.0,
+    num_threads: Optional[int] = None,
+    beam_file_prefix: Optional[str] = None,
+    refinements: int = 1,
+    quadrature: Tuple[int, int] = (8, 16),
+    subdivision_factor: int = 3,
+):
+    """Trace the light beams of the camera and render their footprints.
+
+    The beams are read out where the rays cross the sphere of radius
+    'escape_radius' outward, which makes them 'Escaped'
+    (`trace_beams(..., target_radius=escape_radius)`). Each pixel integrates
+    the linear sky texture over its footprint (`render_beams`). Pixels on a
+    shadow edge request subdivision; each of up to 'refinements' rounds traces
+    the requested samples as a new batch and renders again.
+
+    Arguments:
+      mass, spin, camera, integration_time, escape_radius, num_threads: As in
+        `render_black_hole`. The camera's resolution is that of the image.
+      beam_file_prefix: If given, write batch 0 to '<prefix>.h5' and
+        refinement batch k to '<prefix>_batch<k>.h5'.
+      refinements: Maximum number of refinement rounds.
+      quadrature: (N_r, N_phi) of the footprint quadrature.
+      subdivision_factor: Subdivide pixels into factor x factor samples.
+
+    Returns: The `BeamImage` and the list of beam files written.
+    """
+    _require_ray_tracer()
+    ray_tracer.initialize(num_threads=num_threads)
+    camera = replace(camera, mass=mass, spin=spin)
+    background = ray_tracer.KerrSchild(mass=mass, spin=[0.0, 0.0, spin])
+    tracer_camera = camera.make_camera(integration_time=integration_time)
+    file_names = []
+
+    def trace(batch, **samples):
+        file_name = None
+        if beam_file_prefix is not None:
+            file_name = beam_file_prefix + (
+                ".h5" if batch == 0 else f"_batch{batch}.h5"
+            )
+            file_names.append(file_name)
+        start = time.perf_counter()
+        table = ray_tracer.trace_beams(
+            background,
+            tracer_camera,
+            target_radius=escape_radius,
+            batch=batch,
+            output_file_name=file_name,
+            **samples,
+        )
+        logger.info(
+            f"Traced {len(table[0]['RayIndex'])} beams in batch {batch} in"
+            f" {time.perf_counter() - start:.1f} s"
+        )
+        return table
+
+    def render(table):
+        return render_beams(
+            *table,
+            sky=linear_sky_colors,
+            num_radial=quadrature[0],
+            num_azimuthal=quadrature[1],
+            sky_resolution=SKY_TEXTURE_RESOLUTION,
+        )
+
+    table = trace(0)
+    image = render(table)
+    for batch in range(1, refinements + 1):
+        if len(image.subdivision_requests) == 0:
+            break
+        ray_indices, pixel_offsets, sample_ids = subdivision_samples(
+            table[0], image.subdivision_requests, factor=subdivision_factor
+        )
+        logger.info(
+            f"Subdividing {len(image.subdivision_requests)} pixels on shadow"
+            f" edges into {subdivision_factor} x {subdivision_factor} samples"
+        )
+        table = merge_beams(
+            table,
+            trace(
+                batch,
+                ray_indices=ray_indices,
+                pixel_offsets=pixel_offsets,
+                sample_ids=sample_ids,
+            ),
+        )
+        image = render(table)
+    _log_beam_image(image)
+    return image, file_names
+
+
+def _log_beam_image(image: BeamImage):
+    counts = {name: int(np.sum(mask)) for name, mask in image.masks.items()}
+    logger.info(
+        "Pixels: "
+        + ", ".join(
+            f"{name.replace('_', ' ')} {count}"
+            for name, count in counts.items()
+            if name != "masked"
+        )
+    )
+    if counts["needs_subdivision"] > 0:
+        logger.warning(
+            f"{counts['needs_subdivision']} pixels on shadow edges still need"
+            " subdivision; they are mid-gray. Increase '--beam-refinements'."
+        )
+    unrendered = counts["masked"] - counts["needs_subdivision"]
+    if unrendered > 0:
+        logger.warning(
+            f"{unrendered} pixels have failed, time-limited or unavailable"
+            " samples; they are mid-gray."
+        )
+
+
+def save_beam_image(output_prefix: str, image: BeamImage, exposure: float):
+    """Save the display copy '<prefix>.png' and the linear image, solid angles,
+    masks and subdivision requests '<prefix>_linear.npz'."""
+    import matplotlib.pyplot as plt
+
+    display = display_image(image, exposure=exposure)
+    metadata = image.metadata
+    if str(metadata.get("Projection", "")).startswith("Spherical"):
+        ny, nx = display.shape[:2]
+        save_camera_sky(
+            output_prefix + ".png",
+            display,
+            CameraSetup(
+                distance=1.0,
+                inclination=0.0,
+                resolution=(nx, ny),
+                projection="spherical",
+                angular_extent=(
+                    metadata["ProjectionParameter0"],
+                    metadata["ProjectionParameter1"],
+                ),
+            ),
+        )
+    else:
+        plt.imsave(output_prefix + ".png", display)
+    np.savez(
+        output_prefix + "_linear.npz",
+        linear=image.linear,
+        pixel_solid_angle=image.pixel_solid_angle,
+        subdivision_requests=image.subdivision_requests,
+        **{f"mask_{name}": mask for name, mask in image.masks.items()},
+    )
+
+
 def _orbit_sky_rotations(
     mass: float,
     spin: float,
@@ -1048,6 +1229,29 @@ def _check_angular_extent(ctx, param, value):
             f"Must satisfy 0 < LON <= 360 and 0 < LAT <= 180, but is {value}."
         )
     return value
+
+
+# Options that the beam files fix in '--replay-beams'
+_REPLAY_CONFLICTS = [
+    "mass",
+    "spin",
+    "distance",
+    "inclination",
+    "azimuth",
+    "bl_radial_direction",
+    "velocity",
+    "observer",
+    "projection",
+    "fov",
+    "angular_extent",
+    "resolution",
+    "supersample",
+    "integration_time",
+    "escape_radius",
+    "num_frames",
+    "frame_interval",
+    "beam_refinements",
+]
 
 
 @click.command(name="render-black-hole")
@@ -1278,7 +1482,71 @@ def _check_angular_extent(ctx, param, value):
 @click.option(
     "--force",
     is_flag=True,
-    help="Overwrite the H5 file if it exists.",
+    help="Overwrite the H5 files if they exist.",
+)
+@click.option(
+    "--beams",
+    is_flag=True,
+    help=(
+        "Opt-in: trace light beams ('trace_beams') instead of single rays "
+        "and integrate the linear sky over each pixel's footprint. Writes "
+        "the display image '<prefix>.png', the linear image and masks "
+        "'<prefix>_linear.npz', and the beams '<prefix>_beams.h5' and "
+        "'<prefix>_beams_batch<k>.h5' for refinement batches. Shadow edges "
+        "are subdivided. Can't be combined with '--supersample' or "
+        "'--num-frames'."
+    ),
+)
+@click.option(
+    "--replay-beams",
+    type=click.Path(exists=True, dir_okay=False),
+    multiple=True,
+    metavar="H5FILE",
+    help=(
+        "Render saved beam tables (all ranks and batches of a frame, repeat "
+        "the option for each file) without tracing. The camera, black hole "
+        "and tracing parameters come from the files, so the options that "
+        "set them can't be given. Writes '<prefix>.png' and "
+        "'<prefix>_linear.npz'."
+    ),
+)
+@click.option(
+    "--beam-refinements",
+    type=click.IntRange(min=0),
+    default=1,
+    show_default=True,
+    help=(
+        "With '--beams': maximum number of rounds that subdivide pixels on "
+        "shadow edges into 3 x 3 samples."
+    ),
+)
+@click.option(
+    "--quadrature",
+    type=(click.IntRange(min=1), click.IntRange(min=1)),
+    default=(8, 16),
+    show_default=True,
+    metavar="NR NPHI",
+    help=(
+        "With '--beams' or '--replay-beams': radial and azimuthal node counts "
+        "of the footprint quadrature."
+    ),
+)
+@click.option(
+    "--exposure",
+    type=click.FloatRange(min=0.0, min_open=True),
+    default=1.0,
+    show_default=True,
+    help=(
+        "With '--beams' or '--replay-beams': scale of the mean sky intensity "
+        "before tone mapping. Only the display image changes."
+    ),
+)
+@click.option(
+    "--beam-fingerprint",
+    help=(
+        "With '--replay-beams': the cache fingerprint the beams must have "
+        "('spectre.RayTracer.ReadBeams.fingerprint')."
+    ),
 )
 def render_black_hole_command(
     mass,
@@ -1297,6 +1565,12 @@ def render_black_hole_command(
     num_frames,
     frame_interval,
     force,
+    beams,
+    replay_beams,
+    beam_refinements,
+    quadrature,
+    exposure,
+    beam_fingerprint,
     **kwargs,
 ):
     """Render a Kerr black hole in front of a textured sky
@@ -1308,8 +1582,83 @@ def render_black_hole_command(
     the given distance and inclination. Captured rays are black, escaped rays
     show the sky texture at infinity, and all other rays (time limit reached,
     failed) are mid-gray.
+
+    With '--beams' each pixel integrates the sky over its light-beam
+    footprint instead, and '--replay-beams' renders saved beams without
+    tracing.
     """
     import matplotlib.pyplot as plt
+
+    context = click.get_current_context()
+    given = [
+        parameter
+        for parameter in context.command.params
+        if context.get_parameter_source(parameter.name)
+        not in (None, ParameterSource.DEFAULT)
+    ]
+
+    def given_options(names):
+        return [
+            parameter.opts[0] for parameter in given if parameter.name in names
+        ]
+
+    if replay_beams:
+        if beams:
+            raise click.UsageError(
+                "Give either '--beams' or '--replay-beams', not both."
+            )
+        conflicting = given_options(_REPLAY_CONFLICTS)
+        if conflicting:
+            raise click.UsageError(
+                "The beam files fix the camera, black hole and tracing"
+                " parameters, so '--replay-beams' can't be combined with "
+                + ", ".join(f"'{option}'" for option in conflicting)
+                + "."
+            )
+        try:
+            image = render_beam_files(
+                replay_beams,
+                linear_sky_colors,
+                num_radial=quadrature[0],
+                num_azimuthal=quadrature[1],
+                expected_fingerprint=beam_fingerprint,
+                sky_resolution=SKY_TEXTURE_RESOLUTION,
+            )
+        except ValueError as error:
+            raise click.ClickException(str(error))
+        _log_beam_image(image)
+        save_beam_image(output_prefix, image, exposure)
+        save_sky_map(output_prefix + "_sky.png")
+        logger.info(
+            f"Wrote {output_prefix}.png (display), {output_prefix}_linear.npz"
+            f" (linear image and masks) and {output_prefix}_sky.png (sky"
+            " texture)."
+        )
+        return
+    beam_only = given_options(
+        ["beam_refinements", "quadrature", "exposure", "beam_fingerprint"]
+    )
+    if not beams and beam_only:
+        raise click.UsageError(
+            ", ".join(f"'{option}'" for option in beam_only)
+            + " need '--beams' or '--replay-beams'."
+        )
+    if beams:
+        if beam_fingerprint is not None:
+            raise click.UsageError(
+                "'--beam-fingerprint' needs '--replay-beams'."
+            )
+        if kwargs["supersample"] != 1:
+            raise click.BadParameter(
+                "Beams integrate each pixel's footprint, so they don't"
+                " supersample. Use '--quadrature' instead.",
+                param_hint="'--supersample'",
+            )
+        if num_frames != 1:
+            raise click.BadParameter(
+                "'--beams' renders a single frame.",
+                param_hint="'--num-frames'",
+            )
 
     camera = CameraSetup(
         distance=distance,
@@ -1366,6 +1715,41 @@ def render_black_hole_command(
         )
     if velocity is not None:
         camera = replace(camera, velocity=tuple(velocity))
+    if beams:
+        beam_file_prefix = output_prefix + "_beams"
+        for batch in range(beam_refinements + 1):
+            file_name = beam_file_prefix + (
+                ".h5" if batch == 0 else f"_batch{batch}.h5"
+            )
+            if os.path.exists(file_name):
+                if not force:
+                    raise click.ClickException(
+                        f"The file '{file_name}' already exists. Use"
+                        " '--force' to overwrite it."
+                    )
+                os.remove(file_name)
+        image, file_names = render_black_hole_beams(
+            mass=mass,
+            spin=spin,
+            camera=camera,
+            integration_time=kwargs["integration_time"],
+            escape_radius=kwargs["escape_radius"],
+            num_threads=kwargs["num_threads"],
+            beam_file_prefix=beam_file_prefix,
+            refinements=beam_refinements,
+            quadrature=tuple(quadrature),
+        )
+        save_beam_image(output_prefix, image, exposure)
+        save_sky_map(output_prefix + "_sky.png")
+        logger.info(
+            f"Wrote {output_prefix}.png (display), {output_prefix}_linear.npz"
+            f" (linear image and masks), {output_prefix}_sky.png (sky"
+            f" texture) and {', '.join(file_names)} (beams). Replay with"
+            " 'spectre render-black-hole "
+            + " ".join(f"--replay-beams {name}" for name in file_names)
+            + "'."
+        )
+        return
     if num_frames > 1:
         sky_rotations = _orbit_sky_rotations(
             mass, spin, camera, num_frames, frame_interval

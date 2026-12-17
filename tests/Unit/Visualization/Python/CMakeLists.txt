@@ -110,7 +110,9 @@ spectre_add_python_bindings_test(
   TIMEOUT 10)
 
 # The ray tracer is only built with Kokkos
+set(RENDER_BEAMS_DEPENDENCY None)
 if (TARGET Kokkos::kokkos)
+  set(RENDER_BEAMS_DEPENDENCY PyRayTracer)
   spectre_add_python_bindings_test(
     "Unit.Visualization.Python.RenderBlackHole"
     Test_RenderBlackHole.py
@@ -118,6 +120,13 @@ if (TARGET Kokkos::kokkos)
     PyRayTracer
     TIMEOUT 30)
 endif()
+
+spectre_add_python_bindings_test(
+  "Unit.Visualization.Python.RenderBeams"
+  Test_RenderBeams.py
+  "unit;visualization;python"
+  ${RENDER_BEAMS_DEPENDENCY}
+  TIMEOUT 60)
 
 if(BUILD_PYTHON_BINDINGS)
   # Test_PlotPowerMonitors imports the ScalarWave bindings for the '--sh' SW

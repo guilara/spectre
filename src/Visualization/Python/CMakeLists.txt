@@ -25,6 +25,7 @@ spectre_python_add_module(
   plots.mplstyle
   ReadInputFile.py
   Render1D.py
+  RenderBeams.py
   RenderBlackHole.py
 )
 
