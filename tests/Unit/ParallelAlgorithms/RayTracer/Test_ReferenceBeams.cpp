@@ -12,7 +12,6 @@
 #include <vector>
 
 #include "DataStructures/Tensor/Tensor.hpp"
-#include "Parallel/Printf/Printf.hpp"
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/WrappedGr.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/Camera.hpp"
 #include "ParallelAlgorithms/RayTracer/RayTracer.hpp"
@@ -173,7 +172,6 @@ void test_flat_static() {
               make_not_null(&background_spacetime), make_not_null(&camera),
               /* frame */ 0, pixel_indices, options, beam_options);
           REQUIRE(beams.size() == pixel_indices.size());
-          double max_error = 0.0;
           for (size_t p = 0; p < beams.size(); ++p) {
             CAPTURE(p);
             const auto& beam = beams[p];
@@ -187,23 +185,15 @@ void test_flat_static() {
                 beam.sky_direction,
                 spatial_part(camera.lift(beam.screen.direction)));
             for (size_t a = 0; a < 2; ++a) {
-              const auto expected =
+              CHECK_ITERABLE_CUSTOM_APPROX(
+                  gsl::at(beam.sky_jacobian, a),
                   spatial_part(camera.lift(gsl::at(beam.screen.tangents, a))) /
-                  sqrt(1.0 + square(step));
-              for (size_t i = 0; i < 3; ++i) {
-                CHECK(gsl::at(gsl::at(beam.sky_jacobian, a), i) ==
-                      custom_approx(gsl::at(expected, i)));
-              }
+                      sqrt(1.0 + square(step)),
+                  custom_approx);
             }
-            const double error = metric_error(beam.sky_jacobian, 1.0);
-            CHECK(error < 1.e-8);
-            max_error = std::max(max_error, error);
+            // |S^T S - I| is O(h^2)
+            CHECK(metric_error(beam.sky_jacobian, 1.0) < 1.e-8);
           }
-          Parallel::printf(
-              "Flat static, projection %zu, center %d, tol %.0e, h %.0e: "
-              "max |S^T S - I| = %.3e\n",
-              projection.index(), static_cast<int>(center_rays), tolerance,
-              step, max_error);
         }
       }
     }
@@ -235,8 +225,6 @@ void test_flat_boosted() {
           make_not_null(&background_spacetime), make_not_null(&camera),
           /* frame */ 0, pixel_indices, options, beam_options);
       REQUIRE(beams.size() == pixel_indices.size());
-      double max_launch_error = 0.0;
-      double max_traced_error = 0.0;
       for (size_t p = 0; p < beams.size(); ++p) {
         CAPTURE(p);
         const auto& beam = beams[p];
@@ -249,30 +237,16 @@ void test_flat_boosted() {
         // At the launch event
         const auto launch_jacobian =
             launch_sky_jacobian(camera, beam.screen, step);
-        const double launch_error =
-            metric_error(launch_jacobian, expected_scale);
-        CHECK(launch_error < 1.e-7);
+        CHECK(metric_error(launch_jacobian, expected_scale) < 1.e-7);
         // At the target sphere. Light travels on straight lines, so this is
         // the same as at launch.
-        const double traced_error =
-            metric_error(beam.sky_jacobian, expected_scale);
-        CHECK(traced_error < 1.e-7);
-        for (size_t a = 0; a < 2; ++a) {
-          for (size_t i = 0; i < 3; ++i) {
-            CHECK(gsl::at(gsl::at(beam.sky_jacobian, a), i) ==
-                  custom_approx(gsl::at(gsl::at(launch_jacobian, a), i)));
-          }
-        }
+        CHECK(metric_error(beam.sky_jacobian, expected_scale) < 1.e-7);
+        CHECK_ITERABLE_CUSTOM_APPROX(beam.sky_jacobian, launch_jacobian,
+                                     custom_approx);
         CHECK_ITERABLE_APPROX(
             beam.sky_direction,
             launch_sky_direction(camera, beam.screen.direction));
-        max_launch_error = std::max(max_launch_error, launch_error);
-        max_traced_error = std::max(max_traced_error, traced_error);
       }
-      Parallel::printf(
-          "Flat boosted, projection %zu, h %.0e: max rel |S^T S - I/E^2| = "
-          "%.3e at launch, %.3e at target\n",
-          projection.index(), step, max_launch_error, max_traced_error);
     }
   }
 }
@@ -324,14 +298,6 @@ void test_kerr() {
       CHECK(metric_error(reference_jacobian,
                          1.0 / square(reference.launch_energy)) > 1.e-3);
     }
-    Parallel::printf(
-        "Kerr pixel (%g, %g): E = %.6f, S^T S = [[%.8f, %.8f], [%.8f, "
-        "%.8f]]\n",
-        pixel_index[0], pixel_index[1], reference.launch_energy,
-        dot(reference_jacobian[0], reference_jacobian[0]),
-        dot(reference_jacobian[0], reference_jacobian[1]),
-        dot(reference_jacobian[1], reference_jacobian[0]),
-        dot(reference_jacobian[1], reference_jacobian[1]));
     if (pixel_index[0] != 4.0) {
       continue;
     }
@@ -345,15 +311,9 @@ void test_kerr() {
         const auto beam = trace(pixel_index, step, reference_tolerance);
         REQUIRE(beam.status == BeamStatus::Valid);
         check_all_escaped(beam, target_radius);
-        const double difference =
-            relative_difference(beam.sky_jacobian, reference_jacobian);
-        Parallel::printf(
-            "Kerr tol %.0e, h %.0e: rel |S - S_ref| = %.3e, max |S_A . n| = "
-            "%.3e\n",
-            reference_tolerance, step, difference,
-            std::max(abs(dot(beam.sky_jacobian[0], beam.sky_direction)),
-                     abs(dot(beam.sky_jacobian[1], beam.sky_direction))));
-        CHECK(difference < 1.e-5);
+        // O(h^2) truncation error, about 2e-8 at h = 8e-5
+        CHECK(relative_difference(beam.sky_jacobian, reference_jacobian) <
+              1.e-6);
       }
     }
     {
@@ -363,11 +323,10 @@ void test_kerr() {
         const auto beam = trace(pixel_index, reference_step, tolerance);
         REQUIRE(beam.status == BeamStatus::Valid);
         check_all_escaped(beam, target_radius);
-        const double difference =
-            relative_difference(beam.sky_jacobian, reference_jacobian);
-        Parallel::printf("Kerr tol %.0e, h %.0e: rel |S - S_ref| = %.3e\n",
-                         tolerance, reference_step, difference);
-        CHECK(difference < (tolerance < 1.e-9 ? 1.e-3 : 1.e-1));
+        // Roughly linear in the tolerance: about 3e-8 at 1e-8 and 3e-10 at
+        // 1e-10
+        CHECK(relative_difference(beam.sky_jacobian, reference_jacobian) <
+              100.0 * tolerance);
       }
     }
   }
