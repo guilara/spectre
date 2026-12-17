@@ -1,0 +1,599 @@
+// Distributed under the MIT License.
+// See LICENSE.txt for details.
+
+#include "ParallelAlgorithms/RayTracer/TraceBeams.hpp"
+
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <hdf5.h>
+#include <iomanip>
+#include <limits>
+#include <map>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <type_traits>
+#include <typeinfo>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "DataStructures/Tensor/EagerMath/CrossProduct.hpp"
+#include "DataStructures/Tensor/Tensor.hpp"
+#include "IO/H5/CheckH5.hpp"
+#include "IO/H5/Dat.hpp"
+#include "IO/H5/File.hpp"
+#include "IO/H5/Helpers.hpp"
+#include "IO/H5/Wrappers.hpp"
+#include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/Factory.hpp"
+#include "ParallelAlgorithms/RayTracer/LightBeams.hpp"
+#include "ParallelAlgorithms/RayTracer/RaySources/Camera.hpp"
+#include "ParallelAlgorithms/RayTracer/RayTracer.hpp"
+#include "Utilities/ErrorHandling/Assert.hpp"
+#include "Utilities/ErrorHandling/Error.hpp"
+#include "Utilities/Gsl.hpp"
+#include "Utilities/Kokkos/KokkosCore.hpp"
+#include "Utilities/Overloader.hpp"
+#include "Utilities/PrettyType.hpp"
+#include "Utilities/StdArrayHelpers.hpp"
+#include "Utilities/TMPL.hpp"
+
+namespace ray_tracing {
+
+namespace {
+// Euclidean cross product, using the flat-space `cross_product` on tensors
+std::array<double, 3> cross(const std::array<double, 3>& a,
+                            const std::array<double, 3>& b) {
+  const auto result =
+      cross_product(tnsr::I<double, 3>{a}, tnsr::I<double, 3>{b});
+  return {{get<0>(result), get<1>(result), get<2>(result)}};
+}
+
+bool all_finite(const std::array<double, 3>& vector) {
+  return std::isfinite(vector[0]) and std::isfinite(vector[1]) and
+         std::isfinite(vector[2]);
+}
+
+std::string format_number(const double value) {
+  std::ostringstream stream{};
+  stream << std::setprecision(17) << value;
+  return stream.str();
+}
+
+// Entries that describe how the work was split, not what was traced
+bool excluded_from_cache_key(const std::string& key) {
+  return key == "Rank" or key == "NumRanks" or key == "NumSamples" or
+         key == "Batch" or key == "Batches";
+}
+
+std::string format_vector(const std::array<double, 3>& vector) {
+  return "[" + format_number(vector[0]) + "," + format_number(vector[1]) + "," +
+         format_number(vector[2]) + "]";
+}
+
+// Type name without namespaces and template arguments, e.g. "NumericData"
+std::string bare_type_name(const std::string& type_name) {
+  const std::string without_templates =
+      type_name.substr(0, type_name.find('<'));
+  const size_t colon = without_templates.rfind("::");
+  return colon == std::string::npos ? without_templates
+                                    : without_templates.substr(colon + 2);
+}
+
+// Background entries of the metadata (see `trace_beams`)
+void add_background(const gsl::not_null<BeamMetadata*> metadata,
+                    const BackgroundSpacetime& background_spacetime,
+                    const std::string& background_id) {
+  const std::string type_name =
+      pretty_type::get_runtime_type_name(background_spacetime);
+  metadata->text["BackgroundType"] = type_name;
+  const auto identifier = background_identifier(background_spacetime);
+  bool reusable = true;
+  if (identifier.has_value()) {
+    metadata->text["Background"] = identifier.value();
+    if (not background_id.empty()) {
+      metadata->text["BackgroundLabel"] = background_id;
+    }
+  } else if (background_id.empty() or background_id == type_name or
+             background_id == bare_type_name(type_name)) {
+    // Only the type is known, so cached beams can't be matched to the data
+    metadata->text["Background"] = type_name;
+    reusable = false;
+  } else {
+    metadata->text["Background"] = background_id;
+  }
+  metadata->numbers["CacheReusable"] = reusable ? 1.0 : 0.0;
+}
+
+bool is_sky_entry(const std::string& key) { return key.rfind("Sky", 0) == 0; }
+
+BeamMetadata make_metadata(const Camera& camera, const size_t frame,
+                           const size_t rank, const size_t num_ranks,
+                           const size_t num_samples,
+                           const TraceOptions& options,
+                           const LightBeamOptions& beam_options,
+                           const size_t batch) {
+  BeamMetadata metadata{};
+  auto& text = metadata.text;
+  auto& numbers = metadata.numbers;
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+
+  text["SchemaName"] = "SpECTRE RayTracer beams";
+  text["Units"] =
+      "Lengths and times in the code units of the background spacetime "
+      "(G = c = 1). Angles in radians. Pixel indices and offsets in output "
+      "pixels. Energies relative to the unit energy the camera measures.";
+  text["CoordinateFrame"] =
+      "Inertial: the asymptotically Cartesian coordinates of the background. "
+      "Products of positions and directions are Euclidean.";
+  text["SamplingConvention"] =
+      "Pixel index (i_right, i_down) = (RayIndex mod ResolutionRight + "
+      "OffsetRight, floor(RayIndex / ResolutionRight) + OffsetDown). Screen "
+      "coordinate s_m = 2 (i_m + b) / M_m - 1 with b = 1/2 and M_m = N_m if "
+      "CenterRays, else b = 0 and M_m = N_m - 1. The pixel matrix is the "
+      "nominal one of the output grid at the displaced center.";
+  text["Solver"] =
+      "Dormand-Prince 5(4) with dense output on the 21-state light beam "
+      "(trace_light_beams) with centered-stencil column rates. Readout at "
+      "the dense root of the first outward crossing of the target sphere.";
+  text["ArrayOrder"] =
+      "Row-major (C order). S[i][A] = dn^i/dq^A has shape 3x2, "
+      "A[A][m] = dq^A/dp^m has shape 2x2, C[A][k] is component k of the "
+      "launch axis c_A. Flattened columns are Sx1, Sx2, Sy1, Sy2, Sz1, Sz2 "
+      "and A11, A12, A21, A22.";
+  text["Orientation"] =
+      "Launch axes satisfy c_1 x c_2 = nu, with c_1 = right and c_2 = down at "
+      "the screen center. Pixel offsets p^m point right and down. "
+      "AngularDeterminant = det J = n . (S_1 x S_2), which is +1 in flat "
+      "spacetime for a static camera.";
+  text["LaunchBasis"] =
+      "Camera rest frame with components (right, forward, up), right x up = "
+      "-forward.";
+  text["SourceBasis"] =
+      "e_1 = (b - n (n . b)) / |b - n (n . b)| for the unit Cartesian axis b "
+      "least aligned with n (smallest |n^k|, ties to the lowest k), "
+      "e_2 = n x e_1. J_aA = sum_i e_a^i S^i_A.";
+
+  std::visit(
+      Overloader{
+          [&](const PerspectiveProjection& projection) {
+            text["Projection"] = "Perspective(OpeningAngle)";
+            numbers["ProjectionParameter0"] = projection.opening_angle[0];
+            numbers["ProjectionParameter1"] = projection.opening_angle[1];
+          },
+          [&](const OrthographicProjection& projection) {
+            text["Projection"] = "Orthographic(Extent)";
+            numbers["ProjectionParameter0"] = projection.extent[0];
+            numbers["ProjectionParameter1"] = projection.extent[1];
+          },
+          [&](const SphericalProjection& projection) {
+            text["Projection"] = "Spherical(AngularExtent)";
+            numbers["ProjectionParameter0"] = projection.angular_extent[0];
+            numbers["ProjectionParameter1"] = projection.angular_extent[1];
+          }},
+      camera.projection());
+
+  numbers["SchemaVersion"] = static_cast<double>(beam_schema_version);
+  numbers["Frame"] = static_cast<double>(frame);
+  numbers["Epoch"] = camera.time();
+  const std::array<std::string, 3> spatial_names{{"X", "Y", "Z"}};
+  const std::array<std::string, 4> spacetime_names{{"T", "X", "Y", "Z"}};
+  for (size_t i = 0; i < 3; ++i) {
+    numbers["CameraPosition" + gsl::at(spatial_names, i)] =
+        camera.position().get(i);
+    numbers["CameraVelocity" + gsl::at(spatial_names, i)] =
+        gsl::at(camera.velocity(), i);
+  }
+  for (size_t a = 0; a < 4; ++a) {
+    const auto& name = gsl::at(spacetime_names, a);
+    numbers["CameraFourVelocity" + name] = camera.four_velocity().get(a);
+    numbers["CameraForward" + name] = camera.direction().get(a);
+    numbers["CameraUp" + name] = camera.up().get(a);
+    numbers["CameraRight" + name] = camera.right().get(a);
+  }
+  numbers["ResolutionRight"] = static_cast<double>(camera.resolution()[0]);
+  numbers["ResolutionDown"] = static_cast<double>(camera.resolution()[1]);
+  numbers["CenterRays"] = camera.center_rays() ? 1.0 : 0.0;
+  numbers["OnlyUpperHalf"] = camera.only_upper_half() ? 1.0 : 0.0;
+  numbers["NumRays"] = static_cast<double>(camera.num_rays(frame));
+  numbers["IntegrationTime"] = camera.integration_time();
+  numbers["TargetRadius"] = beam_options.target_radius;
+  numbers["EscapeRadius"] = options.escape_radius.value_or(nan);
+  numbers["AbsTol"] = options.abs_tol;
+  numbers["RelTol"] = options.rel_tol;
+  numbers["MaxRedshift"] = options.max_redshift;
+  numbers["LengthScale"] = beam_options.length_scale;
+  numbers["StencilScale"] = beam_options.stencil_scale;
+  numbers["MaxStencilRetries"] =
+      static_cast<double>(beam_options.max_stencil_retries);
+  numbers["PoleTolerance"] = beam_options.pole_tolerance;
+  numbers["GrazingTolerance"] = beam_options.grazing_tolerance;
+  numbers["NumCrossingSamples"] =
+      static_cast<double>(beam_options.num_crossing_samples);
+  numbers["Rank"] = static_cast<double>(rank);
+  numbers["NumRanks"] = static_cast<double>(num_ranks);
+  numbers["NumSamples"] = static_cast<double>(num_samples);
+  numbers["Batch"] = static_cast<double>(batch);
+  return metadata;
+}
+}  // namespace
+
+BeamTable::BeamTable(const size_t num_samples)
+    : ray_index("RayIndex", num_samples),
+      sample_id("SampleId", num_samples),
+      pixel_offset("PixelOffset", num_samples),
+      ray_status("RayStatus", num_samples),
+      beam_status("BeamStatus", num_samples),
+      time("Time", num_samples),
+      state("State", num_samples),
+      launch_energy("LaunchEnergy", num_samples),
+      sky_direction("SkyDirection", num_samples),
+      sky_jacobian("SkyJacobian", num_samples),
+      pixel_jacobian("PixelJacobian", num_samples),
+      launch_direction("LaunchDirection", num_samples),
+      launch_axes("LaunchAxes", num_samples),
+      angular_determinant("AngularDeterminant", num_samples) {}
+
+std::array<std::array<double, 3>, 2> oriented_source_basis(
+    const std::array<double, 3>& n) {
+  size_t axis = 0;
+  for (size_t k = 1; k < 3; ++k) {
+    if (std::abs(gsl::at(n, k)) < std::abs(gsl::at(n, axis))) {
+      axis = k;
+    }
+  }
+  std::array<double, 3> e1{{0.0, 0.0, 0.0}};
+  gsl::at(e1, axis) = 1.0;
+  e1 = e1 - n * gsl::at(n, axis);
+  e1 = e1 / magnitude(e1);
+  return {{e1, cross(n, e1)}};
+}
+
+std::array<std::array<double, 2>, 2> angular_jacobian(
+    const std::array<double, 3>& n,
+    const std::array<std::array<double, 3>, 2>& sky_jacobian) {
+  const auto basis = oriented_source_basis(n);
+  std::array<std::array<double, 2>, 2> result{};
+  for (size_t a = 0; a < 2; ++a) {
+    for (size_t b = 0; b < 2; ++b) {
+      gsl::at(gsl::at(result, a), b) =
+          dot(gsl::at(basis, a), gsl::at(sky_jacobian, b));
+    }
+  }
+  return result;
+}
+
+std::vector<std::string> beam_table_legend() {
+  return {"RayIndex",
+          "SampleId",
+          "OffsetRight",
+          "OffsetDown",
+          "RayStatus",
+          "CentralValid",
+          "BeamValid",
+          "BeamReason",
+          "Time",
+          "X",
+          "Y",
+          "Z",
+          "Px",
+          "Py",
+          "Pz",
+          "L",
+          "LaunchEnergy",
+          "Nx",
+          "Ny",
+          "Nz",
+          "Sx1",
+          "Sx2",
+          "Sy1",
+          "Sy2",
+          "Sz1",
+          "Sz2",
+          "A11",
+          "A12",
+          "A21",
+          "A22",
+          "NuRight",
+          "NuForward",
+          "NuUp",
+          "C1Right",
+          "C1Forward",
+          "C1Up",
+          "C2Right",
+          "C2Forward",
+          "C2Up",
+          "AngularDeterminant"};
+}
+
+std::optional<std::string> background_identifier(
+    const BackgroundSpacetime& background_spacetime) {
+  std::optional<std::string> result = std::nullopt;
+  tmpl::for_each<all_background_spacetimes>([&](auto background_type_v) {
+    using Derived = tmpl::type_from<decltype(background_type_v)>;
+    if (typeid(background_spacetime) != typeid(Derived)) {
+      return;
+    }
+    if constexpr (std::is_same_v<Derived,
+                                 WrappedGr<gr::Solutions::KerrSchild>>) {
+      const auto& solution =
+          static_cast<const Derived&>(background_spacetime).wrapped_solution();
+      result = "KerrSchild(Mass=" + format_number(solution.mass()) +
+               ",Spin=" + format_vector(solution.dimensionless_spin()) +
+               ",Center=" + format_vector(solution.center()) + ")";
+    } else if constexpr (std::is_same_v<
+                             Derived, WrappedGr<gr::Solutions::Minkowski<3>>>) {
+      result = "Minkowski";
+    }
+    // Other backgrounds, e.g. numeric data, depend on the content of files
+  });
+  return result;
+}
+
+bool beam_cache_reusable(const BeamMetadata& metadata) {
+  const auto entry = metadata.numbers.find("CacheReusable");
+  return entry != metadata.numbers.end() and entry->second == 1.0;
+}
+
+std::string beam_cache_key(const BeamMetadata& metadata) {
+  // Merge both maps so the key is sorted by name across them
+  std::map<std::string, std::string> entries{};
+  for (const auto& [key, value] : metadata.text) {
+    if (not excluded_from_cache_key(key) and not is_sky_entry(key)) {
+      entries[key] = value;
+    }
+  }
+  for (const auto& [key, value] : metadata.numbers) {
+    if (not excluded_from_cache_key(key) and not is_sky_entry(key)) {
+      entries[key] = format_number(value);
+    }
+  }
+  std::string result{};
+  for (const auto& [key, value] : entries) {
+    result += key + "=" + value + "\n";
+  }
+  return result;
+}
+
+BeamFrame trace_beams(
+    const gsl::not_null<BackgroundSpacetime*> background_spacetime_ptr,
+    const gsl::not_null<Camera*> camera_ptr, const size_t frame,
+    const size_t rank, const size_t num_ranks, const TraceOptions& options,
+    const LightBeamOptions& beam_options,
+    const std::optional<std::vector<BeamSample>>& samples,
+    const std::string& background_id,
+    const std::optional<std::string>& output_file_name, const size_t batch) {
+  if (num_ranks == 0 or rank >= num_ranks) {
+    ERROR("Rank " << rank << " is out of range for " << num_ranks << " ranks.");
+  }
+  auto& camera = *camera_ptr;
+  const size_t num_rays = camera.num_rays(frame);
+  const size_t width = camera.resolution()[0];
+  const auto [first_ray, num_rays_this_rank] =
+      partition_ranks(num_rays, rank, num_ranks);
+
+  // Select the samples of this rank. Automatic sample IDs count the samples
+  // of each parent pixel in the global list, so they don't depend on the
+  // partition. Every rank checks the whole list, so all ranks agree on errors.
+  std::vector<BeamSample> local_samples{};
+  std::vector<size_t> sample_ids{};
+  size_t num_samples = num_rays;
+  if (samples.has_value()) {
+    num_samples = samples->size();
+    const bool explicit_ids =
+        not samples->empty() and samples->front().sample_id.has_value();
+    std::map<std::pair<size_t, size_t>, std::array<double, 2>> offsets{};
+    std::vector<size_t> counts(num_rays_this_rank, 0);
+    for (size_t s = 0; s < samples->size(); ++s) {
+      const auto& sample = (*samples)[s];
+      if (sample.ray_index >= num_rays) {
+        ERROR("Sample " << s << " has ray index " << sample.ray_index
+                        << " but the frame has only " << num_rays << " rays.");
+      }
+      if (not(std::isfinite(sample.pixel_offset[0]) and
+              std::isfinite(sample.pixel_offset[1]))) {
+        ERROR("Sample " << s << " has a non-finite pixel offset ("
+                        << sample.pixel_offset[0] << ", "
+                        << sample.pixel_offset[1] << ").");
+      }
+      if (sample.sample_id.has_value() != explicit_ids) {
+        ERROR("Either all samples or none must have a sample ID, but sample 0 "
+              << (explicit_ids ? "has" : "has none") << " and sample " << s
+              << (explicit_ids ? " has none." : " has one."));
+      }
+      if (explicit_ids) {
+        const auto [entry, inserted] = offsets.emplace(
+            std::pair{sample.ray_index, sample.sample_id.value()},
+            sample.pixel_offset);
+        if (not inserted) {
+          const auto& other = entry->second;
+          ERROR("Sample " << s << " repeats ray index " << sample.ray_index
+                          << " and sample ID " << sample.sample_id.value()
+                          << (other == sample.pixel_offset
+                                  ? " with the same offset."
+                                  : " with inconsistent offsets")
+                          << " (" << other[0] << ", " << other[1] << ") and ("
+                          << sample.pixel_offset[0] << ", "
+                          << sample.pixel_offset[1] << ").");
+        }
+      }
+      if (sample.ray_index >= first_ray and
+          sample.ray_index < first_ray + num_rays_this_rank) {
+        local_samples.push_back(sample);
+        sample_ids.push_back(explicit_ids
+                                 ? sample.sample_id.value()
+                                 : counts[sample.ray_index - first_ray]++);
+      }
+    }
+  } else {
+    for (size_t i = 0; i < num_rays_this_rank; ++i) {
+      local_samples.emplace_back(first_ray + i,
+                                 std::array<double, 2>{{0.0, 0.0}});
+      sample_ids.push_back(0);
+    }
+  }
+
+  // Launch only depends on the parent pixel and the offset
+  const size_t num_local = local_samples.size();
+  std::vector<std::array<double, 2>> pixel_indices(num_local);
+  for (size_t p = 0; p < num_local; ++p) {
+    const auto& sample = local_samples[p];
+    pixel_indices[p] = {
+        {static_cast<double>(sample.ray_index % width) + sample.pixel_offset[0],
+         static_cast<double>(sample.ray_index / width) +
+             sample.pixel_offset[1]}};
+  }
+  const auto beams =
+      trace_light_beams(background_spacetime_ptr, camera_ptr, frame,
+                        pixel_indices, options, beam_options);
+
+  BeamFrame result{};
+  auto& table = result.table;
+  table = BeamTable{num_local};
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  for (size_t p = 0; p < num_local; ++p) {
+    const auto& beam = beams[p];
+    table.ray_index(p) = local_samples[p].ray_index;
+    table.sample_id(p) = sample_ids[p];
+    table.ray_status(p) = beam.ray_status;
+    table.beam_status(p) = beam.status;
+    table.time(p) = beam.crossing_time;
+    table.launch_energy(p) = beam.launch_energy;
+    for (size_t m = 0; m < 2; ++m) {
+      table.pixel_offset(p, m) = gsl::at(local_samples[p].pixel_offset, m);
+    }
+    for (size_t r = 0; r < num_vars; ++r) {
+      table.state(p, r) = gsl::at(beam.crossing_state, r);
+    }
+    for (size_t i = 0; i < 3; ++i) {
+      table.sky_direction(p, i) = gsl::at(beam.sky_direction, i);
+      table.launch_direction(p, i) = gsl::at(beam.screen.direction, i);
+      for (size_t a = 0; a < 2; ++a) {
+        table.sky_jacobian(p, i, a) = gsl::at(gsl::at(beam.sky_jacobian, a), i);
+        table.launch_axes(p, a, i) =
+            gsl::at(gsl::at(beam.screen.tangents, a), i);
+      }
+    }
+    for (size_t a = 0; a < 2; ++a) {
+      for (size_t m = 0; m < 2; ++m) {
+        table.pixel_jacobian(p, a, m) =
+            gsl::at(gsl::at(beam.screen.pixel_jacobian, a), m);
+      }
+    }
+    // Launch handedness c_1 x c_2 = nu
+    const auto& tangents = beam.screen.tangents;
+    if (not beam.screen.degenerate_pole and all_finite(tangents[0]) and
+        all_finite(tangents[1]) and
+        not(dot(cross(tangents[0], tangents[1]), beam.screen.direction) >
+            0.5)) {
+      ERROR("The launch axes of sample "
+            << p << " on rank " << rank
+            << " are not right-handed: c_1 x c_2 . nu = "
+            << dot(cross(tangents[0], tangents[1]), beam.screen.direction));
+    }
+    const auto& n = beam.sky_direction;
+    const auto& sky_jacobian = beam.sky_jacobian;
+    if (beam.status == LightBeamStatus::Valid and all_finite(n) and
+        all_finite(sky_jacobian[0]) and all_finite(sky_jacobian[1])) {
+      const auto jacobian = angular_jacobian(n, sky_jacobian);
+      table.angular_determinant(p) =
+          jacobian[0][0] * jacobian[1][1] - jacobian[0][1] * jacobian[1][0];
+    } else {
+      table.angular_determinant(p) = nan;
+    }
+  }
+
+  result.metadata = make_metadata(camera, frame, rank, num_ranks, num_samples,
+                                  options, beam_options, batch);
+  add_background(make_not_null(&result.metadata), *background_spacetime_ptr,
+                 background_id);
+  if (output_file_name.has_value()) {
+    write_beams(output_file_name.value(), frame, result);
+  }
+  return result;
+}
+
+void write_beams(const std::string& file_name, const size_t frame,
+                 const BeamFrame& beams) {
+  const auto& table = beams.table;
+  const std::string subfile_name = "Beams/Frame" + std::to_string(frame);
+  const auto legend = beam_table_legend();
+  {
+    h5::H5File<h5::AccessType::ReadWrite> h5file(file_name, true);
+    auto& datfile =
+        h5file.insert<h5::Dat>(subfile_name, legend, beam_schema_version);
+    std::vector<std::vector<double>> rows(table.size(),
+                                          std::vector<double>(legend.size()));
+    for (size_t p = 0; p < table.size(); ++p) {
+      auto& row = rows[p];
+      size_t column = 0;
+      const auto push = [&row, &column](const double value) {
+        row[column] = value;
+        ++column;
+      };
+      const double time = table.time(p);
+      push(static_cast<double>(table.ray_index(p)));
+      push(static_cast<double>(table.sample_id(p)));
+      push(table.pixel_offset(p, 0));
+      push(table.pixel_offset(p, 1));
+      push(static_cast<double>(static_cast<int>(table.ray_status(p))));
+      push(std::isfinite(time) ? 1.0 : 0.0);
+      push(table.beam_status(p) == LightBeamStatus::Valid ? 1.0 : 0.0);
+      push(static_cast<double>(static_cast<int>(table.beam_status(p))));
+      push(time);
+      for (size_t r = 0; r < num_vars; ++r) {
+        push(table.state(p, r));
+      }
+      push(table.launch_energy(p));
+      for (size_t i = 0; i < 3; ++i) {
+        push(table.sky_direction(p, i));
+      }
+      for (size_t i = 0; i < 3; ++i) {
+        for (size_t a = 0; a < 2; ++a) {
+          push(table.sky_jacobian(p, i, a));
+        }
+      }
+      for (size_t a = 0; a < 2; ++a) {
+        for (size_t m = 0; m < 2; ++m) {
+          push(table.pixel_jacobian(p, a, m));
+        }
+      }
+      for (size_t k = 0; k < 3; ++k) {
+        push(table.launch_direction(p, k));
+      }
+      for (size_t a = 0; a < 2; ++a) {
+        for (size_t k = 0; k < 3; ++k) {
+          push(table.launch_axes(p, a, k));
+        }
+      }
+      push(table.angular_determinant(p));
+      ASSERT(column == legend.size(),
+             "Filled " << column << " columns but the legend has "
+                       << legend.size() << ".");
+    }
+    datfile.append(rows);
+    h5file.close_current_object();
+  }
+
+  // h5::Dat has no metadata, so write it as attributes of its dataset
+  const hid_t file_id =
+      H5Fopen(file_name.c_str(), h5::h5f_acc_rdwr(), h5::h5p_default());
+  CHECK_H5(file_id, "Failed to open file '" << file_name << "'");
+  const std::string dataset_name = "/" + subfile_name + h5::Dat::extension();
+  const hid_t dataset_id =
+      H5Dopen2(file_id, dataset_name.c_str(), h5::h5p_default());
+  CHECK_H5(dataset_id, "Failed to open dataset '" << dataset_name << "'");
+  for (const auto& [key, value] : beams.metadata.text) {
+    h5::write_to_attribute(dataset_id, key, value);
+  }
+  for (const auto& [key, value] : beams.metadata.numbers) {
+    h5::write_to_attribute(dataset_id, key, value);
+  }
+  h5::write_to_attribute(dataset_id, "CacheKey",
+                         beam_cache_key(beams.metadata));
+  CHECK_H5(H5Dclose(dataset_id), "Failed to close dataset");
+  CHECK_H5(H5Fclose(file_id), "Failed to close file");
+}
+
+}  // namespace ray_tracing

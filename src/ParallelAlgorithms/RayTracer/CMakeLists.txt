@@ -16,6 +16,7 @@ spectre_target_sources(
   LightBeams.cpp
   RayTracer.cpp
   ReferenceBeams.cpp
+  TraceBeams.cpp
   )
 
 spectre_target_headers(
@@ -27,6 +28,7 @@ spectre_target_headers(
   RayTracer.hpp
   ReferenceBeams.hpp
   Tags.hpp
+  TraceBeams.hpp
   )
 
 target_link_libraries(

@@ -2,7 +2,9 @@
 // See LICENSE.txt for details.
 
 #include <array>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
@@ -17,7 +19,9 @@
 #include "ParallelAlgorithms/RayTracer/RaySources/Factory.hpp"
 #include "ParallelAlgorithms/RayTracer/RayTracer.hpp"
 #include "ParallelAlgorithms/RayTracer/ReferenceBeams.hpp"
+#include "ParallelAlgorithms/RayTracer/TraceBeams.hpp"
 #include "Utilities/ErrorHandling/SegfaultHandler.hpp"
+#include "Utilities/Gsl.hpp"
 #include "Utilities/Kokkos/KokkosCore.hpp"
 #include "Utilities/PrettyType.hpp"
 
@@ -65,6 +69,145 @@ void initialize_kokkos(const std::optional<size_t> num_threads) {
   // to the bound functions, so none outlive this point.
   py::module_::import("atexit").attr("register")(
       py::cpp_function([]() { Kokkos::finalize(); }));
+}
+
+// Copy a rank-local host view with trailing extents `shape` into a numpy array
+template <typename T, typename ViewType>
+py::array_t<T> view_to_array(const ViewType& view,
+                             const std::vector<py::ssize_t>& shape) {
+  std::vector<py::ssize_t> full_shape{static_cast<py::ssize_t>(view.extent(0))};
+  full_shape.insert(full_shape.end(), shape.begin(), shape.end());
+  py::array_t<T> result(full_shape);
+  auto* const data = result.mutable_data();
+  for (size_t k = 0; k < view.span(); ++k) {
+    data[k] = static_cast<T>(view.data()[k]);
+  }
+  return result;
+}
+
+py::dict beam_table_to_dict(const BeamTable& table) {
+  const size_t size = table.size();
+  py::array_t<int> ray_status(static_cast<py::ssize_t>(size));
+  py::array_t<int> beam_reason(static_cast<py::ssize_t>(size));
+  py::array_t<bool> central_valid(static_cast<py::ssize_t>(size));
+  py::array_t<bool> beam_valid(static_cast<py::ssize_t>(size));
+  for (size_t p = 0; p < size; ++p) {
+    const auto index = static_cast<py::ssize_t>(p);
+    ray_status.mutable_at(index) = static_cast<int>(table.ray_status(p));
+    beam_reason.mutable_at(index) = static_cast<int>(table.beam_status(p));
+    central_valid.mutable_at(index) = std::isfinite(table.time(p));
+    beam_valid.mutable_at(index) =
+        table.beam_status(p) == LightBeamStatus::Valid;
+  }
+  py::dict result{};
+  result["RayIndex"] = view_to_array<uint64_t>(table.ray_index, {});
+  result["SampleId"] = view_to_array<uint64_t>(table.sample_id, {});
+  result["PixelOffset"] = view_to_array<double>(table.pixel_offset, {2});
+  result["RayStatus"] = ray_status;
+  result["CentralValid"] = central_valid;
+  result["BeamValid"] = beam_valid;
+  result["BeamReason"] = beam_reason;
+  result["Time"] = view_to_array<double>(table.time, {});
+  result["State"] = view_to_array<double>(table.state, {7});
+  result["LaunchEnergy"] = view_to_array<double>(table.launch_energy, {});
+  result["SkyDirection"] = view_to_array<double>(table.sky_direction, {3});
+  result["SkyJacobian"] = view_to_array<double>(table.sky_jacobian, {3, 2});
+  result["PixelJacobian"] = view_to_array<double>(table.pixel_jacobian, {2, 2});
+  result["LaunchDirection"] =
+      view_to_array<double>(table.launch_direction, {3});
+  result["LaunchAxes"] = view_to_array<double>(table.launch_axes, {2, 3});
+  result["AngularDeterminant"] =
+      view_to_array<double>(table.angular_determinant, {});
+  return result;
+}
+
+py::dict metadata_to_dict(const BeamMetadata& metadata) {
+  py::dict result{};
+  for (const auto& [key, value] : metadata.text) {
+    result[py::str(key)] = value;
+  }
+  for (const auto& [key, value] : metadata.numbers) {
+    result[py::str(key)] = value;
+  }
+  result["CacheKey"] = beam_cache_key(metadata);
+  return result;
+}
+
+// Numbers (including numpy scalars) go to the numeric map and everything else
+// to the text map. The CacheKey entry itself is skipped.
+std::string beam_cache_key_from_dict(const py::dict& dict) {
+  const py::object numpy_number = py::module_::import("numpy").attr("number");
+  BeamMetadata metadata{};
+  for (const auto& [key, value] : dict) {
+    const auto name = key.cast<std::string>();
+    if (name == "CacheKey") {
+      continue;
+    }
+    if (py::isinstance<py::str>(value)) {
+      metadata.text[name] = value.cast<std::string>();
+    } else if (py::isinstance<py::float_>(value) or
+               py::isinstance<py::int_>(value) or
+               py::isinstance(value, numpy_number)) {
+      metadata.numbers[name] = value.cast<double>();
+    } else {
+      metadata.text[name] = py::str(value).cast<std::string>();
+    }
+  }
+  return beam_cache_key(metadata);
+}
+
+std::optional<std::vector<BeamSample>> make_samples(
+    const std::optional<py::array_t<
+        size_t, py::array::c_style | py::array::forcecast>>& ray_indices,
+    const std::optional<
+        py::array_t<double, py::array::c_style | py::array::forcecast>>&
+        pixel_offsets,
+    const std::optional<
+        py::array_t<size_t, py::array::c_style | py::array::forcecast>>&
+        sample_ids) {
+  if (not ray_indices.has_value()) {
+    if (pixel_offsets.has_value() or sample_ids.has_value()) {
+      throw std::invalid_argument(
+          "'pixel_offsets' and 'sample_ids' need 'ray_indices' that name the "
+          "parent pixel of each sample.");
+    }
+    return std::nullopt;
+  }
+  if (ray_indices->ndim() != 1) {
+    throw std::invalid_argument("'ray_indices' must have shape (n,), but has " +
+                                std::to_string(ray_indices->ndim()) +
+                                " dimensions.");
+  }
+  const auto num_samples = static_cast<size_t>(ray_indices->shape(0));
+  if (pixel_offsets.has_value() and
+      (pixel_offsets->ndim() != 2 or
+       static_cast<size_t>(pixel_offsets->shape(0)) != num_samples or
+       pixel_offsets->shape(1) != 2)) {
+    throw std::invalid_argument("'pixel_offsets' must have shape (" +
+                                std::to_string(num_samples) +
+                                ", 2) to match 'ray_indices'.");
+  }
+  if (sample_ids.has_value() and
+      (sample_ids->ndim() != 1 or
+       static_cast<size_t>(sample_ids->shape(0)) != num_samples)) {
+    throw std::invalid_argument("'sample_ids' must have shape (" +
+                                std::to_string(num_samples) +
+                                ",) to match 'ray_indices'.");
+  }
+  std::vector<BeamSample> samples(num_samples);
+  for (size_t s = 0; s < num_samples; ++s) {
+    samples[s].ray_index = ray_indices->at(static_cast<py::ssize_t>(s));
+    if (sample_ids.has_value()) {
+      samples[s].sample_id = sample_ids->at(static_cast<py::ssize_t>(s));
+    }
+    if (pixel_offsets.has_value()) {
+      for (size_t m = 0; m < 2; ++m) {
+        gsl::at(samples[s].pixel_offset, m) = pixel_offsets->at(
+            static_cast<py::ssize_t>(s), static_cast<py::ssize_t>(m));
+      }
+    }
+  }
+  return samples;
 }
 }  // namespace
 
@@ -362,6 +505,87 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
       "dimensionless in the stencil and the error control and defaults to "
       "'target_radius'. Returns a list of LightBeam, one per pixel. Raises "
       "for orthographic cameras.");
+  m.def("beam_cache_key", &beam_cache_key_from_dict, py::arg("metadata"),
+        "Canonical text that identifies the beam configuration described by "
+        "the metadata dict (as returned by 'trace_beams' or 'read_beams'), "
+        "for use as a cache key. Entries Rank, NumRanks, NumSamples, Batch and "
+        "entries starting with 'Sky' are ignored.");
+  m.def(
+      "trace_beams",
+      [](BackgroundSpacetime& background_spacetime, Camera& camera,
+         const double target_radius, const size_t frame, const size_t rank,
+         const size_t num_ranks,
+         const std::optional<py::array_t<
+             size_t, py::array::c_style | py::array::forcecast>>& ray_indices,
+         const std::optional<py::array_t<
+             double, py::array::c_style | py::array::forcecast>>& pixel_offsets,
+         const std::optional<py::array_t<
+             size_t, py::array::c_style | py::array::forcecast>>& sample_ids,
+         const size_t batch, const std::string& background_id,
+         const std::optional<std::string>& output_file_name,
+         const std::optional<double> length_scale, const double stencil_scale,
+         const size_t max_stencil_retries, const double abs_tol,
+         const double rel_tol, const std::optional<double> escape_radius,
+         const double max_redshift, const double pole_tolerance,
+         const double grazing_tolerance, const size_t num_crossing_samples) {
+        initialize_kokkos(std::nullopt);
+        const TraceOptions options{.abs_tol = abs_tol,
+                                   .rel_tol = rel_tol,
+                                   .escape_radius = escape_radius,
+                                   .max_redshift = max_redshift};
+        const LightBeamOptions beam_options{
+            .target_radius = target_radius,
+            .length_scale = length_scale.value_or(target_radius),
+            .stencil_scale = stencil_scale,
+            .max_stencil_retries = max_stencil_retries,
+            .pole_tolerance = pole_tolerance,
+            .grazing_tolerance = grazing_tolerance,
+            .num_crossing_samples = num_crossing_samples};
+        const auto samples =
+            make_samples(ray_indices, pixel_offsets, sample_ids);
+        const auto beams = trace_beams(
+            make_not_null(&background_spacetime), make_not_null(&camera), frame,
+            rank, num_ranks, options, beam_options, samples, background_id,
+            output_file_name, batch);
+        return py::make_tuple(beam_table_to_dict(beams.table),
+                              metadata_to_dict(beams.metadata));
+      },
+      py::arg("background_spacetime"), py::arg("camera"),
+      py::arg("target_radius"), py::arg("frame") = 0, py::arg("rank") = 0,
+      py::arg("num_ranks") = 1, py::arg("ray_indices") = std::nullopt,
+      py::arg("pixel_offsets") = std::nullopt,
+      py::arg("sample_ids") = std::nullopt, py::arg("batch") = 0,
+      py::arg("background_id") = "", py::arg("output_file_name") = std::nullopt,
+      py::arg("length_scale") = std::nullopt,
+      py::arg("stencil_scale") = default_light_beam_options.stencil_scale,
+      py::arg("max_stencil_retries") =
+          default_light_beam_options.max_stencil_retries,
+      py::arg("abs_tol") = default_options.abs_tol,
+      py::arg("rel_tol") = default_options.rel_tol,
+      py::arg("escape_radius") = default_options.escape_radius,
+      py::arg("max_redshift") = default_options.max_redshift,
+      py::arg("pole_tolerance") = default_light_beam_options.pole_tolerance,
+      py::arg("grazing_tolerance") =
+          default_light_beam_options.grazing_tolerance,
+      py::arg("num_crossing_samples") =
+          default_light_beam_options.num_crossing_samples,
+      "Trace the beams of a frame on this rank (opt-in; 'trace_frame' is "
+      "unchanged). Without 'ray_indices', every output pixel is one sample "
+      "with zero offset. Otherwise 'ray_indices' (shape (n,)) and "
+      "'pixel_offsets' (shape (n, 2), right and down in output pixels, "
+      "default zero) are the same global list of samples on every rank, and "
+      "each rank traces the samples whose parent pixel it owns. "
+      "'sample_ids' (shape (n,)) optionally sets the sample IDs, e.g. for "
+      "independently traced refinement batches numbered by 'batch'; by "
+      "default they count the samples of each parent pixel. Analytic "
+      "backgrounds are identified with their parameters; for others, "
+      "'background_id' must describe the data or cache reuse is marked "
+      "unavailable (CacheReusable = 0). If "
+      "'output_file_name' is given, the rows are written to the subfile "
+      "'Beams/Frame<frame>' of that file (use one file per rank). Returns "
+      "(arrays, metadata): a dict of named numpy arrays with one row per "
+      "sample (see 'spectre.RayTracer.ReadBeams' for the names and shapes) "
+      "and a dict of metadata.");
 }
 
 }  // namespace ray_tracing
