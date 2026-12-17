@@ -17,7 +17,6 @@ from typing import Optional, Sequence, Tuple
 
 import click
 import numpy as np
-from matplotlib.colors import hsv_to_rgb
 
 try:
     import spectre.RayTracer as ray_tracer
@@ -41,28 +40,82 @@ def _require_ray_tracer():
         )
 
 
+def kerr_schild_azimuth_offset(mass: float, spin: float, radius: float):
+    """Kerr-Schild minus Boyer-Lindquist azimuth at the radius r, in radians.
+
+    Ingoing Kerr-Schild coordinates have d(phi_KS) = d(phi_BL) + a / Delta dr
+    with Delta = r^2 - 2 M r + a^2, so ingoing principal null geodesics have
+    constant phi_KS. Choosing the two azimuths to agree at infinity gives
+
+        phi_KS - phi_BL = a / (r_+ - r_-) ln|(r - r_+) / (r - r_-)|
+
+    with the horizons r_+- = M +- sqrt(M^2 - a^2). It goes to zero at large r
+    and diverges at the horizons, where the Boyer-Lindquist azimuth is
+    singular. Between and inside the horizons, the formula continues it with
+    the same expression.
+    """
+    spin_parameter = spin * mass
+    if spin_parameter == 0.0:
+        return 0.0
+    root = np.sqrt(mass**2 - spin_parameter**2)
+    outer_horizon = mass + root
+    inner_horizon = mass - root
+    if np.isclose(radius, outer_horizon) or np.isclose(radius, inner_horizon):
+        raise ValueError(
+            "The Boyer-Lindquist azimuth is singular at the horizons r ="
+            f" {outer_horizon:g} and r = {inner_horizon:g}, but r ="
+            f" {radius:g}."
+        )
+    return (
+        spin_parameter
+        / (2.0 * root)
+        * np.log(abs((radius - outer_horizon) / (radius - inner_horizon)))
+    )
+
+
 @dataclass(frozen=True)
 class CameraSetup:
-    """A camera at radius r and inclination i that looks at the origin.
+    """A camera at Boyer-Lindquist (r, theta, phi) that looks at the origin.
 
-    The camera sits at the Boyer-Lindquist radius r = `distance` and polar
-    angle theta = i (`inclination`) of a Kerr black hole with spin parameter
-    a = chi M (`spin_parameter`) along z, in the plane y = 0. Kerr-Schild and
-    Boyer-Lindquist coordinates share r and theta, and the Cartesian
-    Kerr-Schild coordinates of `gr::Solutions::KerrSchild` are
-    x + i y = (r + i a) sin(theta) e^(i phi), z = r cos(theta), so the camera
-    is at the Cartesian position (sqrt(r^2 + a^2) sin(i), 0, r cos(i)). Its
-    coordinate distance from the origin is sqrt(r^2 + a^2 sin^2(i)), which is
-    r for zero spin or on the spin axis. Its `up` direction is perpendicular
-    to the viewing direction and tilted toward +z, so the spin axis points up
-    in the image, and `right = direction x up` as in `ray_tracing::Camera`.
+    The camera sits at the Boyer-Lindquist radius r = `distance`, polar angle
+    theta = `inclination`, and azimuth phi = `azimuth` of a Kerr black hole
+    with mass M = `mass` and dimensionless spin chi = `spin` along z, so spin
+    parameter a = chi M. Kerr-Schild and Boyer-Lindquist coordinates share r
+    and theta, and their azimuths differ by a function of r
+    (`kerr_schild_azimuth_offset`). The Cartesian Kerr-Schild coordinates of
+    `gr::Solutions::KerrSchild` are
+    x + i y = (r + i a) sin(theta) e^(i phi_KS), z = r cos(theta). So the
+    camera's coordinate distance from the origin is
+    sqrt(r^2 + a^2 sin^2(theta)), which is r for zero spin or on the spin
+    axis, and for zero spin and azimuth the camera is at
+    r (sin(theta), 0, cos(theta)).
+
+    By default the camera looks at the coordinate origin. Its `up` direction
+    is perpendicular to the viewing direction and tilted toward +z, so the
+    spin axis points up in the image, and `right = direction x up` as in
+    `ray_tracing::Camera`.
+
+    With `bl_radial_direction` the camera's frame instead follows the
+    Boyer-Lindquist coordinates, as in James et al., Class. Quantum Grav. 32,
+    065001 (2015): it looks along -e_r, the inward Boyer-Lindquist radial unit
+    vector, its up direction is -e_theta (toward the north pole), and its
+    right direction is e_phi on the equator. `ray_tracing::Camera`
+    orthonormalizes its coordinate direction and up vectors against the
+    four-velocity u, so `geometry` returns the vectors that it turns into
+    exactly -e_r and -e_theta when u is orthogonal to them, as it is for a
+    camera at rest, a ZAMO, and circular equatorial orbits. Between the
+    horizons, where e_r is timelike, the camera looks along the ingoing
+    Kerr-Schild radial direction instead. For zero mass, or a static camera
+    of a Schwarzschild black hole, both frames are the same.
+
     The camera moves with the coordinate velocity `velocity` = dx^i/dt, so
     its four-velocity is proportional to (1, velocity). Zero velocity is a
     camera at rest in the coordinates.
 
     Attributes:
       distance: Boyer-Lindquist (= Kerr-Schild) radius r of the camera.
-      inclination: Boyer-Lindquist polar angle i of the camera in degrees.
+      inclination: Boyer-Lindquist polar angle theta of the camera in
+        degrees.
       resolution: Number of rays (nx, ny) across the screen.
       projection: 'perspective' (pinhole camera with horizontal field of view
         'fov') or 'spherical' (equirectangular panorama covering
@@ -73,9 +126,16 @@ class CameraSetup:
       angular_extent: Longitudes and latitudes covered by the spherical
         camera in degrees, at most (360, 180).
       velocity: Coordinate velocity of the camera.
-      spin_parameter: Spin parameter a = chi M of the black hole, which
-        relates r to the Cartesian position. `render_black_hole` sets it
-        from the mass and spin.
+      azimuth: Boyer-Lindquist azimuth phi of the camera in degrees. The sky
+        texture is at rest in phi at infinity, where the Boyer-Lindquist and
+        Kerr-Schild azimuths agree, so this rotates the sky seen by the
+        camera.
+      bl_radial_direction: Look along -e_r with up -e_theta of
+        Boyer-Lindquist coordinates instead of at the coordinate origin.
+      mass: Mass M of the black hole, zero for flat space.
+        `render_black_hole` sets it.
+      spin: Dimensionless spin chi of the black hole along z.
+        `render_black_hole` sets it.
     """
 
     distance: float
@@ -85,7 +145,10 @@ class CameraSetup:
     fov: float = 30.0
     angular_extent: Tuple[float, float] = (360.0, 180.0)
     velocity: Tuple[float, float, float] = (0.0, 0.0, 0.0)
-    spin_parameter: float = 0.0
+    azimuth: float = 0.0
+    bl_radial_direction: bool = False
+    mass: float = 0.0
+    spin: float = 0.0
 
     def opening_angles(self) -> Tuple[float, float]:
         """Horizontal and vertical field of view of the perspective camera.
@@ -99,23 +162,91 @@ class CameraSetup:
         return (self.fov, fov_y)
 
     def geometry(self):
-        """Position and the (coordinate) direction, up, and right vectors."""
+        """Position and the (coordinate) direction, up, and right vectors.
+
+        The direction and up vectors are the coordinate vectors to give
+        `ray_tracing::Camera` (see the class documentation), normalized in
+        the Euclidean sense. Right is their Euclidean cross product; the camera
+        computes its own from the metric.
+        """
+        spin_parameter = self.spin * self.mass
         inclination = np.radians(self.inclination)
+        kerr_schild_azimuth = np.radians(
+            self.azimuth
+        ) + kerr_schild_azimuth_offset(
+            mass=self.mass, spin=self.spin, radius=self.distance
+        )
+        # x + i y = (r + i a) sin(theta) e^(i phi_KS) = rho e^(i phi_cart).
+        # Rho is negative for sin(theta) < 0, i.e. inclinations outside
+        # [0, 180] degrees.
+        rho = np.hypot(self.distance, spin_parameter) * np.sin(inclination)
+        cartesian_azimuth = kerr_schild_azimuth + np.arctan2(
+            spin_parameter, self.distance
+        )
         position = np.array(
             [
-                np.hypot(self.distance, self.spin_parameter)
-                * np.sin(inclination),
-                0.0,
+                rho * np.cos(cartesian_azimuth),
+                rho * np.sin(cartesian_azimuth),
                 self.distance * np.cos(inclination),
             ]
         )
-        direction = -position / np.linalg.norm(position)
-        # Polar angle of the Cartesian position, which differs from the
-        # Boyer-Lindquist inclination for nonzero spin off the axis and the
-        # equatorial plane
-        polar_angle = np.arctan2(position[0], position[2])
-        up = np.array([-np.cos(polar_angle), 0.0, np.sin(polar_angle)])
+        # Coordinate vectors d/dr, d/dtheta, d/dphi at fixed Kerr-Schild
+        # (t, theta, phi), (t, r, phi), and (t, r, theta)
+        r = self.distance
+        e_phi = np.exp(1j * kerr_schild_azimuth)
+        d_dr = np.array(
+            [
+                np.sin(inclination) * e_phi.real,
+                np.sin(inclination) * e_phi.imag,
+                np.cos(inclination),
+            ]
+        )
+        d_dtheta_complex = (
+            (r + 1j * spin_parameter) * np.cos(inclination) * e_phi
+        )
+        d_dtheta = np.array(
+            [
+                d_dtheta_complex.real,
+                d_dtheta_complex.imag,
+                -r * np.sin(inclination),
+            ]
+        )
+        d_dphi_complex = (
+            1j * (r + 1j * spin_parameter) * np.sin(inclination) * e_phi
+        )
+        d_dphi = np.array([d_dphi_complex.real, d_dphi_complex.imag, 0.0])
+        delta = r**2 - 2.0 * self.mass * r + spin_parameter**2
+        if not self.bl_radial_direction:
+            direction = -position / np.linalg.norm(position)
+            # Polar angle of the Cartesian position, which differs from the
+            # Boyer-Lindquist inclination for nonzero spin off the axis and
+            # the equatorial plane
+            polar_angle = np.arctan2(rho, position[2])
+            up = np.array(
+                [
+                    -np.cos(polar_angle) * np.cos(cartesian_azimuth),
+                    -np.cos(polar_angle) * np.sin(cartesian_azimuth),
+                    np.sin(polar_angle),
+                ]
+            )
+            return position, direction, up, np.cross(direction, up)
+        if self.mass == 0.0:
+            direction = -position
+        elif delta > 0.0:
+            # Boyer-Lindquist d/dr in Kerr-Schild coordinates: t_KS - t_BL
+            # and phi_KS - phi_BL have r-derivatives 2 M r / Delta and
+            # a / Delta. The direction is the spatial part of
+            # -e_r + (e_r^t / u^t) u, which is orthogonal to u minus a
+            # multiple of u.
+            e_r_time = 2.0 * self.mass * r / delta
+            e_r_space = d_dr + spin_parameter / delta * d_dphi
+            direction = -e_r_space + e_r_time * np.asarray(self.velocity)
+        else:
+            direction = -d_dr
+        direction = direction / np.linalg.norm(direction)
+        up = -d_dtheta / np.linalg.norm(d_dtheta)
         right = np.cross(direction, up)
+        right = right / np.linalg.norm(right)
         return position, direction, up, right
 
     def screen_coordinates(self):
@@ -222,10 +353,10 @@ class CameraSetup:
             projection = ray_tracer.PerspectiveProjection(
                 opening_angle=list(self.opening_angles())
             )
-        position, _, up, _ = self.geometry()
+        position, direction, up, _ = self.geometry()
         return ray_tracer.Camera(
             position=list(position),
-            focus=[0.0, 0.0, 0.0],
+            focus=list(position + direction),
             up=list(up),
             projection=projection,
             resolution=list(self.resolution),
@@ -241,39 +372,52 @@ class CameraSetup:
 # Sky texture: "paint swatches", tiles of 22.5 x 22.5 degrees (8 in theta, 16
 # in phi), each with its own color, separated by white borders. The borders of
 # constant theta (horizontal in the sky map) have a black dashed line along
-# their middle
+# their middle. The layout and colors follow the paint-swatch celestial sphere
+# of James et al., Class. Quantum Grav. 32, 065001 (2015), Fig. 10a.
 GRID_NUM_THETA = 8
 GRID_NUM_PHI = 16
-GRID_BORDER_WIDTH = 0.1  # full width of the border between tiles, per tile
+GRID_BORDER_WIDTH = 0.075  # full width of the border between tiles, per tile
 GRID_BORDER_COLOR = 1.0  # gray level (1 = white)
 GRID_LINE_WIDTH = 0.025  # width of the dashed line, fraction of a tile
 GRID_LINE_COLOR = 0.0  # gray level (0 = black)
-GRID_DASHES_PER_TILE = 6  # dashes along each horizontal tile edge
-GRID_DASH_FRACTION = 0.6  # fraction of each dash period that is drawn
+GRID_DASHES_PER_TILE = 4  # dashes along each horizontal tile edge
+GRID_DASH_FRACTION = 0.5  # fraction of each dash period that is drawn
 
 
-def _grid_tile_colors():
-    """RGB colors of the tiles, shape (GRID_NUM_THETA, GRID_NUM_PHI, 3).
-
-    Hue goes once around the color wheel with phi (green at phi = 0, then
-    yellow, red, magenta, purple, blue, teal). Tiles near theta = 0 are
-    saturated, tiles near theta = 180 deg are grayish. A fixed random jitter
-    makes neighboring tiles distinguishable.
-    """
-    rng = np.random.default_rng(seed=1)
-    jitter = rng.uniform(-1.0, 1.0, size=(3, GRID_NUM_THETA, GRID_NUM_PHI))
-    theta_frac = (np.arange(GRID_NUM_THETA) + 0.5) / GRID_NUM_THETA
-    phi_frac = (np.arange(GRID_NUM_PHI) + 0.5) / GRID_NUM_PHI
-    hue = (0.27 - phi_frac[None, :] + 0.025 * jitter[0]) % 1.0
-    saturation = np.clip(
-        0.85 - 0.65 * theta_frac[:, None] + 0.1 * jitter[1], 0.05, 1.0
-    )
-    value = np.clip(0.42 + 0.1 * jitter[2], 0.0, 1.0)
-    hsv = np.stack(np.broadcast_arrays(hue, saturation, value), axis=-1)
-    return hsv_to_rgb(hsv)
-
-
-GRID_TILE_COLORS = _grid_tile_colors()
+# Tile colors (hex RGB), one row per band of theta starting at theta = 0, and
+# phi increasing along each row from phi = 0. They are the median colors of the
+# tiles in Fig. 10a of James et al. (2015). Hue goes once around the color
+# wheel with phi (green at phi = 0, then yellow, red, magenta, purple, blue,
+# teal); tiles near theta = 0 are saturated, tiles near theta = 180 deg are
+# grayish.
+_GRID_TILE_HEX = [
+    "3d721a 958025 957e16 863718 651820 852066 5c1e69 5a1b84",
+    "3f1d96 18339a 12366a 188985 12774d 13945b 257212 2f8d13",
+    "4d691e 666c26 705828 76290f 6b162b 66184a 7e2672 82318e",
+    "663b97 15156b 113c80 147169 329497 287b5f 137520 3a8212",
+    "426930 879631 8c6f29 882a1e 8f1d3f 7f1c4b 643674 764690",
+    "37266c 203e7e 2f5771 23547c 306366 217a42 2c7434 33832a",
+    "768a35 7b8a53 796533 6e3432 993b53 774560 683464 7f5692",
+    "4e2f6a 27216b 46597a 407899 409574 347d52 467759 2b6d23",
+    "617039 666640 9b865c 977b54 89556b 6b3050 7b5270 5b4283",
+    "61577c 4c5572 324c71 3e6769 548a7c 4f9068 44774e 587652",
+    "62774e 7e794f 887c66 935b4e 714657 83617c 844d87 6c627d",
+    "656392 756e8f 4d6a78 728b8f 49705d 4f7661 4c7549 5e7056",
+    "787f56 938d5b 8b7f65 7a6b64 8e6f7f 856e78 856690 715480",
+    "6b6c8b 585568 646d7e 69707a 667b76 647467 608564 879886",
+    "626a5f 797569 968b75 95928b 8f6c70 96858f 836e81 837c84",
+    "5e5e78 666988 545a68 647d84 77837f 64736c 537658 6b8265",
+]
+GRID_TILE_COLORS = (
+    np.array(
+        [
+            [int(color[i : i + 2], 16) for i in (0, 2, 4)]
+            for line in _GRID_TILE_HEX
+            for color in line.split()
+        ]
+    ).reshape(GRID_NUM_THETA, GRID_NUM_PHI, 3)
+    / 255.0
+)
 
 
 def sky_colors_from_angles(theta, phi):
@@ -297,7 +441,10 @@ def sky_colors_from_angles(theta, phi):
     # Black dashed lines along the middle of the borders of constant theta
     # only (horizontal in the sky map), dashed along phi. The borders of
     # constant phi stay plain white.
-    dash_along_phi = (p * GRID_DASHES_PER_TILE) % 1.0 < GRID_DASH_FRACTION
+    # Each dash ends at the end of its period, so a gap starts each tile
+    dash_along_phi = (
+        p * GRID_DASHES_PER_TILE
+    ) % 1.0 >= 1.0 - GRID_DASH_FRACTION
     on_line = (dist_theta_edge < GRID_LINE_WIDTH / 2.0) & dash_along_phi
     return np.where(on_line[..., None], GRID_LINE_COLOR, colors)
 
@@ -355,6 +502,99 @@ def downsample(image, factor: int):
     return image.reshape(
         ny // factor, factor, nx // factor, factor, channels
     ).mean(axis=(1, 3))
+
+
+def save_angle_map(
+    file_name: str,
+    image,
+    extent: Tuple[float, float, float, float],
+    labels: Tuple[str, str],
+    first_row_at_bottom: bool,
+):
+    """Save an image whose axes are angles, with labeled axes.
+
+    The axes follow James et al., Class. Quantum Grav. 32, 065001 (2015):
+    the azimuthal angle increases to the right and the polar angle upward,
+    with ticks at 0, 180, and 360 degrees. The image is drawn pixel for pixel,
+    inside the axes frame.
+
+    Arguments:
+      file_name: Output file.
+      image: RGB image (ny x nx x 3), rows from the top as stored.
+      extent: Angles at the image edges in degrees (left, right, bottom, top).
+      labels: Axis labels (horizontal, vertical).
+      first_row_at_bottom: Whether row 0 of 'image' belongs at the bottom
+        (polar angle 'extent[2]') rather than at the top.
+    """
+    from matplotlib.figure import Figure
+
+    ny, nx = image.shape[:2]
+    dpi = 100
+    scale = max(1.0, ny / 400.0)
+    left, bottom, right, top = (int(m * scale) for m in (70, 55, 25, 15))
+    width, height = nx + left + right, ny + bottom + top
+    fig = Figure(figsize=(width / dpi, height / dpi), dpi=dpi)
+    # Draw the pixels unresampled at a fixed offset, and a transparent axes
+    # frame with the angles on top of them
+    fig.figimage(
+        image,
+        xo=left,
+        yo=bottom,
+        origin="lower" if first_row_at_bottom else "upper",
+    )
+    ax = fig.add_axes([left / width, bottom / height, nx / width, ny / height])
+    ax.patch.set_visible(False)
+    ax.set_xlim(extent[:2])
+    ax.set_ylim(extent[2:])
+    fontsize = 12.0 * scale
+    for axis, (low, high) in [
+        (ax.xaxis, sorted(extent[:2])),
+        (ax.yaxis, sorted(extent[2:])),
+    ]:
+        ticks = [
+            t for t in [0.0, 180.0, 360.0] if low - 1e-9 <= t <= high + 1e-9
+        ]
+        axis.set_ticks(ticks, labels=[f"{t:g}°" for t in ticks])
+    ax.tick_params(labelsize=fontsize)
+    ax.set_xlabel(labels[0], fontsize=fontsize, labelpad=0)
+    ax.set_ylabel(labels[1], fontsize=fontsize, labelpad=0)
+    fig.savefig(file_name, dpi=dpi)
+
+
+def save_camera_sky(file_name: str, image, camera: CameraSetup):
+    """Save an image of the spherical camera in camera-sky angles.
+
+    The camera-sky angles of James et al. (2015) are
+    phi_cs = 180 deg + longitude, so the view direction is at 180 deg and
+    phi_cs grows to the right, and theta_cs = 90 deg - latitude, so the
+    camera's up direction is at theta_cs = 0, at the bottom.
+    """
+    lon, lat = camera.angular_extent
+    save_angle_map(
+        file_name,
+        image,
+        extent=(
+            180.0 - lon / 2,
+            180.0 + lon / 2,
+            90.0 - lat / 2,
+            90.0 + lat / 2,
+        ),
+        labels=(r"$\phi_{cs}$", r"$\theta_{cs}$"),
+        # Row 0 is the top latitude, so the smallest theta_cs
+        first_row_at_bottom=True,
+    )
+
+
+def save_sky_map(file_name: str, width: int = 1024):
+    """Save the sky texture with axes phi' and theta' as in James et al."""
+    save_angle_map(
+        file_name,
+        render_sky_map(width),
+        extent=(0.0, 360.0, 0.0, 180.0),
+        labels=(r"$\phi'$", r"$\theta'$"),
+        # Row 0 of the sky map is theta = 180 deg
+        first_row_at_bottom=False,
+    )
 
 
 def equatorial_orbit_velocity(
@@ -500,7 +740,7 @@ def render_black_hole(
       spin: Dimensionless spin along the z axis, |spin| < 1.
       camera: The camera. Its resolution is that of the output images; the
         rays are traced on a grid 'supersample' times finer in each direction.
-        Its 'spin_parameter' is set to 'spin * mass'.
+        Its 'mass' and 'spin' are set to those of the black hole.
       integration_time: Maximum coordinate time to trace each ray backwards.
       escape_radius: Rays moving outward beyond this radius are 'Escaped'.
       supersample: Trace K x K rays per pixel and average their colors.
@@ -518,7 +758,7 @@ def render_black_hole(
     ray_tracer.initialize(num_threads=num_threads)
     image_resolution = tuple(camera.resolution)
     # Place the camera at the Boyer-Lindquist radius of this black hole
-    camera = replace(camera, spin_parameter=spin * mass)
+    camera = replace(camera, mass=mass, spin=spin)
     # The field of view only depends on the aspect ratio, so it doesn't change
     fine_camera = replace(
         camera, resolution=tuple(supersample * n for n in image_resolution)
@@ -553,7 +793,8 @@ def render_black_hole(
     logger.info(
         f"Camera ({motion}, {camera.projection}): position {_fmt(position)}"
         f" (Boyer-Lindquist r = {camera.distance / mass:g} M, inclination"
-        f" {camera.inclination:g} deg), direction {_fmt(direction)},"
+        f" {camera.inclination:g} deg, azimuth {camera.azimuth:g} deg),"
+        f" direction {_fmt(direction)},"
         f" up {_fmt(up)}, right {_fmt(right)}, {view}"
     )
     logger.info(
@@ -645,10 +886,11 @@ def _check_angular_extent(ctx, param, value):
     show_default=True,
     help=(
         "Boyer-Lindquist radius r of the camera, which is also the "
-        "Kerr-Schild radial coordinate. The Cartesian position is "
-        "(sqrt(r^2 + a^2) sin(i), 0, r cos(i)) with a = spin * mass, so for "
-        "nonzero spin the coordinate distance from the origin is larger than "
-        "r off the spin axis."
+        "Kerr-Schild radial coordinate. The Cartesian Kerr-Schild position "
+        "satisfies x + iy = (r + ia) sin(theta) e^(i phi_KS) and "
+        "z = r cos(theta) with a = spin * mass, so for nonzero spin the "
+        "coordinate distance from the origin is larger than r off the spin "
+        "axis."
     ),
 )
 @click.option(
@@ -659,6 +901,30 @@ def _check_angular_extent(ctx, param, value):
     help=(
         "Boyer-Lindquist polar angle theta of the camera in degrees, measured "
         "from the spin axis. 90 is edge-on, 0 looks down the spin axis."
+    ),
+)
+@click.option(
+    "--bl-azimuth",
+    "azimuth",
+    type=float,
+    default=0.0,
+    show_default=True,
+    help=(
+        "Boyer-Lindquist azimuth phi of the camera in degrees. The sky "
+        "texture is fixed at infinity, so this rotates the sky the camera "
+        "sees. For nonzero spin the camera's Cartesian azimuth differs from "
+        "it by a function of r."
+    ),
+)
+@click.option(
+    "--bl-radial-direction",
+    is_flag=True,
+    help=(
+        "Look along the inward Boyer-Lindquist radial direction -e_r, with "
+        "up -e_theta (toward the north pole), instead of at the coordinate "
+        "origin. This is the camera frame of James et al., Class. Quantum "
+        "Grav. 32, 065001 (2015). It differs from the default for nonzero "
+        "spin or a moving camera."
     ),
 )
 @click.option(
@@ -787,7 +1053,13 @@ def _check_angular_extent(ctx, param, value):
         "Prefix of the output files: the lensed image '<prefix>.png', the "
         "same view without the black hole '<prefix>_flat.png', the sky "
         "texture '<prefix>_sky.png' (theta = 0 at the bottom), and the ray "
-        "data '<prefix>.h5' (subfile 'Camera/Frame0', one row per ray)."
+        "data '<prefix>.h5' (subfile 'Camera/Frame0', one row per ray). "
+        "Angle maps have labeled axes as in James et al. (2015): the sky "
+        "texture in (phi', theta'), and spherical images in camera-sky "
+        "angles phi_cs = 180 deg + longitude (increasing to the right, view "
+        "direction at 180 deg) and theta_cs = 90 deg - latitude (increasing "
+        "upward, so the camera's up direction is at the bottom). Perspective "
+        "images are plain pictures."
     ),
 )
 @click.option(
@@ -800,6 +1072,8 @@ def render_black_hole_command(
     spin,
     distance,
     inclination,
+    azimuth,
+    bl_radial_direction,
     velocity,
     observer,
     projection,
@@ -829,8 +1103,15 @@ def render_black_hole_command(
         projection=projection,
         fov=fov,
         angular_extent=tuple(angular_extent),
-        spin_parameter=spin * mass,
+        azimuth=azimuth,
+        bl_radial_direction=bl_radial_direction,
+        mass=mass,
+        spin=spin,
     )
+    try:
+        camera.geometry()
+    except ValueError as error:
+        raise click.BadParameter(str(error), param_hint="'--distance'")
     # The escape radius is a coordinate distance from the origin
     camera_coordinate_distance = np.linalg.norm(camera.geometry()[0])
     if kwargs["escape_radius"] <= camera_coordinate_distance:
@@ -881,14 +1162,21 @@ def render_black_hole_command(
     output = render_black_hole(
         mass=mass, spin=spin, camera=camera, h5_file=h5_file, **kwargs
     )
-    plt.imsave(output_prefix + ".png", output["image"])
-    plt.imsave(output_prefix + "_flat.png", output["flat_image"])
-    plt.imsave(output_prefix + "_sky.png", render_sky_map())
-    logger.info(
-        f"Wrote {output_prefix}.png (lensed), {output_prefix}_flat.png"
-        f" (without the black hole), {output_prefix}_sky.png (sky texture),"
-        f" and {h5_file} (ray data)."
-    )
+    if projection == "spherical":
+        save_camera_sky(output_prefix + ".png", output["image"], camera)
+        save_camera_sky(
+            output_prefix + "_flat.png", output["flat_image"], camera
+        )
+    else:
+        plt.imsave(output_prefix + ".png", output["image"])
+        plt.imsave(output_prefix + "_flat.png", output["flat_image"])
+    save_sky_map(output_prefix + "_sky.png")
+    written = [
+        f"{output_prefix}.png (lensed)",
+        f"{output_prefix}_flat.png (without the black hole)",
+        f"{output_prefix}_sky.png (sky texture)",
+    ]
+    logger.info(f"Wrote {', '.join(written)}, and {h5_file} (ray data).")
 
 
 if __name__ == "__main__":

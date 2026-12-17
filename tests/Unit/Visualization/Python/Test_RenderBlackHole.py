@@ -10,6 +10,7 @@ from dataclasses import replace
 import numpy as np
 import numpy.testing as npt
 from click.testing import CliRunner
+from scipy.integrate import quad
 
 import spectre.RayTracer as ray_tracer
 from spectre.Informer import unit_test_build_path
@@ -17,10 +18,13 @@ from spectre.Visualization.RenderBlackHole import (
     CameraSetup,
     downsample,
     equatorial_orbit_velocity,
+    kerr_schild_azimuth_offset,
     render_black_hole,
     render_black_hole_command,
     render_flat,
     render_sky_map,
+    save_camera_sky,
+    save_sky_map,
     sky_colors,
     zamo_velocity,
 )
@@ -66,41 +70,172 @@ class TestRenderBlackHole(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.test_dir, ignore_errors=True)
 
-    def test_geometry(self):
-        for spin_parameter in [0.0, 0.7, 0.999]:
-            for inclination in [0.0, 30.0, 90.0, 135.0]:
-                camera = CameraSetup(
-                    distance=5.0,
-                    inclination=inclination,
-                    resolution=(4, 4),
-                    spin_parameter=spin_parameter,
-                )
-                position, direction, up, right = camera.geometry()
-                # Recover the Boyer-Lindquist radius from the Cartesian
-                # Kerr-Schild position
-                rho_squared = np.dot(position, position)
-                a_squared = spin_parameter**2
-                r = np.sqrt(
-                    0.5 * (rho_squared - a_squared)
-                    + np.sqrt(
-                        0.25 * (rho_squared - a_squared) ** 2
-                        + a_squared * position[2] ** 2
+    def _check_boyer_lindquist_frame(self, camera):
+        """The camera's frame for observers orthogonal to e_r and e_theta.
+
+        Orthonormalizing (u, direction, up) with the Kerr-Schild metric, as
+        `ray_tracing::Camera` does, must give -e_r and -e_theta of
+        Boyer-Lindquist coordinates: the direction is orthogonal to u,
+        d/dtheta, and d/dphi (which are the same vectors in both coordinate
+        systems) and points inward, and up is orthogonal to d/dphi and points
+        toward -d/dtheta.
+        """
+        camera = replace(camera, bl_radial_direction=True)
+        mass, spin = camera.mass, camera.spin
+        a = spin * mass
+        position = camera.geometry()[0]
+        metric = kerr_schild_spacetime_metric(mass, spin, position)
+        r, theta = camera.distance, np.radians(camera.inclination)
+        phi = np.angle(
+            (position[0] + 1j * position[1]) / ((r + 1j * a) * np.sin(theta))
+        )
+        d_dtheta = (r + 1j * a) * np.cos(theta) * np.exp(1j * phi)
+        d_dtheta = np.array(
+            [0.0, d_dtheta.real, d_dtheta.imag, -r * np.sin(theta)]
+        )
+        d_dphi = 1j * (r + 1j * a) * np.sin(theta) * np.exp(1j * phi)
+        d_dphi = np.array([0.0, d_dphi.real, d_dphi.imag, 0.0])
+        observers = {"static": np.zeros(3)}
+        observers["zamo"] = zamo_velocity(mass, spin, position)
+        if np.isclose(camera.inclination, 90.0):
+            observers["orbit"] = equatorial_orbit_velocity(mass, spin, position)
+        for velocity in observers.values():
+            camera_with_velocity = replace(camera, velocity=tuple(velocity))
+            _, direction, up, _ = camera_with_velocity.geometry()
+            dot = lambda lhs, rhs: lhs @ metric @ rhs
+            tetrad = []
+            for vector in [
+                np.array([1.0, *velocity]),
+                np.array([0.0, *direction]),
+                np.array([0.0, *up]),
+            ]:
+                for basis_vector in tetrad:
+                    vector = vector - (
+                        dot(vector, basis_vector)
+                        / dot(basis_vector, basis_vector)
+                        * basis_vector
                     )
-                )
-                npt.assert_allclose(r, 5.0)
+                tetrad.append(vector / np.sqrt(abs(dot(vector, vector))))
+            four_velocity, view, camera_up = tetrad
+            self.assertLess(dot(four_velocity, four_velocity), 0.0)
+            for coordinate_vector in [d_dtheta, d_dphi]:
                 npt.assert_allclose(
-                    position[2] / r,
-                    np.cos(np.radians(inclination)),
-                    atol=1e-14,
+                    dot(view, coordinate_vector), 0.0, atol=1e-12
                 )
-                npt.assert_allclose(position[1], 0.0)
-                npt.assert_allclose(
-                    direction, -position / np.linalg.norm(position)
-                )
-                npt.assert_allclose(np.linalg.norm(up), 1.0)
-                npt.assert_allclose(np.dot(up, direction), 0.0, atol=1e-14)
-                self.assertGreaterEqual(up[2], 0.0)
-                npt.assert_allclose(right, np.cross(direction, up))
+            # Inward: decreasing r along the Kerr-Schild radial direction
+            self.assertLess(view[1:] @ position, 0.0)
+            npt.assert_allclose(dot(camera_up, d_dphi), 0.0, atol=1e-12)
+            self.assertLess(dot(camera_up, d_dtheta), 0.0)
+
+    def test_geometry(self):
+        for mass, spin in [(1.0, 0.0), (1.0, 0.7), (2.0, -0.999)]:
+            a = spin * mass
+            radius = 5.0 * mass
+            # Kerr-Schild minus Boyer-Lindquist azimuth, -int_r^inf a/Delta
+            offset = -quad(
+                lambda r: a / (r**2 - 2.0 * mass * r + a**2), radius, np.inf
+            )[0]
+            npt.assert_allclose(
+                kerr_schild_azimuth_offset(mass, spin, radius),
+                offset,
+                atol=1e-12,
+            )
+            for inclination in [0.0, 30.0, 90.0, 135.0]:
+                for azimuth in [0.0, 40.0, -120.0]:
+                    camera = CameraSetup(
+                        distance=radius,
+                        inclination=inclination,
+                        resolution=(4, 4),
+                        azimuth=azimuth,
+                        mass=mass,
+                        spin=spin,
+                    )
+                    position, direction, up, right = camera.geometry()
+                    # Recover the Boyer-Lindquist coordinates from the
+                    # Cartesian Kerr-Schild position
+                    rho_squared = np.dot(position, position)
+                    r = np.sqrt(
+                        0.5 * (rho_squared - a**2)
+                        + np.sqrt(
+                            0.25 * (rho_squared - a**2) ** 2
+                            + a**2 * position[2] ** 2
+                        )
+                    )
+                    npt.assert_allclose(r, radius)
+                    npt.assert_allclose(
+                        position[2] / r,
+                        np.cos(np.radians(inclination)),
+                        atol=1e-14,
+                    )
+                    sin_theta = np.sin(np.radians(inclination))
+                    if sin_theta > 0.0:
+                        # x + i y = (r + i a) sin(theta) e^(i phi_KS)
+                        kerr_schild_azimuth = np.angle(
+                            (position[0] + 1j * position[1])
+                            / ((r + 1j * a) * sin_theta)
+                        )
+                        npt.assert_allclose(
+                            np.exp(1j * (kerr_schild_azimuth - offset)),
+                            np.exp(1j * np.radians(azimuth)),
+                        )
+                    if spin == 0.0:
+                        npt.assert_allclose(
+                            position,
+                            radius
+                            * np.array(
+                                [
+                                    sin_theta * np.cos(np.radians(azimuth)),
+                                    sin_theta * np.sin(np.radians(azimuth)),
+                                    np.cos(np.radians(inclination)),
+                                ]
+                            ),
+                            atol=1e-14,
+                        )
+                    if spin == 0.0:
+                        # A static camera of a Schwarzschild black hole looks
+                        # at the origin in both frames
+                        _, bl_direction, bl_up, _ = replace(
+                            camera, bl_radial_direction=True
+                        ).geometry()
+                        npt.assert_allclose(
+                            bl_direction, -position / np.linalg.norm(position)
+                        )
+                        npt.assert_allclose(bl_up, up, atol=1e-14)
+                    # By default the camera looks at the origin, with up
+                    # perpendicular to the view, in the plane of the
+                    # position and the z axis, and tilted toward +z
+                    npt.assert_allclose(
+                        direction, -position / np.linalg.norm(position)
+                    )
+                    npt.assert_allclose(np.linalg.norm(up), 1.0)
+                    npt.assert_allclose(np.dot(up, direction), 0.0, atol=1e-14)
+                    npt.assert_allclose(
+                        np.dot(np.cross(position, [0.0, 0.0, 1.0]), up),
+                        0.0,
+                        atol=1e-14,
+                    )
+                    self.assertGreaterEqual(up[2], 0.0)
+                    npt.assert_allclose(right, np.cross(direction, up))
+                    if sin_theta > 0.0:
+                        self._check_boyer_lindquist_frame(camera)
+        # Without a black hole both frames look at the origin
+        camera = CameraSetup(
+            distance=5.0,
+            inclination=60.0,
+            resolution=(4, 4),
+            azimuth=30.0,
+            velocity=(0.1, 0.2, 0.0),
+            bl_radial_direction=True,
+        )
+        position, direction, _, _ = camera.geometry()
+        npt.assert_allclose(direction, -position / np.linalg.norm(position))
+        # The offset vanishes far away and is finite inside the horizons, but
+        # not at them
+        self.assertLess(abs(kerr_schild_azimuth_offset(1.0, 0.9, 1e8)), 1e-8)
+        self.assertTrue(np.isfinite(kerr_schild_azimuth_offset(1.0, 0.9, 1.0)))
+        self.assertTrue(np.isfinite(kerr_schild_azimuth_offset(1.0, 0.9, 0.2)))
+        with self.assertRaisesRegex(ValueError, "singular at the horizons"):
+            kerr_schild_azimuth_offset(1.0, 0.6, 1.8)
 
     def test_flat_space_view_directions(self):
         for inclination in [90.0, 30.0]:
@@ -440,6 +575,42 @@ class TestRenderBlackHole(unittest.TestCase):
                 npt.assert_array_equal(mask, mask[::-1, :])
                 npt.assert_array_equal(mask, mask[:, ::-1])
 
+    def test_save_angle_maps(self):
+        import matplotlib.image
+
+        rng = np.random.default_rng(seed=2)
+        nx, ny = 80, 40
+        image = rng.uniform(0.0, 1.0, size=(ny, nx, 3))
+        camera = CameraSetup(
+            distance=10.0,
+            inclination=90.0,
+            resolution=(nx, ny),
+            projection="spherical",
+        )
+        file_name = os.path.join(self.test_dir, "CameraSky.png")
+        save_camera_sky(file_name, image, camera)
+        saved = matplotlib.image.imread(file_name)[..., :3]
+        # The image is drawn pixel for pixel inside the axes (margins 70, 55,
+        # 25, 15 pixels at this size), flipped vertically: row 0 (the top
+        # latitude, theta_cs = 0) is at the bottom
+        self.assertEqual(saved.shape[:2], (ny + 55 + 15, nx + 70 + 25))
+        drawn = saved[15 : 15 + ny, 70 : 70 + nx]
+        matches = np.all(
+            np.abs(drawn - np.flipud(image)) < 1.0 / 255.0 + 1e-6, axis=-1
+        )
+        # All pixels but those under the axes frame
+        self.assertTrue(np.all(matches[1:-1, 1:-1]))
+        # The sky map has theta' = 0 at the bottom, like 'render_sky_map'
+        file_name = os.path.join(self.test_dir, "Sky.png")
+        save_sky_map(file_name, width=64)
+        saved = matplotlib.image.imread(file_name)[..., :3]
+        drawn = saved[15 : 15 + 32, 70 : 70 + 64]
+        matches = np.all(
+            np.abs(drawn - render_sky_map(64)) < 1.0 / 255.0 + 1e-6, axis=-1
+        )
+        # All pixels but those under the axes frame
+        self.assertTrue(np.all(matches[1:-1, 1:-1]))
+
     def test_cli(self):
         runner = CliRunner()
         output_prefix = os.path.join(self.test_dir, "BlackHole")
@@ -494,6 +665,22 @@ class TestRenderBlackHole(unittest.TestCase):
             catch_exceptions=False,
         )
         self.assertEqual(result.exit_code, 0, msg=result.output)
+        # An orbiting observer at another azimuth
+        result = runner.invoke(
+            render_black_hole_command,
+            args
+            + ["--force", "--observer", "equatorial-orbit"]
+            + ["--bl-azimuth", "30", "--bl-radial-direction"],
+            catch_exceptions=False,
+        )
+        self.assertEqual(result.exit_code, 0, msg=result.output)
+        # The Boyer-Lindquist azimuth is singular at the horizon
+        result = runner.invoke(
+            render_black_hole_command,
+            args + ["--force", "--distance", str(1.0 + np.sqrt(0.75))],
+        )
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("singular at the horizons", result.output)
         # The ZAMO works at any inclination
         result = runner.invoke(
             render_black_hole_command,
