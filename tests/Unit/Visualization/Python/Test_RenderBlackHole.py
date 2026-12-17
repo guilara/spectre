@@ -141,7 +141,7 @@ class TestRenderBlackHole(unittest.TestCase):
                 atol=1e-12,
             )
             for inclination in [0.0, 30.0, 90.0, 135.0]:
-                for azimuth in [0.0, 40.0, -120.0]:
+                for azimuth in [None, 0.0, 40.0, -120.0]:
                     camera = CameraSetup(
                         distance=radius,
                         inclination=inclination,
@@ -168,7 +168,18 @@ class TestRenderBlackHole(unittest.TestCase):
                         atol=1e-14,
                     )
                     sin_theta = np.sin(np.radians(inclination))
-                    if sin_theta > 0.0:
+                    if azimuth is None:
+                        # The camera is in the x-z plane at x >= 0
+                        npt.assert_allclose(
+                            position,
+                            [
+                                np.hypot(radius, a) * sin_theta,
+                                0.0,
+                                radius * np.cos(np.radians(inclination)),
+                            ],
+                            atol=1e-14,
+                        )
+                    elif sin_theta > 0.0:
                         # x + i y = (r + i a) sin(theta) e^(i phi_KS)
                         kerr_schild_azimuth = np.angle(
                             (position[0] + 1j * position[1])
@@ -178,7 +189,7 @@ class TestRenderBlackHole(unittest.TestCase):
                             np.exp(1j * (kerr_schild_azimuth - offset)),
                             np.exp(1j * np.radians(azimuth)),
                         )
-                    if spin == 0.0:
+                    if spin == 0.0 and azimuth is not None:
                         npt.assert_allclose(
                             position,
                             radius
@@ -677,7 +688,9 @@ class TestRenderBlackHole(unittest.TestCase):
         # The Boyer-Lindquist azimuth is singular at the horizon
         result = runner.invoke(
             render_black_hole_command,
-            args + ["--force", "--distance", str(1.0 + np.sqrt(0.75))],
+            args
+            + ["--force", "--distance", str(1.0 + np.sqrt(0.75))]
+            + ["--bl-azimuth", "0"],
         )
         self.assertNotEqual(result.exit_code, 0)
         self.assertIn("singular at the horizons", result.output)

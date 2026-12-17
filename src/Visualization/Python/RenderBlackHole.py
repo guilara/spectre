@@ -87,7 +87,9 @@ class CameraSetup:
     x + i y = (r + i a) sin(theta) e^(i phi_KS), z = r cos(theta). So the
     camera's coordinate distance from the origin is
     sqrt(r^2 + a^2 sin^2(theta)), which is r for zero spin or on the spin
-    axis, and for zero spin and azimuth the camera is at
+    axis. Without an `azimuth` the camera is in the Cartesian x-z plane at
+    (sqrt(r^2 + a^2) sin(theta), 0, r cos(theta)), so its Boyer-Lindquist
+    azimuth depends on r and the spin; for zero spin it is at
     r (sin(theta), 0, cos(theta)).
 
     By default the camera looks at the coordinate origin. Its `up` direction
@@ -126,10 +128,11 @@ class CameraSetup:
       angular_extent: Longitudes and latitudes covered by the spherical
         camera in degrees, at most (360, 180).
       velocity: Coordinate velocity of the camera.
-      azimuth: Boyer-Lindquist azimuth phi of the camera in degrees. The sky
-        texture is at rest in phi at infinity, where the Boyer-Lindquist and
-        Kerr-Schild azimuths agree, so this rotates the sky seen by the
-        camera.
+      azimuth: Boyer-Lindquist azimuth phi of the camera in degrees, or
+        None to place the camera in the Cartesian x-z plane (y = 0, x > 0).
+        The sky texture is at rest in phi at infinity, where the
+        Boyer-Lindquist and Kerr-Schild azimuths agree, so this rotates the
+        sky seen by the camera.
       bl_radial_direction: Look along -e_r with up -e_theta of
         Boyer-Lindquist coordinates instead of at the coordinate origin.
       mass: Mass M of the black hole, zero for flat space.
@@ -145,7 +148,7 @@ class CameraSetup:
     fov: float = 30.0
     angular_extent: Tuple[float, float] = (360.0, 180.0)
     velocity: Tuple[float, float, float] = (0.0, 0.0, 0.0)
-    azimuth: float = 0.0
+    azimuth: Optional[float] = None
     bl_radial_direction: bool = False
     mass: float = 0.0
     spin: float = 0.0
@@ -171,11 +174,15 @@ class CameraSetup:
         """
         spin_parameter = self.spin * self.mass
         inclination = np.radians(self.inclination)
-        kerr_schild_azimuth = np.radians(
-            self.azimuth
-        ) + kerr_schild_azimuth_offset(
-            mass=self.mass, spin=self.spin, radius=self.distance
-        )
+        if self.azimuth is None:
+            # The Kerr-Schild azimuth that puts the camera at y = 0, x > 0
+            kerr_schild_azimuth = -np.arctan2(spin_parameter, self.distance)
+        else:
+            kerr_schild_azimuth = np.radians(
+                self.azimuth
+            ) + kerr_schild_azimuth_offset(
+                mass=self.mass, spin=self.spin, radius=self.distance
+            )
         # x + i y = (r + i a) sin(theta) e^(i phi_KS) = rho e^(i phi_cart).
         # Rho is negative for sin(theta) < 0, i.e. inclinations outside
         # [0, 180] degrees.
@@ -793,7 +800,13 @@ def render_black_hole(
     logger.info(
         f"Camera ({motion}, {camera.projection}): position {_fmt(position)}"
         f" (Boyer-Lindquist r = {camera.distance / mass:g} M, inclination"
-        f" {camera.inclination:g} deg, azimuth {camera.azimuth:g} deg),"
+        f" {camera.inclination:g} deg, "
+        + (
+            "in the x-z plane"
+            if camera.azimuth is None
+            else f"azimuth {camera.azimuth:g} deg"
+        )
+        + "),"
         f" direction {_fmt(direction)},"
         f" up {_fmt(up)}, right {_fmt(right)}, {view}"
     )
@@ -907,13 +920,15 @@ def _check_angular_extent(ctx, param, value):
     "--bl-azimuth",
     "azimuth",
     type=float,
-    default=0.0,
-    show_default=True,
+    default=None,
     help=(
         "Boyer-Lindquist azimuth phi of the camera in degrees. The sky "
         "texture is fixed at infinity, so this rotates the sky the camera "
         "sees. For nonzero spin the camera's Cartesian azimuth differs from "
-        "it by a function of r."
+        "it by a function of r. If not given, the camera is in the "
+        "Cartesian x-z plane at (sqrt(r^2 + a^2) sin(theta), 0, "
+        "r cos(theta)), whose Boyer-Lindquist azimuth depends on r and the "
+        "spin."
     ),
 )
 @click.option(
