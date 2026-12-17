@@ -188,7 +188,8 @@ void test_flat_static() {
                 spatial_part(camera.lift(beam.screen.direction)));
             for (size_t a = 0; a < 2; ++a) {
               const auto expected =
-                  spatial_part(camera.lift(gsl::at(beam.screen.tangents, a)));
+                  spatial_part(camera.lift(gsl::at(beam.screen.tangents, a))) /
+                  sqrt(1.0 + square(step));
               for (size_t i = 0; i < 3; ++i) {
                 CHECK(gsl::at(gsl::at(beam.sky_jacobian, a), i) ==
                       custom_approx(gsl::at(expected, i)));
