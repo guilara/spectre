@@ -8,6 +8,7 @@ endif()
 set(LIBRARY "Test_RayTracer")
 
 set(LIBRARY_SOURCES
+  Test_BeamRegression.cpp
   Test_LightBeams.cpp
   Test_RayTracer.cpp
   Test_ReferenceBeams.cpp
