@@ -59,6 +59,8 @@ Classification:
   escaped samples (of it or its neighbors) lies on a shadow edge. It is not
   classified. Instead it requests subdivision (`subdivision_samples`), and
   once subdivided its nodes are split between its samples.
+  `subdivision_requests` evaluates this rule without rendering, and
+  `BeamRefinement` uses it to resume refinement of saved beams.
 
 The linear image stays unmodified for later additions such as stars;
 `display_image` makes a separate tone-mapped and sRGB-encoded copy.
@@ -531,6 +533,86 @@ def _disk_contains(rows, selected, resolution, radius, wrap) -> np.ndarray:
     return result
 
 
+def _pixel_groups(rows) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Pixels with samples, the first row of each and its number of rows."""
+    return np.unique(rows["RayIndex"], return_index=True, return_counts=True)
+
+
+def _invalid_pixels(classes, first) -> Dict[str, np.ndarray]:
+    """Pixels with a failed, time-limited or unavailable sample. A coarse
+    quadrature can miss such a sample, so every sample counts."""
+
+    def any_sample(flag):
+        return np.logical_or.reduceat(flag, first)
+
+    return {
+        "failed": any_sample(classes == _FAILED),
+        "time_limit_reached": any_sample(classes == _TIME_LIMIT),
+        "unavailable": any_sample(classes == _UNAVAILABLE),
+    }
+
+
+def _needs_subdivision(
+    rows, classes, pixels, counts, masked, resolution, filter_radius, wrap
+) -> np.ndarray:
+    """The shadow-edge rule: a pixel with a single sample whose filter disk
+    contains captured and escaped samples, and without invalid samples."""
+    shadow_edge = _disk_contains(
+        rows, classes == _CAPTURED, resolution, filter_radius, wrap
+    ) & _disk_contains(
+        rows, classes == _ESCAPED, resolution, filter_radius, wrap
+    )
+    return (counts == 1) & shadow_edge.reshape(-1)[pixels] & ~masked
+
+
+def subdivision_requests(
+    arrays: Dict[str, np.ndarray],
+    metadata: Dict,
+    filter_radius: float = FILTER_RADIUS,
+) -> np.ndarray:
+    """Global pixel indices that need subdivision, without rendering.
+
+    This is the rule `render_beams` reports as `subdivision_requests` (see the
+    module documentation): a pixel with a single sample whose filter disk
+    contains captured and escaped samples of it or its neighbors (wrapping at
+    a 360-degree spherical seam), unless it has a failed, time-limited,
+    outside-background or unavailable sample. It needs neither a sky nor a
+    quadrature, so it is the same for every '--quadrature', and it doesn't
+    depend on whether the image masks the pixel. Captured and escaped central
+    samples can both need subdivision.
+    """
+    nx, ny = check_beam_metadata(metadata)
+    rows = check_beam_arrays(arrays, nx * ny)
+    if len(rows["RayIndex"]) == 0:
+        return np.zeros(0, dtype=np.int64)
+    footprints = pixel_footprints(
+        rows["SkyDirection"],
+        rows["SkyJacobian"],
+        rows["PixelJacobian"],
+        filter_radius=filter_radius,
+    )
+    classes = _sample_classes(rows, footprints)
+    pixels, first, counts = _pixel_groups(rows)
+    invalid = _invalid_pixels(classes, first)
+    masked = (
+        invalid["failed"]
+        | invalid["time_limit_reached"]
+        | invalid["unavailable"]
+    )
+    return pixels[
+        _needs_subdivision(
+            rows,
+            classes,
+            pixels,
+            counts,
+            masked,
+            (nx, ny),
+            filter_radius,
+            wraps_horizontally(metadata),
+        )
+    ]
+
+
 def _evaluate_sky(sky: Callable, directions: np.ndarray) -> np.ndarray:
     values = np.asarray(sky(directions.copy()), dtype=float)
     if values.ndim == 1:
@@ -597,9 +679,7 @@ def render_beams(
 
     # The row whose sample is nearest to each node of each pixel. Ties go to
     # the lowest SampleId.
-    pixels, first, counts = np.unique(
-        rows["RayIndex"], return_index=True, return_counts=True
-    )
+    pixels, first, counts = _pixel_groups(rows)
     owner = np.repeat(first[:, np.newaxis], num_nodes, axis=1)
     for pixel in np.nonzero(counts > 1)[0]:
         group = slice(first[pixel], first[pixel] + counts[pixel])
@@ -654,29 +734,24 @@ def render_beams(
     escaped = any_node(_ESCAPED)
     captured = any_node(_CAPTURED)
 
-    # A coarse quadrature can miss a failed sample entirely.
     def any_sample(flag):
         return np.logical_or.reduceat(flag, first)
 
-    failed = any_sample(classes == _FAILED)
-    time_limit = any_sample(classes == _TIME_LIMIT)
-    unavailable = any_sample(classes == _UNAVAILABLE)
+    invalid = _invalid_pixels(classes, first)
+    failed = invalid["failed"]
+    time_limit = invalid["time_limit_reached"]
+    unavailable = invalid["unavailable"]
     masked = failed | time_limit | unavailable
-    shadow_edge = _disk_contains(
+    # Same rule as `subdivision_requests`
+    needs_subdivision = _needs_subdivision(
         rows,
-        classes == _CAPTURED,
+        classes,
+        pixels,
+        counts,
+        masked,
         (nx, ny),
         filter_radius,
         wraps_horizontally(metadata),
-    ) & _disk_contains(
-        rows,
-        classes == _ESCAPED,
-        (nx, ny),
-        filter_radius,
-        wraps_horizontally(metadata),
-    )
-    needs_subdivision = (
-        (counts == 1) & shadow_edge.reshape(-1)[pixels] & ~masked
     )
     classified = ~masked & ~needs_subdivision
     flux = np.where(
@@ -725,6 +800,18 @@ def render_beams(
     )
 
 
+def subdivision_grid(factor: int = SUBDIVISION_FACTOR) -> np.ndarray:
+    """Offsets (factor^2, 2) of a regular factor x factor grid of subpixel
+    centers, ((a + 1/2) / factor - 1/2, (b + 1/2) / factor - 1/2), with the
+    right index a varying fastest. This is the order in which
+    `subdivision_samples` allocates sample IDs."""
+    if int(factor) != factor or factor < 1:
+        raise ValueError(f"The subdivision factor must be >= 1, got {factor}.")
+    grid = (np.arange(factor) + 0.5) / factor - 0.5
+    offsets = np.stack(np.meshgrid(grid, grid, indexing="xy"), axis=-1)
+    return offsets.reshape(-1, 2)
+
+
 def subdivision_samples(
     arrays: Dict[str, np.ndarray],
     ray_indices: Iterable[int],
@@ -741,11 +828,7 @@ def subdivision_samples(
 
     Returns: ray_indices (m,), pixel_offsets (m, 2) and sample_ids (m,).
     """
-    if int(factor) != factor or factor < 1:
-        raise ValueError(f"The subdivision factor must be >= 1, got {factor}.")
-    grid = (np.arange(factor) + 0.5) / factor - 0.5
-    offsets = np.stack(np.meshgrid(grid, grid, indexing="xy"), axis=-1)
-    offsets = offsets.reshape(-1, 2)
+    offsets = subdivision_grid(factor)
     existing_rays = np.asarray(arrays["RayIndex"]).astype(np.int64)
     existing_ids = np.asarray(arrays["SampleId"]).astype(np.int64)
     existing_offsets = np.asarray(

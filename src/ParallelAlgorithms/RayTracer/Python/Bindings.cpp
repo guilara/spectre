@@ -11,10 +11,12 @@
 #include <pybind11/stl.h>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "DataStructures/Tensor/Tensor.hpp"
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/Factory.hpp"
+#include "ParallelAlgorithms/RayTracer/BeamRequest.hpp"
 #include "ParallelAlgorithms/RayTracer/LightBeams.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/Factory.hpp"
 #include "ParallelAlgorithms/RayTracer/RayTracer.hpp"
@@ -208,6 +210,117 @@ std::optional<std::vector<BeamSample>> make_samples(
     }
   }
   return samples;
+}
+
+std::pair<TraceOptions, LightBeamOptions> make_beam_options(
+    const double target_radius, const std::optional<double> length_scale,
+    const double stencil_scale, const size_t max_stencil_retries,
+    const double abs_tol, const double rel_tol,
+    const std::optional<double> escape_radius, const double max_redshift,
+    const double pole_tolerance, const double grazing_tolerance,
+    const size_t num_crossing_samples) {
+  const TraceOptions options{.abs_tol = abs_tol,
+                             .rel_tol = rel_tol,
+                             .escape_radius = escape_radius,
+                             .max_redshift = max_redshift};
+  const LightBeamOptions beam_options{
+      .target_radius = target_radius,
+      .length_scale = length_scale.value_or(target_radius),
+      .stencil_scale = stencil_scale,
+      .max_stencil_retries = max_stencil_retries,
+      .pole_tolerance = pole_tolerance,
+      .grazing_tolerance = grazing_tolerance,
+      .num_crossing_samples = num_crossing_samples};
+  return {options, beam_options};
+}
+
+// Rows (RayIndex, SampleId, OffsetRight, OffsetDown) as a numpy array (n, 4)
+py::array_t<double> identities_to_array(
+    const std::vector<BeamIdentity>& identities) {
+  py::array_t<double> result(
+      std::vector<py::ssize_t>{static_cast<py::ssize_t>(identities.size()), 4});
+  auto* const data = result.mutable_data();
+  for (size_t row = 0; row < identities.size(); ++row) {
+    for (size_t column = 0; column < 4; ++column) {
+      data[4 * row + column] = gsl::at(identities[row], column);
+    }
+  }
+  return result;
+}
+
+std::vector<BeamIdentity> array_to_identities(
+    const py::array_t<double, py::array::c_style | py::array::forcecast>&
+        array) {
+  if (array.ndim() != 2 or array.shape(1) != 4) {
+    throw std::invalid_argument("Sample identities must have shape (n, 4).");
+  }
+  std::vector<BeamIdentity> result(static_cast<size_t>(array.shape(0)));
+  for (size_t row = 0; row < result.size(); ++row) {
+    for (size_t column = 0; column < 4; ++column) {
+      gsl::at(result[row], column) = array.at(static_cast<py::ssize_t>(row),
+                                              static_cast<py::ssize_t>(column));
+    }
+  }
+  return result;
+}
+
+py::dict beam_request_to_dict(const BeamRequest& request) {
+  std::vector<BeamIdentity> requests{};
+  for (const auto& sample : request.samples) {
+    requests.push_back({{static_cast<double>(sample.ray_index),
+                         static_cast<double>(sample.sample_id.value_or(0)),
+                         sample.pixel_offset[0], sample.pixel_offset[1]}});
+  }
+  py::dict result{};
+  result["Frame"] = request.frame;
+  result["Batch"] = request.batch;
+  result["CacheKey"] = request.cache_key;
+  result["Fingerprint"] = request.fingerprint;
+  result["BaselineDigest"] = request.baseline_digest;
+  result["RequestDigest"] = request.request_digest;
+  result["Rule"] = request.rule;
+  result["SubdivisionFactor"] = request.subdivision_factor;
+  result["FilterRadius"] = request.filter_radius;
+  result["NumEscapedParents"] = request.num_escaped_parents;
+  result["NumCapturedParents"] = request.num_captured_parents;
+  result["EligibleParents"] = request.eligible_parents;
+  result["BaselineBatches"] = request.baseline_batches;
+  result["Requests"] = identities_to_array(requests);
+  result["Baseline"] = identities_to_array(request.baseline);
+  return result;
+}
+
+BeamRequest dict_to_beam_request(const py::dict& dict) {
+  BeamRequest request{};
+  request.frame = dict["Frame"].cast<size_t>();
+  request.batch = dict["Batch"].cast<size_t>();
+  request.cache_key = dict["CacheKey"].cast<std::string>();
+  request.fingerprint = dict["Fingerprint"].cast<std::string>();
+  request.baseline_digest = dict["BaselineDigest"].cast<std::string>();
+  request.request_digest = dict["RequestDigest"].cast<std::string>();
+  request.rule = dict["Rule"].cast<std::string>();
+  request.subdivision_factor = dict["SubdivisionFactor"].cast<size_t>();
+  request.filter_radius = dict["FilterRadius"].cast<double>();
+  request.num_escaped_parents = dict["NumEscapedParents"].cast<size_t>();
+  request.num_captured_parents = dict["NumCapturedParents"].cast<size_t>();
+  request.eligible_parents =
+      dict["EligibleParents"].cast<std::vector<size_t>>();
+  request.baseline_batches =
+      dict["BaselineBatches"].cast<std::vector<size_t>>();
+  request.baseline = array_to_identities(
+      dict["Baseline"]
+          .cast<py::array_t<double,
+                            py::array::c_style | py::array::forcecast>>());
+  for (const auto& identity : array_to_identities(
+           dict["Requests"]
+               .cast<py::array_t<double, py::array::c_style |
+                                             py::array::forcecast>>())) {
+    request.samples.emplace_back(
+        static_cast<size_t>(identity[0]),
+        std::array<double, 2>{{identity[2], identity[3]}},
+        static_cast<size_t>(identity[1]));
+  }
+  return request;
 }
 }  // namespace
 
@@ -586,6 +699,107 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
       "(arrays, metadata): a dict of named numpy arrays with one row per "
       "sample (see 'spectre.RayTracer.ReadBeams' for the names and shapes) "
       "and a dict of metadata.");
+  m.def(
+      "beam_metadata",
+      [](BackgroundSpacetime& background_spacetime, Camera& camera,
+         const double target_radius, const size_t frame,
+         const std::string& background_id,
+         const std::optional<double> length_scale, const double stencil_scale,
+         const size_t max_stencil_retries, const double abs_tol,
+         const double rel_tol, const std::optional<double> escape_radius,
+         const double max_redshift, const double pole_tolerance,
+         const double grazing_tolerance, const size_t num_crossing_samples) {
+        initialize_kokkos(std::nullopt);
+        const auto [options, beam_options] = make_beam_options(
+            target_radius, length_scale, stencil_scale, max_stencil_retries,
+            abs_tol, rel_tol, escape_radius, max_redshift, pole_tolerance,
+            grazing_tolerance, num_crossing_samples);
+        return metadata_to_dict(beam_metadata(
+            make_not_null(&background_spacetime), make_not_null(&camera), frame,
+            options, beam_options, background_id));
+      },
+      py::arg("background_spacetime"), py::arg("camera"),
+      py::arg("target_radius"), py::arg("frame") = 0,
+      py::arg("background_id") = "", py::arg("length_scale") = std::nullopt,
+      py::arg("stencil_scale") = default_light_beam_options.stencil_scale,
+      py::arg("max_stencil_retries") =
+          default_light_beam_options.max_stencil_retries,
+      py::arg("abs_tol") = default_options.abs_tol,
+      py::arg("rel_tol") = default_options.rel_tol,
+      py::arg("escape_radius") = default_options.escape_radius,
+      py::arg("max_redshift") = default_options.max_redshift,
+      py::arg("pole_tolerance") = default_light_beam_options.pole_tolerance,
+      py::arg("grazing_tolerance") =
+          default_light_beam_options.grazing_tolerance,
+      py::arg("num_crossing_samples") =
+          default_light_beam_options.num_crossing_samples,
+      "The metadata that 'trace_beams' writes for this configuration, from "
+      "the initialized background and camera, without tracing. The partition "
+      "entries are those of one rank without samples.");
+  m.def(
+      "read_beam_request",
+      [](const std::string& file_name) {
+        return beam_request_to_dict(read_beam_request(file_name));
+      },
+      py::arg("file_name"),
+      "Read a beam request file with the C++ reader. Returns a dict with "
+      "'Requests' and 'Baseline' as arrays (n, 4) of (RayIndex, SampleId, "
+      "OffsetRight, OffsetDown) and the other entries of the file.");
+  m.def(
+      "write_beam_request",
+      [](const std::string& file_name, const py::dict& request) {
+        write_beam_request(file_name, dict_to_beam_request(request));
+      },
+      py::arg("file_name"), py::arg("request"),
+      "Write a beam request file with the C++ writer from a dict as "
+      "'read_beam_request' returns it. The digests are written as given.");
+  m.def(
+      "execute_beam_request",
+      [](BackgroundSpacetime& background_spacetime, Camera& camera,
+         const std::string& request_file,
+         const std::vector<std::string>& baseline_files,
+         const double target_radius, const size_t rank, const size_t num_ranks,
+         const std::string& background_id,
+         const std::optional<std::string>& output_file_name,
+         const std::optional<double> length_scale, const double stencil_scale,
+         const size_t max_stencil_retries, const double abs_tol,
+         const double rel_tol, const std::optional<double> escape_radius,
+         const double max_redshift, const double pole_tolerance,
+         const double grazing_tolerance, const size_t num_crossing_samples) {
+        initialize_kokkos(std::nullopt);
+        const auto [options, beam_options] = make_beam_options(
+            target_radius, length_scale, stencil_scale, max_stencil_retries,
+            abs_tol, rel_tol, escape_radius, max_redshift, pole_tolerance,
+            grazing_tolerance, num_crossing_samples);
+        const auto beams = execute_beam_request(
+            make_not_null(&background_spacetime), make_not_null(&camera), rank,
+            num_ranks, options, beam_options, read_beam_request(request_file),
+            baseline_files, background_id, output_file_name);
+        return py::make_tuple(beam_table_to_dict(beams.table),
+                              metadata_to_dict(beams.metadata));
+      },
+      py::arg("background_spacetime"), py::arg("camera"),
+      py::arg("request_file"), py::arg("baseline_files"),
+      py::arg("target_radius"), py::arg("rank") = 0, py::arg("num_ranks") = 1,
+      py::arg("background_id") = "", py::arg("output_file_name") = std::nullopt,
+      py::arg("length_scale") = std::nullopt,
+      py::arg("stencil_scale") = default_light_beam_options.stencil_scale,
+      py::arg("max_stencil_retries") =
+          default_light_beam_options.max_stencil_retries,
+      py::arg("abs_tol") = default_options.abs_tol,
+      py::arg("rel_tol") = default_options.rel_tol,
+      py::arg("escape_radius") = default_options.escape_radius,
+      py::arg("max_redshift") = default_options.max_redshift,
+      py::arg("pole_tolerance") = default_light_beam_options.pole_tolerance,
+      py::arg("grazing_tolerance") =
+          default_light_beam_options.grazing_tolerance,
+      py::arg("num_crossing_samples") =
+          default_light_beam_options.num_crossing_samples,
+      "Execute a beam request with the C++ consumer "
+      "('ray_tracing::execute_beam_request'): check the live configuration "
+      "and the baseline files, then trace the requested samples of this rank "
+      "as the request's batch. Returns (arrays, metadata) like "
+      "'trace_beams'.");
 }
 
 }  // namespace ray_tracing

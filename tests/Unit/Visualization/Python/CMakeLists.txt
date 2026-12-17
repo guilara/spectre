@@ -114,6 +114,12 @@ set(RENDER_BEAMS_DEPENDENCY None)
 if (TARGET Kokkos::kokkos)
   set(RENDER_BEAMS_DEPENDENCY PyRayTracer)
   spectre_add_python_bindings_test(
+    "Unit.Visualization.Python.BeamRefinement"
+    Test_BeamRefinement.py
+    "unit;visualization;python"
+    PyRayTracer
+    TIMEOUT 120)
+  spectre_add_python_bindings_test(
     "Unit.Visualization.Python.RenderBlackHole"
     Test_RenderBlackHole.py
     "unit;visualization;python"

@@ -23,14 +23,25 @@ import click
 import numpy as np
 from click.core import ParameterSource
 
+from spectre.Visualization.BeamRefinement import (
+    AnalyticBeamTracer,
+    BeamSet,
+    execute_plan,
+    load_beams,
+    plan_refinement,
+    read_plan,
+    resume_refinement,
+    summarize_plan,
+    trace_and_refine,
+    warn_escape_radius,
+    write_plan,
+)
 from spectre.Visualization.RenderBeams import (
     BeamImage,
+    check_beam_metadata,
     display_image,
-    merge_beams,
-    render_beam_files,
     render_beams,
     srgb_to_linear,
-    subdivision_samples,
 )
 
 try:
@@ -1032,8 +1043,9 @@ def render_black_hole_beams(
     'escape_radius' outward, which makes them 'Escaped'
     (`trace_beams(..., target_radius=escape_radius)`). Each pixel integrates
     the linear sky texture over its footprint (`render_beams`). Pixels on a
-    shadow edge request subdivision; each of up to 'refinements' rounds traces
-    the requested samples as a new batch and renders again.
+    shadow edge request subdivision; each of up to 'refinements' rounds plans
+    the missing samples (`BeamRefinement.plan_refinement`, the same rule and
+    sample IDs as '--resume-refinement') and traces them as a new batch.
 
     Arguments:
       mass, spin, camera, integration_time, escape_radius, num_threads: As in
@@ -1046,68 +1058,71 @@ def render_black_hole_beams(
 
     Returns: The `BeamImage` and the list of beam files written.
     """
-    _require_ray_tracer()
-    ray_tracer.initialize(num_threads=num_threads)
-    camera = replace(camera, mass=mass, spin=spin)
-    background = ray_tracer.KerrSchild(mass=mass, spin=[0.0, 0.0, spin])
-    tracer_camera = camera.make_camera(integration_time=integration_time)
-    file_names = []
-
-    def trace(batch, **samples):
-        file_name = None
-        if beam_file_prefix is not None:
-            file_name = beam_file_prefix + (
-                ".h5" if batch == 0 else f"_batch{batch}.h5"
-            )
-            file_names.append(file_name)
-        start = time.perf_counter()
-        table = ray_tracer.trace_beams(
-            background,
-            tracer_camera,
-            target_radius=escape_radius,
-            batch=batch,
-            output_file_name=file_name,
-            **samples,
-        )
-        logger.info(
-            f"Traced {len(table[0]['RayIndex'])} beams in batch {batch} in"
-            f" {time.perf_counter() - start:.1f} s"
-        )
-        return table
-
-    def render(table):
-        return render_beams(
-            *table,
-            sky=linear_sky_colors,
-            num_radial=quadrature[0],
-            num_azimuthal=quadrature[1],
-            sky_resolution=SKY_TEXTURE_RESOLUTION,
-        )
-
-    table = trace(0)
-    image = render(table)
-    for batch in range(1, refinements + 1):
-        if len(image.subdivision_requests) == 0:
-            break
-        ray_indices, pixel_offsets, sample_ids = subdivision_samples(
-            table[0], image.subdivision_requests, factor=subdivision_factor
-        )
-        logger.info(
-            f"Subdividing {len(image.subdivision_requests)} pixels on shadow"
-            f" edges into {subdivision_factor} x {subdivision_factor} samples"
-        )
-        table = merge_beams(
-            table,
-            trace(
-                batch,
-                ray_indices=ray_indices,
-                pixel_offsets=pixel_offsets,
-                sample_ids=sample_ids,
-            ),
-        )
-        image = render(table)
+    tracer = kerr_beam_tracer_factory(
+        mass=mass,
+        spin=spin,
+        camera=camera,
+        integration_time=integration_time,
+        escape_radius=escape_radius,
+        num_threads=num_threads,
+    )()
+    beam_set, file_names = trace_and_refine(
+        tracer,
+        refinements,
+        beam_file_prefix=beam_file_prefix,
+        factor=subdivision_factor,
+        log=logger,
+    )
+    image = render_beam_set(beam_set, quadrature)
     _log_beam_image(image)
     return image, file_names
+
+
+def kerr_beam_tracer_factory(
+    mass: float,
+    spin: float,
+    camera: CameraSetup,
+    integration_time: float,
+    escape_radius: float,
+    num_threads: Optional[int] = None,
+):
+    """A callable that constructs the `AnalyticBeamTracer` of '--beams'.
+
+    The beams are read out on the sphere of radius 'escape_radius'
+    (`trace_beams(..., target_radius=escape_radius)` without a separate
+    escape radius). Nothing is constructed until the callable is called, so
+    plans that need no tracing never initialize Kokkos or the background.
+    """
+
+    def make_tracer():
+        _require_ray_tracer()
+        ray_tracer.initialize(num_threads=num_threads)
+        background = ray_tracer.KerrSchild(mass=mass, spin=[0.0, 0.0, spin])
+        tracer_camera = replace(camera, mass=mass, spin=spin).make_camera(
+            integration_time=integration_time
+        )
+        return AnalyticBeamTracer(
+            background, tracer_camera, target_radius=escape_radius
+        )
+
+    return make_tracer
+
+
+def render_beam_set(
+    beam_set: BeamSet,
+    quadrature: Tuple[int, int] = (8, 16),
+    expected_fingerprint: Optional[str] = None,
+) -> BeamImage:
+    """Render beams against the linear sky texture without tracing."""
+    return render_beams(
+        beam_set.arrays,
+        beam_set.metadata,
+        sky=linear_sky_colors,
+        num_radial=quadrature[0],
+        num_azimuthal=quadrature[1],
+        expected_fingerprint=expected_fingerprint,
+        sky_resolution=SKY_TEXTURE_RESOLUTION,
+    )
 
 
 def _log_beam_image(image: BeamImage):
@@ -1165,6 +1180,139 @@ def save_beam_image(output_prefix: str, image: BeamImage, exposure: float):
         subdivision_requests=image.subdivision_requests,
         **{f"mask_{name}": mask for name, mask in image.masks.items()},
     )
+
+
+def _replay_command_line(replay_files, manifests) -> str:
+    return "spectre render-black-hole " + " ".join(
+        [f"--replay-beams {name}" for name in replay_files]
+        + [f"--beam-batch {name}" for name in manifests]
+    )
+
+
+def _resume_command(
+    baseline: BeamSet,
+    make_tracer,
+    output_prefix: str,
+    rounds: int,
+    num_ranks: int,
+    quadrature: Tuple[int, int],
+    exposure: float,
+    replay_files: Sequence[str],
+    manifests: Sequence[str],
+):
+    """'--resume-refinement': additional rounds, then render the union."""
+    for suffix in (".png", "_linear.npz"):
+        if os.path.exists(output_prefix + suffix):
+            raise click.ClickException(
+                f"The file '{output_prefix + suffix}' already exists. Resume"
+                " with a fresh '-o' so the earlier images stay available."
+            )
+    logger.info(
+        f"Resuming refinement: {rounds} additional round(s) on"
+        f" {baseline.num_rows} saved rows in batches {list(baseline.batches)},"
+        f" new batches under '{output_prefix}_beams_batch<k>' with"
+        f" {num_ranks} rank(s)"
+    )
+    warn_escape_radius(baseline.metadata, logger)
+    start = time.perf_counter()
+    try:
+        report = resume_refinement(
+            baseline,
+            rounds,
+            make_tracer,
+            output_prefix,
+            num_ranks=num_ranks,
+            log=logger,
+        )
+    except ValueError as error:
+        raise click.ClickException(str(error))
+    logger.info(
+        f"Stopped: {report.stopping_reason}. Traced"
+        f" {report.num_traced_samples} new samples in"
+        f" {report.num_trace_calls} rank-local 'trace_beams' calls"
+        f" ({report.num_probes} configuration checks without samples) in"
+        f" {time.perf_counter() - start:.1f} s. The merged frame has"
+        f" {report.final.num_rows} rows in batches"
+        f" {list(report.final.batches)}; {len(report.remaining_requests)}"
+        " parents still request subdivision."
+    )
+    image = render_beam_set(report.final, quadrature)
+    _log_beam_image(image)
+    save_beam_image(output_prefix, image, exposure)
+    save_sky_map(output_prefix + "_sky.png")
+    all_manifests = list(manifests) + list(report.manifests)
+    logger.info(
+        f"Wrote {output_prefix}.png (display), {output_prefix}_linear.npz"
+        f" (linear image and masks), {output_prefix}_sky.png (sky texture)"
+        + (
+            f" and the manifests {', '.join(report.manifests)}"
+            if report.manifests
+            else ""
+        )
+        + ". Replay with '"
+        + _replay_command_line(replay_files, all_manifests)
+        + "'."
+    )
+
+
+def _execute_request_command(
+    request_file: str,
+    baseline: BeamSet,
+    make_tracer,
+    output_prefix: str,
+    num_ranks: int,
+    rank: Optional[int],
+    replay_files: Sequence[str],
+    manifests: Sequence[str],
+):
+    """'--execute-request': trace a saved plan as a new batch."""
+    try:
+        plan = read_plan(request_file)
+    except (ValueError, KeyError, OSError) as error:
+        raise click.ClickException(str(error))
+    logger.info(
+        f"Request {request_file}: batch {plan.batch}, frame {plan.frame},"
+        f" {plan.num_requests} samples of {len(plan.eligible_parents)}"
+        f" parents, baseline batches {list(plan.baseline_batches)}"
+    )
+    warn_escape_radius(baseline.metadata, logger)
+    tracers = []
+
+    def counting_factory():
+        tracers.append(make_tracer())
+        return tracers[-1]
+
+    start = time.perf_counter()
+    try:
+        result = execute_plan(
+            plan,
+            baseline,
+            counting_factory,
+            output_prefix,
+            num_ranks=num_ranks,
+            ranks=None if rank is None else [rank],
+            log=logger,
+        )
+    except ValueError as error:
+        raise click.ClickException(str(error))
+    num_traced = sum(tracer.num_traced_samples for tracer in tracers)
+    num_calls = sum(tracer.num_trace_calls for tracer in tracers)
+    logger.info(
+        f"Status: {result.status}. Traced {num_traced} samples in {num_calls}"
+        " rank-local 'trace_beams' calls in"
+        f" {time.perf_counter() - start:.1f} s (traced ranks"
+        f" {list(result.traced_ranks)}, reused ranks"
+        f" {list(result.reused_ranks)}, missing ranks"
+        f" {list(result.missing_ranks)})."
+    )
+    if result.manifest is not None:
+        logger.info(
+            "Replay the union with '"
+            + _replay_command_line(
+                replay_files, list(manifests) + [result.manifest]
+            )
+            + "'."
+        )
 
 
 def _orbit_sky_rotations(
@@ -1252,6 +1400,56 @@ _REPLAY_CONFLICTS = [
     "frame_interval",
     "beam_refinements",
 ]
+# Options of the offline and resume workflows (see `BeamRefinement`)
+_RESUME_OPTIONS = [
+    "beam_batch",
+    "request_file",
+    "resume_rounds",
+    "beam_ranks",
+    "beam_rank",
+]
+# Options each beam mode can't be combined with. Modes are mutually
+# exclusive: '--beams' traces a fresh frame, '--replay-beams' alone renders
+# saved beams, and the other three read saved beams with '--replay-beams'.
+_MODE_CONFLICTS = {
+    "--beams": ["beam_fingerprint"] + _RESUME_OPTIONS,
+    "--replay-beams": (
+        _REPLAY_CONFLICTS
+        + ["request_file", "resume_rounds", "beam_ranks", "beam_rank"]
+    ),
+    "--plan-refinement": (
+        _REPLAY_CONFLICTS
+        + [
+            "force",
+            "quadrature",
+            "exposure",
+            "output_prefix",
+            "resume_rounds",
+            "beam_ranks",
+            "beam_rank",
+        ]
+    ),
+    "--resume-refinement": [
+        "supersample",
+        "num_frames",
+        "frame_interval",
+        "beam_refinements",
+        "force",
+        "request_file",
+        "beam_rank",
+    ],
+    "--execute-request": [
+        "supersample",
+        "num_frames",
+        "frame_interval",
+        "beam_refinements",
+        "force",
+        "request_file",
+        "resume_rounds",
+        "quadrature",
+        "exposure",
+    ],
+}
 
 
 @click.command(name="render-black-hole")
@@ -1507,7 +1705,23 @@ _REPLAY_CONFLICTS = [
         "the option for each file) without tracing. The camera, black hole "
         "and tracing parameters come from the files, so the options that "
         "set them can't be given. Writes '<prefix>.png' and "
-        "'<prefix>_linear.npz'."
+        "'<prefix>_linear.npz'. Also names the baseline files of "
+        "'--plan-refinement', '--resume-refinement' and '--execute-request'. "
+        "Changing only the sky, '--exposure', '--quadrature' or '-o' never "
+        "traces a ray."
+    ),
+)
+@click.option(
+    "--beam-batch",
+    type=click.Path(exists=True, dir_okay=False),
+    multiple=True,
+    metavar="MANIFEST",
+    help=(
+        "Add a completed refinement batch to the files of '--replay-beams' "
+        "by its manifest '<prefix>_beams_batch<k>.json' (written by "
+        "'--resume-refinement' or '--execute-request'). Its rank files are "
+        "checked against the SHA-256 in the manifest. Repeat for each batch. "
+        "Leave it out to render the original files alone."
     ),
 )
 @click.option(
@@ -1516,8 +1730,91 @@ _REPLAY_CONFLICTS = [
     default=1,
     show_default=True,
     help=(
-        "With '--beams': maximum number of rounds that subdivide pixels on "
-        "shadow edges into 3 x 3 samples."
+        "With '--beams' only: maximum number of rounds of a fresh run. Each "
+        "round subdivides the single-sample pixels on shadow edges into 3 x 3 "
+        "samples. To add rounds to saved beams, use '--resume-refinement' "
+        "with '--resume-rounds' instead."
+    ),
+)
+@click.option(
+    "--plan-refinement",
+    "plan_only",
+    is_flag=True,
+    help=(
+        "Dry run on the saved beams of '--replay-beams' (and '--beam-batch'):"
+        " validate them, evaluate the shadow-edge rule once, and report the "
+        "eligible parents, reused samples and missing launches. Doesn't "
+        "construct a background, trace or render. With '--request-file', "
+        "also write the plan for '--execute-request'."
+    ),
+)
+@click.option(
+    "--request-file",
+    type=click.Path(dir_okay=False),
+    help=(
+        "With '--plan-refinement': write the plan to this new H5 request file "
+        "(see 'spectre.Visualization.BeamRefinement' for the format)."
+    ),
+)
+@click.option(
+    "--resume-refinement",
+    "resume",
+    is_flag=True,
+    help=(
+        "Opt-in: run '--resume-rounds' additional rounds of shadow-edge "
+        "refinement on the saved beams of '--replay-beams' (and "
+        "'--beam-batch'), tracing only the missing samples, then render the "
+        "union. Give the same black hole, camera and tracing options as the "
+        "original '--beams' run: their configuration must reproduce the saved "
+        "fingerprint before anything is traced. New batches go to "
+        "'<prefix>_beams_batch<k>_rank<r>.h5' with the manifest "
+        "'<prefix>_beams_batch<k>.json'; the input files aren't modified. "
+        "Use a fresh '-o'."
+    ),
+)
+@click.option(
+    "--resume-rounds",
+    type=click.IntRange(min=0),
+    default=1,
+    show_default=True,
+    help=(
+        "With '--resume-refinement': number of additional rounds. Each round "
+        "evaluates the shadow-edge rule once on the merged frame and traces "
+        "its missing samples; it doesn't subdivide refined pixels again. "
+        "Zero only validates and renders."
+    ),
+)
+@click.option(
+    "--execute-request",
+    type=click.Path(exists=True, dir_okay=False),
+    metavar="H5FILE",
+    help=(
+        "Opt-in: trace the samples of a request file from "
+        "'--plan-refinement --request-file' as a new batch, after checking "
+        "it against the baseline files of '--replay-beams' (and "
+        "'--beam-batch') and the live configuration of the black hole, "
+        "camera and tracing options. Writes the batch like "
+        "'--resume-refinement' and doesn't render. A completed request does "
+        "nothing."
+    ),
+)
+@click.option(
+    "--beam-ranks",
+    type=click.IntRange(min=1),
+    default=1,
+    show_default=True,
+    help=(
+        "With '--resume-refinement' or '--execute-request': number of ranks "
+        "to split new batches into (one file per rank)."
+    ),
+)
+@click.option(
+    "--beam-rank",
+    type=click.IntRange(min=0),
+    help=(
+        "With '--execute-request': trace only this rank and stage it. "
+        "Execute again without '--beam-rank' to publish the batch once all "
+        "ranks are staged."
     ),
 )
 @click.option(
@@ -1571,6 +1868,14 @@ def render_black_hole_command(
     quadrature,
     exposure,
     beam_fingerprint,
+    beam_batch,
+    plan_only,
+    request_file,
+    resume,
+    resume_rounds,
+    execute_request,
+    beam_ranks,
+    beam_rank,
     **kwargs,
 ):
     """Render a Kerr black hole in front of a textured sky
@@ -1586,6 +1891,14 @@ def render_black_hole_command(
     With '--beams' each pixel integrates the sky over its light-beam
     footprint instead, and '--replay-beams' renders saved beams without
     tracing.
+
+    Beam modes (mutually exclusive): '--beams' traces a fresh frame with up
+    to '--beam-refinements' rounds. '--replay-beams' alone renders saved
+    beams. With '--replay-beams', '--plan-refinement' reports the next round
+    without tracing (and writes it with '--request-file'),
+    '--resume-refinement' traces '--resume-rounds' more rounds and renders,
+    and '--execute-request' traces a saved plan. Only '--beams',
+    '--resume-refinement' and '--execute-request' can integrate rays.
     """
     import matplotlib.pyplot as plt
 
@@ -1602,30 +1915,96 @@ def render_black_hole_command(
             parameter.opts[0] for parameter in given if parameter.name in names
         ]
 
-    if replay_beams:
-        if beams:
-            raise click.UsageError(
-                "Give either '--beams' or '--replay-beams', not both."
-            )
-        conflicting = given_options(_REPLAY_CONFLICTS)
+    if replay_beams and beams:
+        raise click.UsageError(
+            "Give either '--beams' or '--replay-beams', not both."
+        )
+    modes = [
+        name
+        for name, selected in (
+            ("--beams", beams),
+            ("--plan-refinement", plan_only),
+            ("--resume-refinement", resume),
+            ("--execute-request", execute_request is not None),
+        )
+        if selected
+    ]
+    if len(modes) > 1:
+        raise click.UsageError(
+            "Give only one of " + ", ".join(f"'{mode}'" for mode in modes) + "."
+        )
+    if modes and modes[0] != "--beams" and not replay_beams:
+        raise click.UsageError(
+            f"'{modes[0]}' needs the saved beam files of the frame with"
+            " '--replay-beams'."
+        )
+    if beam_batch and not replay_beams:
+        raise click.UsageError(
+            "'--beam-batch' adds batches to the files of '--replay-beams'."
+        )
+    mode = modes[0] if modes else ("--replay-beams" if replay_beams else None)
+    if mode is not None:
+        conflicting = given_options(_MODE_CONFLICTS[mode])
         if conflicting:
+            if mode == "--replay-beams":
+                reason = (
+                    "The beam files fix the camera, black hole and tracing"
+                    " parameters, so"
+                )
+            else:
+                reason = "These options don't apply:"
             raise click.UsageError(
-                "The beam files fix the camera, black hole and tracing"
-                " parameters, so '--replay-beams' can't be combined with "
+                f"{reason} '{mode}' can't be combined with "
                 + ", ".join(f"'{option}'" for option in conflicting)
                 + "."
             )
+    if beam_rank is not None and beam_rank >= beam_ranks:
+        raise click.BadParameter(
+            f"Must be less than '--beam-ranks' ({beam_ranks}).",
+            param_hint="'--beam-rank'",
+        )
+
+    def load_baseline():
         try:
-            image = render_beam_files(
-                replay_beams,
-                linear_sky_colors,
-                num_radial=quadrature[0],
-                num_azimuthal=quadrature[1],
-                expected_fingerprint=beam_fingerprint,
-                sky_resolution=SKY_TEXTURE_RESOLUTION,
+            beam_set = load_beams(replay_beams, manifests=beam_batch)
+            check_beam_metadata(
+                beam_set.metadata, expected_fingerprint=beam_fingerprint
             )
         except ValueError as error:
             raise click.ClickException(str(error))
+        for provenance in beam_set.provenance:
+            logger.info(
+                f"Input {provenance.path}: batch {provenance.batch}, rank"
+                f" {provenance.rank} of {provenance.num_ranks},"
+                f" {provenance.num_rows} rows"
+            )
+        return beam_set
+
+    if mode == "--plan-refinement":
+        baseline = load_baseline()
+        warn_escape_radius(baseline.metadata, logger)
+        try:
+            plan = plan_refinement(baseline)
+        except ValueError as error:
+            raise click.ClickException(str(error))
+        for line in summarize_plan(plan, baseline):
+            logger.info(line)
+        if plan.fingerprint is None:
+            logger.warning(
+                "The beams aren't reusable (CacheReusable 0), so they can"
+                " only be replayed, not refined."
+            )
+        if request_file is not None:
+            try:
+                write_plan(plan, request_file)
+            except ValueError as error:
+                raise click.ClickException(str(error))
+            logger.info(f"Wrote the request file {request_file}.")
+        logger.info("Dry run: nothing was traced or rendered.")
+        return
+    if mode == "--replay-beams":
+        baseline = load_baseline()
+        image = render_beam_set(baseline, quadrature)
         _log_beam_image(image)
         save_beam_image(output_prefix, image, exposure)
         save_sky_map(output_prefix + "_sky.png")
@@ -1636,9 +2015,19 @@ def render_black_hole_command(
         )
         return
     beam_only = given_options(
-        ["beam_refinements", "quadrature", "exposure", "beam_fingerprint"]
+        [
+            "beam_refinements",
+            "quadrature",
+            "exposure",
+            "beam_fingerprint",
+            "beam_batch",
+            "request_file",
+            "resume_rounds",
+            "beam_ranks",
+            "beam_rank",
+        ]
     )
-    if not beams and beam_only:
+    if mode is None and beam_only:
         raise click.UsageError(
             ", ".join(f"'{option}'" for option in beam_only)
             + " need '--beams' or '--replay-beams'."
@@ -1715,6 +2104,41 @@ def render_black_hole_command(
         )
     if velocity is not None:
         camera = replace(camera, velocity=tuple(velocity))
+    if mode in ("--resume-refinement", "--execute-request"):
+        # Constructed only if a sample must be traced. Its configuration is
+        # compared with the saved fingerprint before integrating.
+        make_tracer = kerr_beam_tracer_factory(
+            mass=mass,
+            spin=spin,
+            camera=camera,
+            integration_time=kwargs["integration_time"],
+            escape_radius=kwargs["escape_radius"],
+            num_threads=kwargs["num_threads"],
+        )
+        if mode == "--execute-request":
+            _execute_request_command(
+                execute_request,
+                load_baseline(),
+                make_tracer,
+                output_prefix,
+                beam_ranks,
+                beam_rank,
+                replay_beams,
+                beam_batch,
+            )
+            return
+        _resume_command(
+            load_baseline(),
+            make_tracer,
+            output_prefix,
+            resume_rounds,
+            beam_ranks,
+            quadrature,
+            exposure,
+            replay_beams,
+            beam_batch,
+        )
+        return
     if beams:
         beam_file_prefix = output_prefix + "_beams"
         for batch in range(beam_refinements + 1):

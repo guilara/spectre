@@ -514,6 +514,22 @@ BeamFrame trace_beams(
   return result;
 }
 
+BeamMetadata beam_metadata(
+    const gsl::not_null<BackgroundSpacetime*> background_spacetime_ptr,
+    const gsl::not_null<Camera*> camera_ptr, const size_t frame,
+    const TraceOptions& options, const LightBeamOptions& beam_options,
+    const std::string& background_id) {
+  auto& background_spacetime = *background_spacetime_ptr;
+  auto& camera = *camera_ptr;
+  // Same initialization as `trace_light_beams`, which sets the camera tetrad
+  background_spacetime.initialize(camera.time_bounds(frame));
+  camera.initialize(frame, background_spacetime);
+  auto metadata =
+      make_metadata(camera, frame, 0, 1, 0, options, beam_options, 0);
+  add_background(make_not_null(&metadata), background_spacetime, background_id);
+  return metadata;
+}
+
 void write_beams(const std::string& file_name, const size_t frame,
                  const BeamFrame& beams) {
   const auto& table = beams.table;

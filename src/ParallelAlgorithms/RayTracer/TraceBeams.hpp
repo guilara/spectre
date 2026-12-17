@@ -275,6 +275,23 @@ BeamFrame trace_beams(
     const std::optional<std::string>& output_file_name = std::nullopt,
     size_t batch = 0);
 
+/*!
+ * \brief The metadata that `trace_beams` writes for this configuration,
+ * without tracing anything.
+ *
+ * Initializes the background and the camera for the frame as `trace_beams`
+ * does, so the camera tetrad and the background identity are those of the
+ * live objects. The partition entries are those of a single rank without
+ * samples (`Rank` 0, `NumRanks` 1, `NumSamples` 0, `Batch` 0); they are not
+ * part of `beam_cache_key`. Use it to check that a live configuration matches
+ * saved beams before integrating.
+ */
+BeamMetadata beam_metadata(
+    gsl::not_null<BackgroundSpacetime*> background_spacetime_ptr,
+    gsl::not_null<Camera*> camera_ptr, size_t frame,
+    const TraceOptions& options, const LightBeamOptions& beam_options,
+    const std::string& background_id = "");
+
 /// Write a beam table and its metadata to the `h5::Dat` subfile
 /// `Beams/Frame<frame>` of the file (see `trace_beams`)
 void write_beams(const std::string& file_name, size_t frame,
