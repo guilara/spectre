@@ -8,12 +8,13 @@
 #include <exception>
 #include <limits>
 #include <optional>
+#include <vector>
 
 #include "ParallelAlgorithms/RayTracer/RayTracer.hpp"
 #include "Utilities/Gsl.hpp"
 
-/// Implementation details of the ray tracer shared by `trace_frame` and
-/// `trace_reference_beams`
+/// Implementation details of the ray tracer shared by `trace_frame`,
+/// `trace_reference_beams` and `trace_light_beams`
 namespace ray_tracing::RayTracer_detail {
 
 /// State of a ray: position (3), momentum (3) and redshift (1)
@@ -28,6 +29,68 @@ using Vars = std::array<double, num_vars>;
 /// the RHS at intermediate points of a step. All other termination conditions
 /// are checked after each step.
 struct BackgroundUnavailable : std::exception {};
+
+/// Number of entries of a light beam state: the ray state $Y$ followed by the
+/// two columns $W_1, W_2$, each with the layout of `Vars`
+constexpr size_t num_beam_vars = 3 * num_vars;
+
+/// State of a light beam $(Y, W_1, W_2)$ (see `trace_light_beams`)
+using BeamVars = std::array<double, num_beam_vars>;
+
+/// Thrown by the light beam RHS when the background spacetime is not available
+/// at a side of the centered stencil, even after shrinking it. The central ray
+/// may still be fine.
+struct BeamSideUnavailable : std::exception {};
+
+/// Parameters of the centered stencil of the light beam columns (see
+/// `numerical_column_rates`)
+struct StencilOptions {
+  /// Length $L_*$ that makes positions dimensionless
+  double length_scale = std::numeric_limits<double>::signaling_NaN();
+  /// Dimensionless stencil scale $\eta$
+  double stencil_scale = std::numeric_limits<double>::signaling_NaN();
+  /// Number of times the stencil is halved when the background is not
+  /// available at a side
+  size_t max_retries = 0;
+};
+
+/*!
+ * \brief RHS $F(t, Y)$ of the seven-state ray (`gr::geodesic_equation`), or
+ * `std::nullopt` if the background spacetime is not available at the position
+ * of the ray.
+ *
+ * The `block_order` is the interpolation cache of the background spacetime
+ * (see `BackgroundSpacetime::variables`).
+ */
+template <typename BackgroundSpacetime>
+std::optional<Vars> geodesic_rhs(
+    const BackgroundSpacetime& background_spacetime, const Vars& state,
+    double time, gsl::not_null<std::vector<size_t>*> block_order);
+
+/*!
+ * \brief Rate $\dot W$ of a column $W = (X^i, Q_i, U)$ of the light beam,
+ * approximated by a centered stencil on the seven-state RHS:
+ *
+ * \begin{equation}
+ *   \dot W \simeq \frac{F(t, Y + \epsilon W) - F(t, Y - \epsilon W)}{2
+ * \epsilon}
+ *   \text{.}
+ * \end{equation}
+ *
+ * The stencil size is $\epsilon = \eta / b$ with
+ * $b = \max(|X| / L_*, |Q|)$ (Euclidean norms), so the trial states differ
+ * from the center by at most $\eta L_*$ in position and $\eta$ in momentum.
+ * The trial states are not renormalized. If $b = 0$ the rate is zero, because
+ * $F$ doesn't depend on $L$. Each side of the stencil uses its own
+ * `side_block_orders` entry. If the background spacetime is not available at
+ * a side, $\epsilon$ is halved up to `StencilOptions::max_retries` times, and
+ * `std::nullopt` is returned if it is still not available.
+ */
+template <typename BackgroundSpacetime>
+std::optional<Vars> numerical_column_rates(
+    const BackgroundSpacetime& background_spacetime, const Vars& center,
+    const Vars& column, double time, const StencilOptions& stencil,
+    gsl::not_null<std::array<std::vector<size_t>, 2>*> side_block_orders);
 
 /// Search for the first outward crossing of the sphere $x \cdot x = R^2$ along
 /// a ray. The results are filled by `integrate_ray` if the ray crosses.
@@ -70,5 +133,29 @@ RayStatus integrate_ray(
     size_t trace_index,
     std::optional<gsl::not_null<CrossingSearch*>> crossing_search =
         std::nullopt);
+
+/*!
+ * \brief Integrate a light beam $(Y, W_1, W_2)$ backward or forward in one
+ * adaptive Dormand-Prince 5(4) solve with dense output.
+ *
+ * The central ray $Y$ evolves with `geodesic_rhs` and the columns with
+ * `numerical_column_rates`, evaluated at every stage. The error control is
+ * componentwise in scaled variables, in which the position blocks $X_A$ of the
+ * columns are divided by $L_*$. Stops like `integrate_ray` with a crossing
+ * search, so on output `beam` holds the (unscaled) state at the first outward
+ * crossing of the target sphere if there is one, with all entries evaluated on
+ * the same dense root. Traces are not recorded.
+ *
+ * Throws `BackgroundUnavailable` if the background spacetime is not available
+ * at the central ray, and `BeamSideUnavailable` if it is not available at a
+ * side of the stencil.
+ */
+template <typename BackgroundSpacetime>
+RayStatus integrate_light_beam(gsl::not_null<BeamVars*> beam, double start_time,
+                               double integration_time,
+                               const BackgroundSpacetime& background_spacetime,
+                               const TraceOptions& options,
+                               const StencilOptions& stencil,
+                               gsl::not_null<CrossingSearch*> crossing_search);
 
 }  // namespace ray_tracing::RayTracer_detail

@@ -10,6 +10,7 @@ from spectre.RayTracer import (
     BeamStatus,
     Camera,
     KerrSchild,
+    LightBeamStatus,
     Minkowski,
     OrthographicProjection,
     PerspectiveProjection,
@@ -19,6 +20,7 @@ from spectre.RayTracer import (
     is_initialized,
     num_threads,
     trace_frame,
+    trace_light_beams,
     trace_reference_beams,
 )
 
@@ -196,6 +198,127 @@ class TestRayTracer(unittest.TestCase):
         with self.assertRaisesRegex(Exception, "no angular beam"):
             trace_reference_beams(
                 Minkowski(), orthographic, [[1.0, 1.0]], target_radius=100.0
+            )
+
+    def test_light_beams_flat(self):
+        # Static camera in flat spacetime: S_A is the lifted camera axis, so
+        # S^T S = I
+        camera = self.make_beam_camera(
+            PerspectiveProjection(opening_angle=[60, 40]),
+            resolution=[5, 4],
+            center_rays=True,
+        )
+        pixel_indices = [[0.0, 1.0], [2.0, 1.5], [4.0, 2.0], [1.25, 0.5]]
+        beams = trace_light_beams(
+            Minkowski(),
+            camera,
+            pixel_indices,
+            target_radius=100.0,
+            abs_tol=1e-10,
+            rel_tol=1e-10,
+        )
+        self.assertEqual(len(beams), len(pixel_indices))
+        for beam in beams:
+            self.assertEqual(beam.status, LightBeamStatus.Valid)
+            self.assertEqual(beam.ray_status, RayStatus.Escaped)
+            npt.assert_allclose(beam.launch_energy, 1.0)
+            state = np.array(beam.crossing_state)
+            self.assertEqual(state.shape, (7,))
+            npt.assert_allclose(np.linalg.norm(state[:3]), 100.0, rtol=1e-10)
+            self.assertEqual(np.array(beam.columns).shape, (2, 7))
+            sphere_columns = np.array(beam.sphere_columns)
+            self.assertEqual(sphere_columns.shape, (2, 7))
+            # The projected columns are tangent to the target sphere
+            npt.assert_allclose(
+                sphere_columns[:, :3] @ state[:3], np.zeros(2), atol=1e-8
+            )
+            sky_jacobian = np.array(beam.sky_jacobian)
+            self.assertEqual(sky_jacobian.shape, (2, 3))
+            npt.assert_allclose(
+                sky_jacobian @ sky_jacobian.T, np.eye(2), atol=1e-9
+            )
+            npt.assert_allclose(beam.null_constraint, np.zeros(2), atol=1e-12)
+
+    def test_light_beams_kerr(self):
+        # Agrees with the five-ray reference
+        background = KerrSchild(mass=1.0, spin=[0.0, 0.0, 0.7])
+        camera = self.make_beam_camera(
+            PerspectiveProjection(opening_angle=[60, 60]),
+            resolution=[5, 5],
+            center_rays=True,
+        )
+        tolerances = dict(abs_tol=1e-10, rel_tol=1e-10)
+        (beam,) = trace_light_beams(
+            background, camera, [[4.0, 0.0]], target_radius=100.0, **tolerances
+        )
+        (reference,) = trace_reference_beams(
+            background, camera, [[4.0, 0.0]], target_radius=100.0, **tolerances
+        )
+        self.assertEqual(beam.status, LightBeamStatus.Valid)
+        self.assertEqual(reference.status, BeamStatus.Valid)
+        npt.assert_allclose(beam.launch_energy, reference.launch_energy)
+        npt.assert_allclose(
+            beam.sky_direction, reference.sky_direction, atol=1e-7
+        )
+        sky_jacobian = np.array(beam.sky_jacobian)
+        reference_jacobian = np.array(reference.sky_jacobian)
+        npt.assert_allclose(
+            sky_jacobian,
+            reference_jacobian,
+            atol=1e-6 * np.max(np.abs(reference_jacobian)),
+        )
+
+    def test_light_beams_flags(self):
+        camera = self.make_beam_camera(
+            SphericalProjection(angular_extent=[360, 180]),
+            resolution=[5, 5],
+            center_rays=False,
+        )
+        pole, regular = trace_light_beams(
+            Minkowski(), camera, [[2.0, 0.0], [2.0, 0.5]], target_radius=100.0
+        )
+        self.assertEqual(pole.status, LightBeamStatus.DegeneratePole)
+        self.assertTrue(np.all(np.isnan(pole.sky_jacobian)))
+        self.assertEqual(regular.status, LightBeamStatus.Valid)
+        # The escape radius stops the central ray before a farther target
+        outward_camera = Camera(
+            position=[30.0, 0.0, 0.0],
+            focus=[60.0, 0.0, 0.0],
+            up=[0.0, 0.0, 1.0],
+            projection=PerspectiveProjection(opening_angle=[10, 10]),
+            resolution=[1, 1],
+            center_rays=True,
+            start_time=0.0,
+            interval=0.0,
+            num_frames=1,
+            integration_time=5000.0,
+        )
+        (missing,) = trace_light_beams(
+            Minkowski(),
+            outward_camera,
+            [[0.0, 0.0]],
+            target_radius=1000.0,
+            escape_radius=50.0,
+        )
+        self.assertEqual(missing.status, LightBeamStatus.Missing)
+        self.assertEqual(missing.ray_status, RayStatus.Escaped)
+        self.assertTrue(np.isnan(missing.crossing_time))
+        orthographic = self.make_beam_camera(
+            OrthographicProjection(extent=[2.0, 2.0]),
+            resolution=[3, 3],
+            center_rays=True,
+        )
+        with self.assertRaisesRegex(Exception, "no angular beam"):
+            trace_light_beams(
+                Minkowski(), orthographic, [[1.0, 1.0]], target_radius=100.0
+            )
+        with self.assertRaisesRegex(Exception, "length scale"):
+            trace_light_beams(
+                Minkowski(),
+                camera,
+                [[2.0, 0.5]],
+                target_radius=100.0,
+                length_scale=0.0,
             )
 
     def test_orthographic_projection(self):

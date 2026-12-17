@@ -13,6 +13,7 @@ spectre_target_sources(
   ${LIBRARY}
   PRIVATE
   IntegrateRay.cpp
+  LightBeams.cpp
   RayTracer.cpp
   ReferenceBeams.cpp
   )
@@ -22,6 +23,7 @@ spectre_target_headers(
   INCLUDE_DIRECTORY ${CMAKE_SOURCE_DIR}/src
   HEADERS
   IntegrateRay.hpp
+  LightBeams.hpp
   RayTracer.hpp
   ReferenceBeams.hpp
   Tags.hpp

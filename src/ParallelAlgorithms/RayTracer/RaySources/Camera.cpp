@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <memory>
 #include <pup.h>
@@ -347,6 +348,22 @@ double Camera::launch_energy(
     const std::array<double, 3>& rest_frame_direction) const {
   // k^0 = u^0 - nu^0
   return lapse_ * (get<0>(four_velocity_) - get<0>(lift(rest_frame_direction)));
+}
+
+tnsr::i<double, 3> Camera::launch_variation(
+    const std::array<double, 3>& rest_frame_direction,
+    const std::array<double, 3>& rest_frame_tangent) const {
+  const auto momentum = launch_momentum(rest_frame_direction);
+  const double energy = launch_energy(rest_frame_direction);
+  const auto tangent = lift(rest_frame_tangent);
+  const auto tangent_lower = raise_or_lower_index(tangent, spacetime_metric_);
+  tnsr::i<double, 3> result{};
+  for (size_t i = 0; i < 3; ++i) {
+    result.get(i) = (-tangent_lower.get(i + 1) +
+                     momentum.get(i) * lapse_ * get<0>(tangent)) /
+                    energy;
+  }
+  return result;
 }
 
 tuples::tagged_tuple_from_typelist<typename Camera::tags> Camera::operator()(

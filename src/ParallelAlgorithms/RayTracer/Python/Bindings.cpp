@@ -13,6 +13,7 @@
 
 #include "DataStructures/Tensor/Tensor.hpp"
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/Factory.hpp"
+#include "ParallelAlgorithms/RayTracer/LightBeams.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/Factory.hpp"
 #include "ParallelAlgorithms/RayTracer/RayTracer.hpp"
 #include "ParallelAlgorithms/RayTracer/ReferenceBeams.hpp"
@@ -282,6 +283,85 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
       "'target_radius', and differences the sky directions there. Returns a "
       "list of ReferenceBeam, one per pixel. Raises for orthographic "
       "cameras.");
+  py::enum_<LightBeamStatus>(m, "LightBeamStatus", "Outcome of a light beam")
+      .value("Valid", LightBeamStatus::Valid)
+      .value("DegeneratePole", LightBeamStatus::DegeneratePole)
+      .value("Missing", LightBeamStatus::Missing)
+      .value("Ambiguous", LightBeamStatus::Ambiguous)
+      .value("Grazing", LightBeamStatus::Grazing)
+      .value("Unavailable", LightBeamStatus::Unavailable);
+  py::class_<LightBeam>(
+      m, "LightBeam",
+      "Result of a light beam at one pixel. The states are ordered (X, Y, Z, "
+      "Px, Py, Pz, L). 'columns[A]' are the equal-time variations W_A of the "
+      "state along the camera axes c_A at the crossing, 'sphere_columns[A]' "
+      "the variations W*_A projected onto the target sphere, and "
+      "'sky_jacobian[A]' the columns S_A of the derivative of the Cartesian "
+      "sky direction. Entries that weren't computed are NaN.")
+      .def_readonly("status", &LightBeam::status)
+      .def_readonly("ray_status", &LightBeam::ray_status)
+      .def_readonly("screen", &LightBeam::screen)
+      .def_readonly("launch_energy", &LightBeam::launch_energy)
+      .def_readonly("crossing_time", &LightBeam::crossing_time)
+      .def_readonly("crossing_state", &LightBeam::crossing_state)
+      .def_readonly("columns", &LightBeam::columns)
+      .def_readonly("sphere_columns", &LightBeam::sphere_columns)
+      .def_readonly("sky_direction", &LightBeam::sky_direction)
+      .def_readonly("sky_jacobian", &LightBeam::sky_jacobian)
+      .def_readonly("null_constraint", &LightBeam::null_constraint);
+  const LightBeamOptions default_light_beam_options{};
+  m.def(
+      "trace_light_beams",
+      [](BackgroundSpacetime& background_spacetime, Camera& camera,
+         const std::vector<std::array<double, 2>>& pixel_indices,
+         const double target_radius, const size_t frame,
+         const std::optional<double> length_scale, const double stencil_scale,
+         const size_t max_stencil_retries, const double abs_tol,
+         const double rel_tol, const std::optional<double> escape_radius,
+         const double max_redshift, const double pole_tolerance,
+         const double grazing_tolerance, const size_t num_crossing_samples) {
+        initialize_kokkos(std::nullopt);
+        const TraceOptions options{.abs_tol = abs_tol,
+                                   .rel_tol = rel_tol,
+                                   .escape_radius = escape_radius,
+                                   .max_redshift = max_redshift};
+        const LightBeamOptions beam_options{
+            .target_radius = target_radius,
+            .length_scale = length_scale.value_or(target_radius),
+            .stencil_scale = stencil_scale,
+            .max_stencil_retries = max_stencil_retries,
+            .pole_tolerance = pole_tolerance,
+            .grazing_tolerance = grazing_tolerance,
+            .num_crossing_samples = num_crossing_samples};
+        return trace_light_beams(make_not_null(&background_spacetime),
+                                 make_not_null(&camera), frame, pixel_indices,
+                                 options, beam_options);
+      },
+      py::arg("background_spacetime"), py::arg("camera"),
+      py::arg("pixel_indices"), py::arg("target_radius"), py::arg("frame") = 0,
+      py::arg("length_scale") = std::nullopt,
+      py::arg("stencil_scale") = default_light_beam_options.stencil_scale,
+      py::arg("max_stencil_retries") =
+          default_light_beam_options.max_stencil_retries,
+      py::arg("abs_tol") = default_options.abs_tol,
+      py::arg("rel_tol") = default_options.rel_tol,
+      py::arg("escape_radius") = default_options.escape_radius,
+      py::arg("max_redshift") = default_options.max_redshift,
+      py::arg("pole_tolerance") = default_light_beam_options.pole_tolerance,
+      py::arg("grazing_tolerance") =
+          default_light_beam_options.grazing_tolerance,
+      py::arg("num_crossing_samples") =
+          default_light_beam_options.num_crossing_samples,
+      "Trace light beams at the given (possibly fractional) pixel indices "
+      "[i_right, i_down] of a perspective or spherical camera. Each beam "
+      "integrates the central ray together with its variations along the two "
+      "camera axes (evaluated with a centered stencil of scale "
+      "'stencil_scale' on the ray equations) backward to the first outward "
+      "crossing of the sphere of radius 'target_radius', and reads out the "
+      "derivative of the sky direction there. 'length_scale' makes positions "
+      "dimensionless in the stencil and the error control and defaults to "
+      "'target_radius'. Returns a list of LightBeam, one per pixel. Raises "
+      "for orthographic cameras.");
 }
 
 }  // namespace ray_tracing

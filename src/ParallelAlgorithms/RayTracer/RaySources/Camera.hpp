@@ -437,6 +437,28 @@ class Camera : public RaySource {
   /// unit energy measured by the camera.
   double launch_energy(const std::array<double, 3>& rest_frame_direction) const;
 
+  /*!
+   * \brief Variation $Q_i = \delta \Pi_i$ of the launch momentum when the
+   * outward direction $\nu$ rotates toward the tangent $c$ (camera rest-frame
+   * components), i.e. $\delta \nu = c$ with $c \perp \nu$.
+   *
+   * With $k = u - \nu$ and both vectors lifted through the tetrad,
+   * $\delta k = -c$, so
+   *
+   * \begin{align}
+   *   c_i &= g_{i\mu} c^\mu = \gamma_{ij} (c^j + \beta^j c^0) \text{,} \\
+   *   Q_i &= (-c_i + \Pi_i \alpha c^0) / E \text{,}
+   * \end{align}
+   *
+   * where $\Pi_i$ is `launch_momentum(rest_frame_direction)` and
+   * $E = \alpha k^0$ is `launch_energy(rest_frame_direction)`. The camera
+   * measures unit energy for every direction, so the variation of
+   * $\ln(E / E_c)$ vanishes at launch.
+   */
+  tnsr::i<double, 3> launch_variation(
+      const std::array<double, 3>& rest_frame_direction,
+      const std::array<double, 3>& rest_frame_tangent) const;
+
   tuples::tagged_tuple_from_typelist<tags> operator()(
       size_t ray_index,
       const BackgroundSpacetime& background_spacetime) const override;
