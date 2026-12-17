@@ -18,11 +18,15 @@ from spectre.Visualization.RenderBlackHole import (
     CameraSetup,
     downsample,
     equatorial_orbit_velocity,
+    four_velocity_time_component,
     kerr_schild_azimuth_offset,
     render_black_hole,
     render_black_hole_command,
     render_flat,
+    render_frame,
     render_sky_map,
+    rigid_rotation_angular_velocity,
+    rotate_about_z,
     save_camera_sky,
     save_sky_map,
     sky_colors,
@@ -622,6 +626,159 @@ class TestRenderBlackHole(unittest.TestCase):
         # All pixels but those under the axes frame
         self.assertTrue(np.all(matches[1:-1, 1:-1]))
 
+    def test_four_velocity_and_rotation(self):
+        for mass, spin in [(1.0, 0.0), (1.0, 0.9), (2.0, -0.5)]:
+            a = spin * mass
+            for r in np.array([4.0, 7.0, 20.0]) * mass:
+                camera = CameraSetup(
+                    distance=r,
+                    inclination=90.0,
+                    resolution=(4, 4),
+                    mass=mass,
+                    spin=spin,
+                )
+                position = camera.geometry()[0]
+                # Circular equatorial orbits (Bardeen, Press & Teukolsky)
+                for prograde in [True, False]:
+                    velocity = equatorial_orbit_velocity(
+                        mass, spin, position, prograde
+                    )
+                    omega = rigid_rotation_angular_velocity(position, velocity)
+                    sign = np.sign(omega)
+                    npt.assert_allclose(
+                        omega,
+                        sign
+                        * np.sqrt(mass)
+                        / (r**1.5 + sign * a * np.sqrt(mass)),
+                    )
+                    npt.assert_allclose(
+                        four_velocity_time_component(
+                            mass, spin, position, velocity
+                        ),
+                        (r**1.5 + sign * a * np.sqrt(mass))
+                        / r**0.75
+                        / np.sqrt(
+                            r**1.5
+                            - 3.0 * mass * np.sqrt(r)
+                            + 2.0 * sign * a * np.sqrt(mass)
+                        ),
+                    )
+                # The ZAMO has u^t = 1 / alpha_BL = sqrt(A / (Sigma Delta))
+                velocity = zamo_velocity(mass, spin, position)
+                delta = r**2 - 2.0 * mass * r + a**2
+                big_a = (r**2 + a**2) ** 2 - a**2 * delta
+                npt.assert_allclose(
+                    four_velocity_time_component(
+                        mass, spin, position, velocity
+                    ),
+                    np.sqrt(big_a / (r**2 * delta)),
+                )
+        # A static camera in Schwarzschild
+        npt.assert_allclose(
+            four_velocity_time_component(1.0, 0.0, [0.0, 6.0, 0.0], [0.0] * 3),
+            1.0 / np.sqrt(1.0 - 2.0 / 6.0),
+        )
+        with self.assertRaisesRegex(ValueError, "not timelike"):
+            four_velocity_time_component(1.0, 0.0, [3.0, 0, 0], [0, 0.9, 0])
+        # Rigid rotation about z, or not
+        self.assertIsNone(
+            rigid_rotation_angular_velocity([3.0, 1.0, 2.0], [0.1, 0.0, 0.0])
+        )
+        self.assertIsNone(
+            rigid_rotation_angular_velocity([3.0, 1.0, 0.0], [-0.1, 0.3, 0.01])
+        )
+        npt.assert_allclose(
+            rigid_rotation_angular_velocity([3.0, 1.0, 2.0], [-0.1, 0.3, 0.0]),
+            0.1,
+        )
+        self.assertEqual(
+            rigid_rotation_angular_velocity([0.0, 0.0, 5.0], [0.0] * 3), 0.0
+        )
+        self.assertIsNone(
+            rigid_rotation_angular_velocity([0.0, 0.0, 5.0], [0.1, 0.0, 0.0])
+        )
+        npt.assert_allclose(
+            rotate_about_z(np.array([[1.0, 2.0, 3.0]]), np.pi / 2),
+            [[-2.0, 1.0, 3.0]],
+        )
+
+    def test_orbit_frames(self):
+        # The image of an orbiting camera at time t, rendered from the rays
+        # traced at t = 0 with the sky rotated by Omega t, matches the image
+        # traced at the camera's position at time t
+        mass, spin = 1.0, 0.6
+        sky_rotation = 0.4
+        for bl_radial_direction in [False, True]:
+            cameras = []
+            for azimuth in [30.0, 30.0 + np.degrees(sky_rotation)]:
+                camera = CameraSetup(
+                    distance=8.0,
+                    inclination=90.0,
+                    resolution=(24, 12),
+                    projection="spherical",
+                    azimuth=azimuth,
+                    bl_radial_direction=bl_radial_direction,
+                    mass=mass,
+                    spin=spin,
+                )
+                velocity = equatorial_orbit_velocity(
+                    mass, spin, camera.geometry()[0]
+                )
+                cameras.append(replace(camera, velocity=tuple(velocity)))
+            traced = [
+                render_black_hole(
+                    mass, spin, camera, supersample=2, escape_radius=60.0
+                )
+                for camera in cameras
+            ]
+            frame = render_frame(
+                traced[0]["results"],
+                traced[0]["statuses"],
+                cameras[0],
+                supersample=2,
+                sky_rotation=sky_rotation,
+            )
+            # Same statuses, and rotated escape directions
+            statuses = [output["statuses"] for output in traced]
+            self.assertGreater(np.mean(statuses[0] == statuses[1]), 0.99)
+            escaped = (statuses[0] == int(ray_tracer.RayStatus.Escaped)) & (
+                statuses[1] == int(ray_tracer.RayStatus.Escaped)
+            )
+            directions = [
+                -output["results"][escaped, 3:6]
+                / np.linalg.norm(
+                    output["results"][escaped, 3:6], axis=1, keepdims=True
+                )
+                for output in traced
+            ]
+            close = np.all(
+                np.abs(
+                    rotate_about_z(directions[0], sky_rotation) - directions[1]
+                )
+                < 1e-4,
+                axis=1,
+            )
+            self.assertGreater(np.mean(close), 0.99)
+            # Same images, up to a few pixels near critical curves
+            for key in ["image", "flat_image"]:
+                same_pixels = np.all(
+                    np.abs(frame[key] - traced[1][key]) < 1e-3, axis=-1
+                )
+                self.assertGreater(np.mean(same_pixels), 0.97, msg=key)
+            # Without the rotation the images differ
+            self.assertLess(
+                np.mean(
+                    np.all(
+                        np.abs(
+                            traced[0]["flat_image"] - traced[1]["flat_image"]
+                        )
+                        < 1e-3,
+                        axis=-1,
+                    )
+                ),
+                0.9,
+            )
+
     def test_cli(self):
         runner = CliRunner()
         output_prefix = os.path.join(self.test_dir, "BlackHole")
@@ -710,6 +867,49 @@ class TestRenderBlackHole(unittest.TestCase):
         )
         self.assertNotEqual(result.exit_code, 0)
         self.assertIn("not both", result.output)
+        # Frames of an orbiting camera from one trace
+        frames_prefix = os.path.join(self.test_dir, "Orbit")
+        frame_args = [
+            arg if arg != output_prefix else frames_prefix for arg in args
+        ]
+        result = runner.invoke(
+            render_black_hole_command,
+            frame_args
+            + ["--observer", "equatorial-orbit", "--num-frames", "3"],
+            catch_exceptions=False,
+        )
+        self.assertEqual(result.exit_code, 0, msg=result.output)
+        for frame in range(3):
+            for name in ["frame", "flat_frame"]:
+                file_name = f"{frames_prefix}_{name}{frame:04d}.png"
+                self.assertTrue(os.path.exists(file_name), file_name)
+        self.assertFalse(os.path.exists(frames_prefix + ".png"))
+        result = runner.invoke(
+            render_black_hole_command,
+            frame_args
+            + ["--force", "--observer", "zamo", "--inclination", "60"]
+            + ["-N", "2", "--frame-interval", "5"],
+            catch_exceptions=False,
+        )
+        self.assertEqual(result.exit_code, 0, msg=result.output)
+        # Only cameras rotating about the spin axis
+        result = runner.invoke(
+            render_black_hole_command,
+            frame_args + ["--force", "--velocity", "0", "0", "0.1", "-N", "2"],
+        )
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("rotation symmetry", result.output)
+        result = runner.invoke(
+            render_black_hole_command, frame_args + ["--force", "-N", "2"]
+        )
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("would be the same", result.output)
+        result = runner.invoke(
+            render_black_hole_command,
+            frame_args + ["--force", "--frame-interval", "1"],
+        )
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("--num-frames", result.output)
         # Equatorial orbits need an inclination of 90 degrees
         for inclination in ["60", "89.9", "270"]:
             result = runner.invoke(

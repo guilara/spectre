@@ -476,7 +476,20 @@ def render_sky_map(width: int = 1024):
     return sky_colors_from_angles(theta, phi)
 
 
-def render_rays(results, statuses, resolution):
+def rotate_about_z(vectors, angle: float):
+    """Rotate vectors (N x 3) counterclockwise about the z axis by 'angle'."""
+    cos, sin = np.cos(angle), np.sin(angle)
+    return np.stack(
+        [
+            cos * vectors[:, 0] - sin * vectors[:, 1],
+            sin * vectors[:, 0] + cos * vectors[:, 1],
+            vectors[:, 2],
+        ],
+        axis=-1,
+    )
+
+
+def render_rays(results, statuses, resolution, sky_rotation: float = 0.0):
     """Image of the traced rays, shape (ny, nx, 3).
 
     Captured rays are black, escaped rays show the sky, others are mid-gray.
@@ -486,6 +499,10 @@ def render_rays(results, statuses, resolution):
     stopped avoids rings from the integrator's step size: a ray stops anywhere
     within one step beyond the escape radius. The bending that remains beyond
     the escape radius R is ~M/R.
+
+    The escape directions are rotated about z by 'sky_rotation' (radians)
+    before looking up the sky. That is the image of the camera rotated by
+    the same angle about the spin axis (see `render_frame`).
     """
     _require_ray_tracer()
     nx, ny = resolution
@@ -493,14 +510,131 @@ def render_rays(results, statuses, resolution):
     captured = statuses == int(ray_tracer.RayStatus.Captured)
     escaped = statuses == int(ray_tracer.RayStatus.Escaped)
     colors[captured] = 0.0
-    colors[escaped] = sky_colors(-results[escaped, 3:6])
+    colors[escaped] = sky_colors(
+        rotate_about_z(-results[escaped, 3:6], sky_rotation)
+    )
     return colors.reshape(ny, nx, 3)
 
 
-def render_flat(camera: CameraSetup):
-    """Image of the sky as the camera sees it without the black hole."""
+def render_flat(camera: CameraSetup, sky_rotation: float = 0.0):
+    """Image of the sky as the camera sees it without the black hole.
+
+    The view directions are rotated about z by 'sky_rotation' (radians), as in
+    `render_rays`.
+    """
     nx, ny = camera.resolution
-    return sky_colors(camera.flat_space_view_directions()).reshape(ny, nx, 3)
+    directions = rotate_about_z(
+        camera.flat_space_view_directions(), sky_rotation
+    )
+    return sky_colors(directions).reshape(ny, nx, 3)
+
+
+def render_frame(
+    results,
+    statuses,
+    camera: CameraSetup,
+    supersample: int = 1,
+    sky_rotation: float = 0.0,
+):
+    """The lensed and flat images from traced rays, with the sky rotated.
+
+    Kerr spacetime is invariant under time translations combined with
+    rotations about the spin axis. So a camera whose four-velocity is
+    proportional to d/dt + Omega d/dphi, i.e. that moves with the coordinate
+    velocity Omega (-y, x, 0) (a circular equatorial orbit, a ZAMO, or a
+    camera at rest), sees at coordinate time t the image at t = 0 mapped by
+    that symmetry: every ray is rotated about z by Omega t, keeps its status
+    and redshift, and leaves toward the sky at the azimuth shifted by
+    Omega t. The sky is fixed at infinity, so the image at time t is the one
+    at t = 0 with the escape directions rotated by 'sky_rotation' = Omega t.
+    The camera frames of `CameraSetup` rotate with the camera, so this holds
+    for both.
+
+    Arguments:
+      results, statuses: The traced rays of the camera at t = 0 on the grid
+        'supersample' times finer than the camera's resolution.
+      camera: The camera at t = 0 at the output resolution, with its mass and
+        spin set.
+      supersample: Rays per pixel in each direction.
+      sky_rotation: Rotation angle of the sky directions about z in radians.
+
+    Returns: The 'image' and 'flat_image' (ny x nx x 3).
+    """
+    fine_camera = replace(
+        camera, resolution=tuple(supersample * n for n in camera.resolution)
+    )
+    return {
+        "image": downsample(
+            render_rays(
+                results, statuses, fine_camera.resolution, sky_rotation
+            ),
+            supersample,
+        ),
+        "flat_image": downsample(
+            render_flat(fine_camera, sky_rotation), supersample
+        ),
+    }
+
+
+def rigid_rotation_angular_velocity(
+    position: Sequence[float], velocity: Sequence[float]
+) -> Optional[float]:
+    """Angular velocity Omega if velocity = Omega (-y, x, 0), else None.
+
+    A camera at rest (zero velocity) has Omega = 0, also on the z axis.
+    """
+    position = np.asarray(position, dtype=float)
+    velocity = np.asarray(velocity, dtype=float)
+    rotation_direction = np.array([-position[1], position[0], 0.0])
+    norm_squared = rotation_direction @ rotation_direction
+    if norm_squared == 0.0:
+        return 0.0 if np.all(velocity == 0.0) else None
+    omega = (velocity @ rotation_direction) / norm_squared
+    tolerance = 1e-10 * max(1.0, np.linalg.norm(velocity))
+    if np.linalg.norm(velocity - omega * rotation_direction) > tolerance:
+        return None
+    return omega
+
+
+def four_velocity_time_component(
+    mass: float,
+    spin: float,
+    position: Sequence[float],
+    velocity: Sequence[float],
+) -> float:
+    """u^t = dt/dtau of a camera with the given coordinate velocity.
+
+    The four-velocity is u = u^t (1, velocity) with g(u, u) = -1, where g is
+    the Kerr-Schild metric g_ab = eta_ab + 2 H l_a l_b of
+    `gr::Solutions::KerrSchild` with spin chi along z. Kerr-Schild and
+    Boyer-Lindquist time differ by a function of r, so for a camera at fixed
+    r this is also dt_BL/dtau.
+    """
+    a = spin * mass
+    x, y, z = position
+    velocity = np.asarray(velocity, dtype=float)
+    radius_squared = x**2 + y**2 + z**2
+    r_squared = 0.5 * (radius_squared - a**2) + np.sqrt(
+        0.25 * (radius_squared - a**2) ** 2 + a**2 * z**2
+    )
+    r = np.sqrt(r_squared)
+    h = mass * r**3 / (r**4 + a**2 * z**2)
+    l_spatial = np.array(
+        [
+            (r * x + a * y) / (r_squared + a**2),
+            (r * y - a * x) / (r_squared + a**2),
+            z / r,
+        ]
+    )
+    norm = (
+        -1.0 + velocity @ velocity + 2.0 * h * (1.0 + l_spatial @ velocity) ** 2
+    )
+    if norm >= 0.0:
+        raise ValueError(
+            f"The camera velocity {_fmt(velocity)} at {_fmt(position)} is not"
+            " timelike."
+        )
+    return 1.0 / np.sqrt(-norm)
 
 
 def downsample(image, factor: int):
@@ -847,16 +981,55 @@ def render_black_hole(
             " are mid-gray in the image. Consider a longer integration time."
         )
 
-    output = {
-        "results": results,
-        "statuses": statuses,
-        "image": downsample(
-            render_rays(results, statuses, fine_camera.resolution),
-            supersample,
-        ),
-        "flat_image": downsample(render_flat(fine_camera), supersample),
-    }
+    output = {"results": results, "statuses": statuses}
+    output.update(render_frame(results, statuses, camera, supersample))
     return output
+
+
+def _orbit_sky_rotations(
+    mass: float,
+    spin: float,
+    camera: CameraSetup,
+    num_frames: int,
+    frame_interval: Optional[float],
+):
+    """Sky rotation angles Omega t_n of the frames of a rotating camera."""
+    position = replace(camera, mass=mass, spin=spin).geometry()[0]
+    omega = rigid_rotation_angular_velocity(position, camera.velocity)
+    if omega is None:
+        raise click.BadParameter(
+            "More than one frame needs a camera that moves along the rotation"
+            " symmetry of the black hole, with coordinate velocity"
+            f" Omega (-y, x, 0) at its position {_fmt(position)}, e.g. an"
+            f" '--observer', but its velocity is {_fmt(camera.velocity)}.",
+            param_hint="'--num-frames'",
+        )
+    if omega == 0.0:
+        raise click.BadParameter(
+            "The camera does not rotate about the spin axis, so all frames"
+            " would be the same.",
+            param_hint="'--num-frames'",
+        )
+    try:
+        u_t = four_velocity_time_component(
+            mass, spin, position, camera.velocity
+        )
+    except ValueError as error:
+        raise click.BadParameter(str(error), param_hint="'--velocity'")
+    period = 2.0 * np.pi / abs(omega)
+    if frame_interval is None:
+        coordinate_interval = period / num_frames
+    else:
+        coordinate_interval = u_t * frame_interval
+    logger.info(
+        "Camera rotates about the spin axis with Omega = d(phi)/dt ="
+        f" {omega:.6g}, u^t = dt/d(tau) = {u_t:.6g}: period"
+        f" {period:.6g} in coordinate time, {period / u_t:.6g} in proper"
+        f" time. {num_frames} frames {coordinate_interval / u_t:.6g} apart in"
+        f" proper time ({coordinate_interval:.6g} in coordinate time,"
+        f" {np.degrees(omega * coordinate_interval):.4g} deg of azimuth)."
+    )
+    return [omega * coordinate_interval * n for n in range(num_frames)]
 
 
 def _check_velocity(ctx, param, value):
@@ -1078,6 +1251,31 @@ def _check_angular_extent(ctx, param, value):
     ),
 )
 @click.option(
+    "--num-frames",
+    "-N",
+    type=click.IntRange(min=1),
+    default=1,
+    show_default=True,
+    help=(
+        "Number of frames of a camera moving along the rotation symmetry of "
+        "the black hole, i.e. with coordinate velocity Omega (-y, x, 0): an "
+        "'--observer' or a matching '--velocity'. The rays are traced once; "
+        "frame n shows the sky rotated by Omega t_n about the spin axis, "
+        "which is exact for such a camera. With more than one frame the "
+        "images are '<prefix>_frame<n>.png' and '<prefix>_flat_frame<n>.png' "
+        "instead of '<prefix>.png' and '<prefix>_flat.png'."
+    ),
+)
+@click.option(
+    "--frame-interval",
+    type=click.FloatRange(min=0.0, min_open=True),
+    show_default="one period / num-frames",
+    help=(
+        "Proper time of the camera between frames. The default spreads the "
+        "frames over one period 2 pi / |Omega|, so the frames loop."
+    ),
+)
+@click.option(
     "--force",
     is_flag=True,
     help="Overwrite the H5 file if it exists.",
@@ -1096,6 +1294,8 @@ def render_black_hole_command(
     angular_extent,
     resolution,
     output_prefix,
+    num_frames,
+    frame_interval,
     force,
     **kwargs,
 ):
@@ -1166,6 +1366,14 @@ def render_black_hole_command(
         )
     if velocity is not None:
         camera = replace(camera, velocity=tuple(velocity))
+    if num_frames > 1:
+        sky_rotations = _orbit_sky_rotations(
+            mass, spin, camera, num_frames, frame_interval
+        )
+    elif frame_interval is not None:
+        raise click.UsageError(
+            "'--frame-interval' needs '--num-frames' larger than 1."
+        )
     h5_file = output_prefix + ".h5"
     if os.path.exists(h5_file):
         if not force:
@@ -1177,20 +1385,61 @@ def render_black_hole_command(
     output = render_black_hole(
         mass=mass, spin=spin, camera=camera, h5_file=h5_file, **kwargs
     )
-    if projection == "spherical":
-        save_camera_sky(output_prefix + ".png", output["image"], camera)
-        save_camera_sky(
-            output_prefix + "_flat.png", output["flat_image"], camera
-        )
+
+    def save(file_name, image):
+        if projection == "spherical":
+            save_camera_sky(file_name, image, camera)
+        else:
+            plt.imsave(file_name, image)
+
+    if num_frames == 1:
+        save(output_prefix + ".png", output["image"])
+        save(output_prefix + "_flat.png", output["flat_image"])
+        written = [
+            f"{output_prefix}.png (lensed)",
+            f"{output_prefix}_flat.png (without the black hole)",
+        ]
     else:
-        plt.imsave(output_prefix + ".png", output["image"])
-        plt.imsave(output_prefix + "_flat.png", output["flat_image"])
+        camera = replace(camera, mass=mass, spin=spin)
+        digits = max(4, len(str(num_frames - 1)))
+        start = time.perf_counter()
+        for frame, sky_rotation in enumerate(sky_rotations):
+            images = (
+                output
+                if frame == 0
+                else render_frame(
+                    output["results"],
+                    output["statuses"],
+                    camera,
+                    supersample=kwargs["supersample"],
+                    sky_rotation=sky_rotation,
+                )
+            )
+            save(
+                f"{output_prefix}_frame{frame:0{digits}d}.png", images["image"]
+            )
+            save(
+                f"{output_prefix}_flat_frame{frame:0{digits}d}.png",
+                images["flat_image"],
+            )
+        logger.info(
+            f"Rendered {num_frames} frames in"
+            f" {time.perf_counter() - start:.1f} s"
+        )
+        last = f"{num_frames - 1:0{digits}d}"
+        written = [
+            (
+                f"{output_prefix}_frame{0:0{digits}d}.png ..."
+                f" {output_prefix}_frame{last}.png (lensed)"
+            ),
+            (
+                f"{output_prefix}_flat_frame{0:0{digits}d}.png ..."
+                f" {output_prefix}_flat_frame{last}.png (without the black"
+                " hole)"
+            ),
+        ]
     save_sky_map(output_prefix + "_sky.png")
-    written = [
-        f"{output_prefix}.png (lensed)",
-        f"{output_prefix}_flat.png (without the black hole)",
-        f"{output_prefix}_sky.png (sky texture)",
-    ]
+    written.append(f"{output_prefix}_sky.png (sky texture)")
     logger.info(f"Wrote {', '.join(written)}, and {h5_file} (ray data).")
 
 
