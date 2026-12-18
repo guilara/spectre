@@ -8,6 +8,13 @@ spectre_add_python_bindings_test(
   PyRayTracer)
 
 spectre_add_python_bindings_test(
+  "Unit.RayTracer.Python.ReferenceRays"
+  Test_ReferenceRays.py
+  "Unit;Python"
+  PyRayTracer
+  TIMEOUT 10)
+
+spectre_add_python_bindings_test(
   "Unit.RayTracer.Python.TraceBeams"
   Test_TraceBeams.py
   "Unit;Python"

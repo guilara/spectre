@@ -21,6 +21,7 @@
 #include "ParallelAlgorithms/RayTracer/RaySources/Factory.hpp"
 #include "ParallelAlgorithms/RayTracer/RayTracer.hpp"
 #include "ParallelAlgorithms/RayTracer/ReferenceBeams.hpp"
+#include "ParallelAlgorithms/RayTracer/ReferenceRays.hpp"
 #include "ParallelAlgorithms/RayTracer/TraceBeams.hpp"
 #include "Utilities/ErrorHandling/SegfaultHandler.hpp"
 #include "Utilities/Gsl.hpp"
@@ -736,6 +737,100 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
       "The metadata that 'trace_beams' writes for this configuration, from "
       "the initialized background and camera, without tracing. The partition "
       "entries are those of one rank without samples.");
+  m.def(
+      "trace_reference_rays",
+      [](BackgroundSpacetime& background_spacetime, Camera& camera,
+         const py::array_t<size_t, py::array::c_style | py::array::forcecast>&
+             ray_indices,
+         const py::array_t<double, py::array::c_style | py::array::forcecast>&
+             pixel_offsets,
+         const double target_radius, const size_t frame, const double abs_tol,
+         const double rel_tol, const std::optional<double> escape_radius,
+         const double max_redshift, const double pole_tolerance,
+         const double grazing_tolerance, const size_t num_crossing_samples) {
+        initialize_kokkos(std::nullopt);
+        const TraceOptions options{.abs_tol = abs_tol,
+                                   .rel_tol = rel_tol,
+                                   .escape_radius = escape_radius,
+                                   .max_redshift = max_redshift};
+        LightBeamOptions beam_options{};
+        beam_options.target_radius = target_radius;
+        beam_options.pole_tolerance = pole_tolerance;
+        beam_options.grazing_tolerance = grazing_tolerance;
+        beam_options.num_crossing_samples = num_crossing_samples;
+        const auto samples =
+            make_samples(ray_indices, pixel_offsets, std::nullopt).value();
+        const auto rays = trace_reference_rays(
+            make_not_null(&background_spacetime), make_not_null(&camera), frame,
+            samples, options, beam_options);
+        const auto size = static_cast<py::ssize_t>(rays.size());
+        py::array_t<int> ray_status(size);
+        py::array_t<bool> degenerate_pole(size);
+        py::array_t<bool> crossed(size);
+        py::array_t<bool> ambiguous(size);
+        py::array_t<bool> grazing(size);
+        py::array_t<double> launch_energy(size);
+        py::array_t<double> time(size);
+        py::array_t<double> state(std::vector<py::ssize_t>{size, 7});
+        py::array_t<double> sky_direction(std::vector<py::ssize_t>{size, 3});
+        py::array_t<double> launch_direction(
+            std::vector<py::ssize_t>{size, 3});
+        for (py::ssize_t s = 0; s < size; ++s) {
+          const auto& ray = rays[static_cast<size_t>(s)];
+          ray_status.mutable_at(s) = static_cast<int>(ray.ray_status);
+          degenerate_pole.mutable_at(s) = ray.degenerate_pole;
+          crossed.mutable_at(s) = ray.crossed;
+          ambiguous.mutable_at(s) = ray.ambiguous;
+          grazing.mutable_at(s) = ray.grazing;
+          launch_energy.mutable_at(s) = ray.launch_energy;
+          time.mutable_at(s) = ray.crossing_time;
+          for (py::ssize_t k = 0; k < 7; ++k) {
+            state.mutable_at(s, k) =
+                gsl::at(ray.crossing_state, static_cast<size_t>(k));
+          }
+          for (py::ssize_t k = 0; k < 3; ++k) {
+            sky_direction.mutable_at(s, k) =
+                gsl::at(ray.sky_direction, static_cast<size_t>(k));
+            launch_direction.mutable_at(s, k) =
+                gsl::at(ray.launch_direction, static_cast<size_t>(k));
+          }
+        }
+        py::dict result{};
+        result["RayStatus"] = ray_status;
+        result["DegeneratePole"] = degenerate_pole;
+        result["Crossed"] = crossed;
+        result["Ambiguous"] = ambiguous;
+        result["Grazing"] = grazing;
+        result["LaunchEnergy"] = launch_energy;
+        result["Time"] = time;
+        result["State"] = state;
+        result["SkyDirection"] = sky_direction;
+        result["LaunchDirection"] = launch_direction;
+        return result;
+      },
+      py::arg("background_spacetime"), py::arg("camera"),
+      py::arg("ray_indices"), py::arg("pixel_offsets"),
+      py::arg("target_radius"), py::arg("frame") = 0,
+      py::arg("abs_tol") = default_options.abs_tol,
+      py::arg("rel_tol") = default_options.rel_tol,
+      py::arg("escape_radius") = default_options.escape_radius,
+      py::arg("max_redshift") = default_options.max_redshift,
+      py::arg("pole_tolerance") = default_light_beam_options.pole_tolerance,
+      py::arg("grazing_tolerance") =
+          default_light_beam_options.grazing_tolerance,
+      py::arg("num_crossing_samples") =
+          default_light_beam_options.num_crossing_samples,
+      "Trace independent ordinary rays (diagnostic, opt-in) at the parent "
+      "pixels 'ray_indices' (shape (n,)) displaced by 'pixel_offsets' (shape "
+      "(n, 2), right and down in output pixels), launched exactly as "
+      "'trace_beams' launches a sample with that offset. Each ray is "
+      "integrated on its own, without tangent equations, backward to the "
+      "first outward crossing of the sphere of radius 'target_radius'. Pass "
+      "the options of the beams being validated. Returns a dict of arrays "
+      "with one row per ray: RayStatus, DegeneratePole, Crossed, Ambiguous, "
+      "Grazing, LaunchEnergy, Time, State (n, 7), SkyDirection (n, 3) "
+      "(outward n = -Pi / |Pi| at the crossing, NaN unless Crossed) and "
+      "LaunchDirection (n, 3) in the camera rest frame.");
   m.def(
       "read_beam_request",
       [](const std::string& file_name) {

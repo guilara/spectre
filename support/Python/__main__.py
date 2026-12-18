@@ -46,6 +46,7 @@ class Cli(click.Group):
             "status",
             "transform-volume-data",
             "validate",
+            "validate-beams",
         ]
 
     def get_command(self, ctx, name):
@@ -177,6 +178,12 @@ class Cli(click.Group):
             )
 
             return validate_input_file_command
+        elif name == "validate-beams":
+            from spectre.Visualization.BeamValidation import (
+                validate_beams_command,
+            )
+
+            return validate_beams_command
         raise RequiredChoiceError(
             f"The command '{name}' is not implemented.",
             choices=self.list_commands(ctx),

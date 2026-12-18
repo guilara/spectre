@@ -613,6 +613,40 @@ def subdivision_requests(
     ]
 
 
+def _node_owners(rows, first, counts, nodes) -> np.ndarray:
+    """The row (pixels, nodes) whose sample is nearest to each node of each
+    pixel group (`_pixel_groups`). Ties go to the lowest SampleId."""
+    owner = np.repeat(first[:, np.newaxis], len(nodes), axis=1)
+    for pixel in np.nonzero(counts > 1)[0]:
+        group = slice(first[pixel], first[pixel] + counts[pixel])
+        distance = np.sum(
+            (nodes[np.newaxis] - rows["PixelOffset"][group, np.newaxis]) ** 2,
+            axis=-1,
+        )
+        owner[pixel] = first[pixel] + np.argmin(distance, axis=0)
+    return owner
+
+
+def _solid_angle_rows(rows, classes) -> np.ndarray:
+    """The row of each pixel group whose |det A| is the pixel's solid angle:
+    the sample nearest to the pixel center, preferring escaped samples and
+    finite A."""
+    pixel_jacobian_finite = np.all(
+        np.isfinite(rows["PixelJacobian"]), axis=(1, 2)
+    )
+    preference = np.lexsort(
+        (
+            np.arange(len(classes)),
+            np.sum(rows["PixelOffset"] ** 2, axis=-1),
+            ~pixel_jacobian_finite,
+            classes != _ESCAPED,
+            rows["RayIndex"],
+        )
+    )
+    _, chosen = np.unique(rows["RayIndex"][preference], return_index=True)
+    return preference[chosen]
+
+
 def _evaluate_sky(sky: Callable, directions: np.ndarray) -> np.ndarray:
     values = np.asarray(sky(directions.copy()), dtype=float)
     if values.ndim == 1:
@@ -677,17 +711,8 @@ def render_beams(
     num_pixels = nx * ny
     num_nodes = len(nodes)
 
-    # The row whose sample is nearest to each node of each pixel. Ties go to
-    # the lowest SampleId.
     pixels, first, counts = _pixel_groups(rows)
-    owner = np.repeat(first[:, np.newaxis], num_nodes, axis=1)
-    for pixel in np.nonzero(counts > 1)[0]:
-        group = slice(first[pixel], first[pixel] + counts[pixel])
-        distance = np.sum(
-            (nodes[np.newaxis] - rows["PixelOffset"][group, np.newaxis]) ** 2,
-            axis=-1,
-        )
-        owner[pixel] = first[pixel] + np.argmin(distance, axis=0)
+    owner = _node_owners(rows, first, counts, nodes)
     node_class = classes[owner]
 
     # Linear sky at the escaped nodes
@@ -709,23 +734,8 @@ def render_beams(
     node_values[pixel_index, node_index] = intensity
     average = np.einsum("n,pnc->pc", weights, node_values) / np.sum(weights)
 
-    # |det A| of the sample nearest to the pixel center, preferring escaped
-    # samples and finite A
-    pixel_jacobian_finite = np.all(
-        np.isfinite(rows["PixelJacobian"]), axis=(1, 2)
-    )
-    preference = np.lexsort(
-        (
-            np.arange(len(classes)),
-            np.sum(rows["PixelOffset"] ** 2, axis=-1),
-            ~pixel_jacobian_finite,
-            classes != _ESCAPED,
-            rows["RayIndex"],
-        )
-    )
-    _, chosen = np.unique(rows["RayIndex"][preference], return_index=True)
     solid_angle = np.abs(
-        np.linalg.det(rows["PixelJacobian"][preference[chosen]])
+        np.linalg.det(rows["PixelJacobian"][_solid_angle_rows(rows, classes)])
     )
 
     def any_node(sample_class):
@@ -797,6 +807,145 @@ def render_beams(
         rows=rows,
         metadata=dict(metadata),
         quadrature=(int(num_radial), int(num_azimuthal), float(filter_radius)),
+    )
+
+
+# Names of the sample classes, indexed by the class codes of
+# `NodeDiagnostics.node_class`
+SAMPLE_CLASSES = (
+    "escaped",
+    "captured",
+    "failed",
+    "time_limit_reached",
+    "unavailable",
+)
+# Class code of nodes of pixels without samples
+MISSING_CLASS = len(SAMPLE_CLASSES)
+
+
+@dataclass(frozen=True)
+class NodeDiagnostics:
+    """What `render_beams` does at each quadrature node of selected pixels.
+
+    Attributes (p selected pixels, q nodes):
+      ray_indices: Global pixel indices (p,).
+      nodes, weights: Node offsets p_q (q, 2) in (right, down) pixels and
+        weights w_q (q,) of `quadrature_nodes`.
+      owner_row: Row of `BeamImage.rows` whose sample the node takes (p, q),
+        -1 for pixels without samples.
+      sample_id, owner_offset, ray_status: SampleId (p, q), PixelOffset o_s
+        (p, q, 2) and RayStatus (p, q) of that sample (-1 or NaN if missing).
+      node_class: Class code (p, q), an index into `SAMPLE_CLASSES`, or
+        `MISSING_CLASS`.
+      displacement: Tangent displacement d_q = T_s (p_q - o_s) (p, q, 2) of
+        the nodes of escaped samples, NaN otherwise.
+      extent: D_q = |d_q| (p, q) before the exponential map, NaN unless
+        escaped.
+      direction: Reconstructed sky direction n_b (p, q, 3) that the sky is
+        evaluated at, NaN unless escaped.
+      degenerate, unresolved: Footprint flags of the owning sample (p, q).
+      solid_angle: Representative solid angle |det A| of each pixel (p,).
+    """
+
+    ray_indices: np.ndarray
+    nodes: np.ndarray
+    weights: np.ndarray
+    owner_row: np.ndarray
+    sample_id: np.ndarray
+    owner_offset: np.ndarray
+    ray_status: np.ndarray
+    node_class: np.ndarray
+    displacement: np.ndarray
+    extent: np.ndarray
+    direction: np.ndarray
+    degenerate: np.ndarray
+    unresolved: np.ndarray
+    solid_angle: np.ndarray
+
+
+def beam_node_diagnostics(image: BeamImage, ray_indices) -> NodeDiagnostics:
+    """Per-node diagnostics of `render_beams` at the given pixels.
+
+    Uses the checked rows and footprints stored in the rendered image and the
+    same helpers as `render_beams` (nearest sample of the pixel, ties to the
+    lowest SampleId, d = T (p - o) and `sky_point`), so the flux of a pixel
+    is reproduced as |det A| sum_q w_q I(n_b,q) / sum_q w_q over its escaped
+    nodes. Collecting diagnostics doesn't change the image.
+    """
+    num_radial, num_azimuthal, filter_radius = image.quadrature
+    nodes, weights = quadrature_nodes(num_radial, num_azimuthal, filter_radius)
+    rows = image.rows
+    footprints = image.footprints
+    ray_indices = np.asarray(ray_indices, dtype=np.int64).reshape(-1)
+    num_selected = len(ray_indices)
+    num_nodes = len(nodes)
+    owner_row = np.full((num_selected, num_nodes), -1, dtype=np.int64)
+    if len(rows["RayIndex"]) > 0 and num_selected > 0:
+        classes = _sample_classes(rows, footprints)
+        pixels, first, counts = _pixel_groups(rows)
+        group = np.searchsorted(pixels, ray_indices)
+        present = (group < len(pixels)) & (
+            pixels[np.minimum(group, len(pixels) - 1)] == ray_indices
+        )
+        if np.any(present):
+            owner_row[present] = _node_owners(
+                rows, first[group[present]], counts[group[present]], nodes
+            )
+    else:
+        classes = np.zeros(0, dtype=np.int64)
+    has_owner = owner_row >= 0
+    safe_row = np.where(has_owner, owner_row, 0)
+
+    def take(values, fill):
+        if len(values) == 0:
+            return np.full(owner_row.shape + values.shape[1:], fill)
+        result = values[safe_row].astype(
+            float if isinstance(fill, float) else values.dtype
+        )
+        result[~has_owner] = fill
+        return result
+
+    node_class = np.where(
+        has_owner, classes[safe_row] if len(classes) else 0, MISSING_CLASS
+    )
+    escaped = node_class == _ESCAPED
+    owner_offset = take(rows["PixelOffset"], np.nan)
+    displacement = np.full((num_selected, num_nodes, 2), np.nan)
+    direction = np.full((num_selected, num_nodes, 3), np.nan)
+    if np.any(escaped):
+        row = owner_row[escaped]
+        node_index = np.nonzero(escaped)[1]
+        displacement[escaped] = np.einsum(
+            "rab,rb->ra",
+            footprints["SkyMap"][row],
+            nodes[node_index] - rows["PixelOffset"][row],
+        )
+        direction[escaped] = sky_point(
+            rows["SkyDirection"][row],
+            footprints["Basis"][row],
+            displacement[escaped],
+        )
+    solid_angle = np.full(num_selected, np.nan)
+    num_pixels = image.pixel_solid_angle.size
+    in_image = (ray_indices >= 0) & (ray_indices < num_pixels)
+    solid_angle[in_image] = image.pixel_solid_angle.reshape(-1)[
+        ray_indices[in_image]
+    ]
+    return NodeDiagnostics(
+        ray_indices=ray_indices,
+        nodes=nodes,
+        weights=weights,
+        owner_row=owner_row,
+        sample_id=np.where(has_owner, take(rows["SampleId"], -1), -1),
+        owner_offset=owner_offset,
+        ray_status=np.where(has_owner, take(rows["RayStatus"], -1), -1),
+        node_class=node_class,
+        displacement=displacement,
+        extent=np.linalg.norm(displacement, axis=-1),
+        direction=direction,
+        degenerate=take(footprints["Degenerate"], False).astype(bool),
+        unresolved=take(footprints["Unresolved"], False).astype(bool),
+        solid_angle=solid_angle,
     )
 
 

@@ -13,6 +13,7 @@ set(LIBRARY_SOURCES
   Test_LightBeams.cpp
   Test_RayTracer.cpp
   Test_ReferenceBeams.cpp
+  Test_ReferenceRays.cpp
   Test_TraceBeams.cpp
   )
 

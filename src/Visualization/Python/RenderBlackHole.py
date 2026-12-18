@@ -1401,6 +1401,88 @@ def _check_angular_extent(ctx, param, value):
     return value
 
 
+def scene_camera(
+    mass: float,
+    spin: float,
+    distance: float,
+    inclination: float,
+    azimuth: Optional[float],
+    bl_radial_direction: bool,
+    velocity: Optional[Sequence[float]],
+    observer: Optional[str],
+    projection: str,
+    fov: float,
+    angular_extent: Sequence[float],
+    resolution: Sequence[int],
+    escape_radius: Optional[float] = None,
+) -> CameraSetup:
+    """The camera of the scene options of 'render-black-hole'.
+
+    Checks the options like the command does (raising `click` errors), and
+    computes the velocity of an '--observer'. The escape radius is checked
+    against the camera distance unless it is None.
+    """
+    camera = CameraSetup(
+        distance=distance,
+        inclination=inclination,
+        resolution=tuple(resolution),
+        projection=projection,
+        fov=fov,
+        angular_extent=tuple(angular_extent),
+        azimuth=azimuth,
+        bl_radial_direction=bl_radial_direction,
+        mass=mass,
+        spin=spin,
+    )
+    try:
+        camera.geometry()
+    except ValueError as error:
+        raise click.BadParameter(str(error), param_hint="'--distance'")
+    # The escape radius is a coordinate distance from the origin
+    camera_coordinate_distance = np.linalg.norm(camera.geometry()[0])
+    if (
+        escape_radius is not None
+        and escape_radius <= camera_coordinate_distance
+    ):
+        raise click.BadParameter(
+            "Must be larger than the coordinate distance of the camera from"
+            f" the origin ({camera_coordinate_distance:g}), but is"
+            f" {escape_radius:g}.",
+            param_hint="'--escape-radius'",
+        )
+    if observer is not None:
+        if velocity is not None:
+            raise click.UsageError(
+                "Give either '--velocity' or '--observer', not both."
+            )
+        if observer != "zamo" and inclination != 90.0:
+            raise click.BadParameter(
+                f"The observer '{observer}' orbits in the equatorial plane, so"
+                f" the inclination must be 90 degrees, but is {inclination:g}.",
+                param_hint="'--inclination'",
+            )
+        try:
+            if observer == "zamo":
+                velocity = zamo_velocity(
+                    mass=mass, spin=spin, position=camera.geometry()[0]
+                )
+            else:
+                velocity = equatorial_orbit_velocity(
+                    mass=mass,
+                    spin=spin,
+                    position=camera.geometry()[0],
+                    prograde=(observer == "equatorial-orbit"),
+                )
+        except ValueError as error:
+            raise click.BadParameter(str(error), param_hint="'--observer'")
+        logger.info(
+            f"Observer '{observer}': coordinate velocity {_fmt(velocity)}"
+        )
+    if velocity is not None:
+        camera = replace(camera, velocity=tuple(velocity))
+    return camera
+
+
 # Options that the beam files fix in '--replay-beams'
 _REPLAY_CONFLICTS = [
     "mass",
@@ -2071,61 +2153,21 @@ def render_black_hole_command(
                 param_hint="'--num-frames'",
             )
 
-    camera = CameraSetup(
-        distance=distance,
-        inclination=inclination,
-        resolution=tuple(resolution),
-        projection=projection,
-        fov=fov,
-        angular_extent=tuple(angular_extent),
-        azimuth=azimuth,
-        bl_radial_direction=bl_radial_direction,
+    camera = scene_camera(
         mass=mass,
         spin=spin,
+        distance=distance,
+        inclination=inclination,
+        azimuth=azimuth,
+        bl_radial_direction=bl_radial_direction,
+        velocity=velocity,
+        observer=observer,
+        projection=projection,
+        fov=fov,
+        angular_extent=angular_extent,
+        resolution=resolution,
+        escape_radius=kwargs["escape_radius"],
     )
-    try:
-        camera.geometry()
-    except ValueError as error:
-        raise click.BadParameter(str(error), param_hint="'--distance'")
-    # The escape radius is a coordinate distance from the origin
-    camera_coordinate_distance = np.linalg.norm(camera.geometry()[0])
-    if kwargs["escape_radius"] <= camera_coordinate_distance:
-        raise click.BadParameter(
-            "Must be larger than the coordinate distance of the camera from"
-            f" the origin ({camera_coordinate_distance:g}), but is"
-            f" {kwargs['escape_radius']:g}.",
-            param_hint="'--escape-radius'",
-        )
-    if observer is not None:
-        if velocity is not None:
-            raise click.UsageError(
-                "Give either '--velocity' or '--observer', not both."
-            )
-        if observer != "zamo" and inclination != 90.0:
-            raise click.BadParameter(
-                f"The observer '{observer}' orbits in the equatorial plane, so"
-                f" the inclination must be 90 degrees, but is {inclination:g}.",
-                param_hint="'--inclination'",
-            )
-        try:
-            if observer == "zamo":
-                velocity = zamo_velocity(
-                    mass=mass, spin=spin, position=camera.geometry()[0]
-                )
-            else:
-                velocity = equatorial_orbit_velocity(
-                    mass=mass,
-                    spin=spin,
-                    position=camera.geometry()[0],
-                    prograde=(observer == "equatorial-orbit"),
-                )
-        except ValueError as error:
-            raise click.BadParameter(str(error), param_hint="'--observer'")
-        logger.info(
-            f"Observer '{observer}': coordinate velocity {_fmt(velocity)}"
-        )
-    if velocity is not None:
-        camera = replace(camera, velocity=tuple(velocity))
     if mode in ("--resume-refinement", "--execute-request"):
         # Constructed only if a sample must be traced. Its configuration is
         # compared with the saved fingerprint before integrating.
