@@ -22,6 +22,7 @@ class Cli(click.Group):
     def list_commands(self, ctx):
         return [
             "bbh",
+            "calibrate-beam-refinement",
             "clean-output",
             "combine-h5",
             "compare-beam-neighbors",
@@ -59,6 +60,12 @@ class Cli(click.Group):
             from spectre.Pipelines.Bns import bns_pipeline
 
             return bns_pipeline
+        if name == "calibrate-beam-refinement":
+            from spectre.Visualization.BeamCalibration import (
+                calibrate_beam_refinement_command,
+            )
+
+            return calibrate_beam_refinement_command
         if name == "clean-output":
             from spectre.tools.CleanOutput import clean_output_command
 

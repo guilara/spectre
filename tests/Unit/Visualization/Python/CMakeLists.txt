@@ -114,6 +114,12 @@ set(RENDER_BEAMS_DEPENDENCY None)
 if (TARGET Kokkos::kokkos)
   set(RENDER_BEAMS_DEPENDENCY PyRayTracer)
   spectre_add_python_bindings_test(
+    "Unit.Visualization.Python.BeamCalibration"
+    Test_BeamCalibration.py
+    "unit;visualization;python"
+    PyRayTracer
+    TIMEOUT 120)
+  spectre_add_python_bindings_test(
     "Unit.Visualization.Python.BeamNeighbors"
     Test_BeamNeighbors.py
     "unit;visualization;python"
