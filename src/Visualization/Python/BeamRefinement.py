@@ -1535,6 +1535,17 @@ def trace_and_refine(
                 ".h5" if batch == 0 else f"_batch{batch}.h5"
             )
             file_names.append(file_name)
+        # Announced before the call, which blocks until the batch is done
+        log.info(
+            f"Tracing batch {batch}: "
+            + (
+                "one beam per pixel"
+                if "ray_indices" not in samples
+                else f"{len(samples['ray_indices'])} samples"
+            )
+            + (f", writing {file_name}" if file_name else "")
+            + " ..."
+        )
         start = time.perf_counter()
         table = tracer.trace(
             batch=batch,

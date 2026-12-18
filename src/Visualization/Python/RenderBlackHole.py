@@ -903,6 +903,51 @@ def _fmt(vector):
     return "(" + ", ".join(f"{x + 0.0:.6g}" for x in vector) + ")"
 
 
+def _log_scene(mass: float, spin: float, camera: CameraSetup):
+    # The black hole and the camera, as both tracing paths report them. The
+    # camera must already be placed at this black hole.
+    resolution = tuple(camera.resolution)
+    position, direction, up, right = camera.geometry()
+    if camera.projection == "spherical":
+        lon, lat = camera.angular_extent
+        view = f"angular extent: {lon:g} x {lat:g} deg (longitude x latitude)"
+        if not np.isclose(lon / resolution[0], lat / resolution[1]):
+            logger.warning(
+                "Pixels are not square in angle:"
+                f" {lon / resolution[0]:.4g} deg horizontally vs"
+                f" {lat / resolution[1]:.4g} deg vertically. Use a"
+                f" resolution with NX/NY = {lon / lat:g}, e.g."
+                f" {round(2 * lon)} {round(2 * lat)}."
+            )
+    else:
+        fov_x, fov_y = camera.opening_angles()
+        view = f"field of view: {fov_x:.4g} x {fov_y:.4g} deg"
+    if any(v != 0.0 for v in camera.velocity):
+        motion = (
+            f"moving with velocity {_fmt(camera.velocity)}, coordinate speed"
+            f" {np.linalg.norm(camera.velocity):.4g}"
+        )
+    else:
+        motion = "static"
+    logger.info(
+        f"Black hole (Kerr-Schild): M = {mass:g},"
+        f" spin = {_fmt([0.0, 0.0, spin])}, at the origin"
+    )
+    logger.info(
+        f"Camera ({motion}, {camera.projection}): position {_fmt(position)}"
+        f" (Boyer-Lindquist r = {camera.distance / mass:g} M, inclination"
+        f" {camera.inclination:g} deg, "
+        + (
+            "in the x-z plane"
+            if camera.azimuth is None
+            else f"azimuth {camera.azimuth:g} deg"
+        )
+        + "),"
+        f" direction {_fmt(direction)},"
+        f" up {_fmt(up)}, right {_fmt(right)}, {view}"
+    )
+
+
 def render_black_hole(
     mass: float,
     spin: float,
@@ -943,46 +988,8 @@ def render_black_hole(
     fine_camera = replace(
         camera, resolution=tuple(supersample * n for n in image_resolution)
     )
-    position, direction, up, right = camera.geometry()
-    if camera.projection == "spherical":
-        lon, lat = camera.angular_extent
-        view = f"angular extent: {lon:g} x {lat:g} deg (longitude x latitude)"
-        if not np.isclose(lon / image_resolution[0], lat / image_resolution[1]):
-            logger.warning(
-                "Pixels are not square in angle:"
-                f" {lon / image_resolution[0]:.4g} deg horizontally vs"
-                f" {lat / image_resolution[1]:.4g} deg vertically. Use a"
-                f" resolution with NX/NY = {lon / lat:g}, e.g."
-                f" {round(2 * lon)} {round(2 * lat)}."
-            )
-    else:
-        fov_x, fov_y = camera.opening_angles()
-        view = f"field of view: {fov_x:.4g} x {fov_y:.4g} deg"
     num_rays = int(np.prod(fine_camera.resolution))
-    if any(v != 0.0 for v in camera.velocity):
-        motion = (
-            f"moving with velocity {_fmt(camera.velocity)}, coordinate speed"
-            f" {np.linalg.norm(camera.velocity):.4g}"
-        )
-    else:
-        motion = "static"
-    logger.info(
-        f"Black hole (Kerr-Schild): M = {mass:g},"
-        f" spin = {_fmt([0.0, 0.0, spin])}, at the origin"
-    )
-    logger.info(
-        f"Camera ({motion}, {camera.projection}): position {_fmt(position)}"
-        f" (Boyer-Lindquist r = {camera.distance / mass:g} M, inclination"
-        f" {camera.inclination:g} deg, "
-        + (
-            "in the x-z plane"
-            if camera.azimuth is None
-            else f"azimuth {camera.azimuth:g} deg"
-        )
-        + "),"
-        f" direction {_fmt(direction)},"
-        f" up {_fmt(up)}, right {_fmt(right)}, {view}"
-    )
+    _log_scene(mass, spin, camera)
     logger.info(
         f"Image {image_resolution[0]} x {image_resolution[1]} pixels,"
         f" {supersample} x {supersample} rays per pixel: {num_rays} rays on"
@@ -1066,6 +1073,21 @@ def render_black_hole_beams(
         escape_radius=escape_radius,
         num_threads=num_threads,
     )()
+    # Same summary as the default path, before the first (long) trace
+    _log_scene(mass, spin, replace(camera, mass=mass, spin=spin))
+    resolution = tuple(camera.resolution)
+    logger.info(
+        f"Image {resolution[0]} x {resolution[1]} pixels, one beam per pixel:"
+        f" {resolution[0] * resolution[1]} beams on"
+        f" {ray_tracer.num_threads()} threads. Integration time"
+        f" {integration_time:g}, beams read out at radius {escape_radius:g}."
+    )
+    logger.info(
+        f"Footprint quadrature {quadrature[0]} x {quadrature[1]} nodes; up to"
+        f" {refinements} refinement round{'' if refinements == 1 else 's'}"
+        f" of {subdivision_factor} x {subdivision_factor} samples on shadow"
+        " edges. Each batch is reported when it finishes."
+    )
     beam_set, file_names = trace_and_refine(
         tracer,
         refinements,

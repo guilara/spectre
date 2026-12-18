@@ -708,7 +708,7 @@ SPECTRE_TEST_CASE(
   }
 }
 
-// [[TimeOut, 30]]
+// [[TimeOut, 10]]
 SPECTRE_TEST_CASE(
     "Unit.ParallelAlgorithms.RayTracer.BeamRegression.CriticalCurve",
     "[Unit][ParallelAlgorithms]") {
@@ -928,7 +928,7 @@ SPECTRE_TEST_CASE(
   CHECK(smallest_resolved_offset <= 1.e-3);
 }
 
-// [[TimeOut, 30]]
+// [[TimeOut, 10]]
 SPECTRE_TEST_CASE(
     "Unit.ParallelAlgorithms.RayTracer.BeamRegression.ThreeRaySolidAngle",
     "[Unit][ParallelAlgorithms]") {
