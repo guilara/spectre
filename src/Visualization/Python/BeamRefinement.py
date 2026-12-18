@@ -65,6 +65,13 @@ last. Only a batch with a manifest is complete. The manifest (JSON) holds
 `Files`, a list of {`Path` (relative to the manifest), `Rank`, `NumRows`,
 `Sha256`}. Baseline files are never written to.
 
+Recovery. Executing the same plan with the same prefix and number of ranks
+again resumes an interrupted batch: '.partial.h5' files are deleted and their
+ranks traced anew; validated staged ranks and already moved rank files are
+reused; a batch whose files were all moved gets its manifest. Executing with
+'ranks' (`--beam-rank`) only stages, and a call for all ranks publishes, so
+concurrent rank jobs never publish. A published batch is never traced again.
+
 Reading beam files imports `spectre.RayTracer.ReadBeams`, whose package also
 loads the compiled ray tracer bindings (`PyRayTracer`, built with Kokkos).
 This is an import dependency only: planning and replay don't construct a
@@ -85,6 +92,7 @@ import json
 import logging
 import os
 import re
+import tempfile
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -1073,7 +1081,8 @@ class ExecutionResult:
     """Outcome of `execute_plan`.
 
     status: 'completed' (published now), 'already completed' (nothing to
-    do), 'empty' (no requests), or 'staged' (some ranks still missing).
+    do), 'empty' (no requests), or 'staged' (some ranks still missing, or
+    'ranks' was given: only a call for all ranks publishes).
     """
 
     status: str
@@ -1085,14 +1094,31 @@ class ExecutionResult:
 
 
 def _write_json(path: str, content: Dict):
-    temporary = path + ".tmp"
-    if os.path.exists(temporary):
-        # Left by an interrupted write; the final file is replaced atomically
-        os.remove(temporary)
-    with open(temporary, "x") as open_file:
-        json.dump(content, open_file, indent=2, sort_keys=True)
-        open_file.write("\n")
-    os.replace(temporary, path)
+    # A unique temporary file in the same directory, renamed atomically, so
+    # concurrent writers of the same content and interrupted writes never
+    # leave a partial file under the final name. A killed process may leave
+    # its '<name>.<random>.tmp' behind; it is never read.
+    directory, name = os.path.split(os.path.abspath(path))
+    handle, temporary = tempfile.mkstemp(
+        prefix=name + ".", suffix=".tmp", dir=directory
+    )
+    try:
+        # 'mkstemp' creates the file readable by its owner only, and
+        # 'os.replace' keeps that mode. Give the file the permissions of one
+        # made with 'open', like the H5 files of the batch.
+        umask = os.umask(0)
+        os.umask(umask)
+        os.fchmod(handle, 0o666 & ~umask)
+        with os.fdopen(handle, "w") as open_file:
+            json.dump(content, open_file, indent=2, sort_keys=True)
+            open_file.write("\n")
+            open_file.flush()
+            os.fsync(open_file.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        if os.path.exists(temporary):
+            os.remove(temporary)
+        raise
 
 
 def _staging_marker(plan: RefinementPlan, num_ranks: int) -> Dict:
@@ -1207,7 +1233,8 @@ def execute_plan(
       output_prefix: Prefix of the new batch files.
       num_ranks: Number of ranks to split the new batch into.
       ranks: Ranks to trace in this call (default all). Other ranks may be
-        staged by other processes, including C++ workers.
+        staged by other processes, including C++ workers. With 'ranks' the
+        batch is only staged; execute again without it to publish.
     """
     if num_ranks < 1:
         raise ValueError(f"Need at least one rank, got {num_ranks}.")
@@ -1251,8 +1278,17 @@ def execute_plan(
                 f"The file '{path}' exists without a manifest or a staging "
                 "directory. Choose a fresh output prefix."
             )
+    num_rays = int(baseline.metadata["NumRays"])
+    selected = range(num_ranks) if ranks is None else sorted(set(ranks))
+    for rank in selected:
+        if not 0 <= rank < num_ranks:
+            raise ValueError(f"Rank {rank} is out of range for {num_ranks}.")
+    # Read-only checks of existing staged output first, then the live
+    # configuration, and only then any write: a rejected partition or
+    # configuration leaves no staging directory behind
     marker = _staging_marker(plan, num_ranks)
-    if os.path.isdir(paths.staging) and os.path.exists(paths.marker):
+    has_marker = os.path.isdir(paths.staging) and os.path.exists(paths.marker)
+    if has_marker:
         with open(paths.marker) as open_file:
             existing = json.load(open_file)
         if existing != marker:
@@ -1263,28 +1299,33 @@ def execute_plan(
                 "own plan and '--beam-ranks', or move it away and execute "
                 "again."
             )
-    else:
-        os.makedirs(paths.staging, exist_ok=True)
+    elif os.path.isdir(paths.staging):
         # Rank files of C++ workers are validated below like any staged rank
         unknown = sorted(
             name
             for name in os.listdir(paths.staging)
-            if not re.fullmatch(r"rank[0-9]+(\.partial)?\.h5", name)
+            if not re.fullmatch(
+                r"rank[0-9]+(\.partial)?\.h5|staging\.json(\..+\.tmp)?", name
+            )
         )
         if unknown:
             raise ValueError(
                 f"The staging directory '{paths.staging}' holds {unknown}. "
                 "Move it away and execute again."
             )
+    tracer = None
+    if any(
+        not os.path.exists(paths.ranks[rank])
+        and not os.path.exists(paths.staged(rank))
+        for rank in selected
+    ):
+        tracer = make_tracer()
+        check_live_identity(plan.cache_key, tracer.metadata(), log)
+    if not has_marker:
+        os.makedirs(paths.staging, exist_ok=True)
         _write_json(paths.marker, marker)
 
-    num_rays = int(baseline.metadata["NumRays"])
-    selected = range(num_ranks) if ranks is None else sorted(set(ranks))
-    for rank in selected:
-        if not 0 <= rank < num_ranks:
-            raise ValueError(f"Rank {rank} is out of range for {num_ranks}.")
     traced, reused = [], []
-    tracer = None
     for rank in selected:
         for path in (paths.ranks[rank], paths.staged(rank)):
             if os.path.exists(path):
@@ -1304,9 +1345,6 @@ def execute_plan(
             if os.path.exists(partial):
                 # Output of an interrupted trace, never counted as complete
                 os.remove(partial)
-            if tracer is None:
-                tracer = make_tracer()
-                check_live_identity(plan.cache_key, tracer.metadata(), log)
             num_owned = _num_owned(plan, num_rays, rank, num_ranks)
             log.info(
                 f"Tracing batch {plan.batch}, rank {rank} of {num_ranks}:"
@@ -1330,11 +1368,17 @@ def execute_plan(
         if not os.path.exists(paths.staged(rank))
         and not os.path.exists(paths.ranks[rank])
     )
-    if missing:
+    if missing or ranks is not None:
+        # Only a call for all ranks publishes, so concurrent rank jobs never
+        # race to publish the same batch
         log.info(
-            f"Batch {plan.batch} is staged in '{paths.staging}' but ranks"
-            f" {list(missing)} are missing. Execute them, then execute again"
-            " without '--beam-rank' to publish."
+            f"Batch {plan.batch} is staged in '{paths.staging}'"
+            + (
+                f" but ranks {list(missing)} are missing. Execute them, then"
+                if missing
+                else " with all ranks."
+            )
+            + " Execute again without '--beam-rank' to publish."
         )
         return ExecutionResult(
             "staged",

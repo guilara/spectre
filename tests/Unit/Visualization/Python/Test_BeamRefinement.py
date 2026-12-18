@@ -472,6 +472,14 @@ class TestBeamRefinement(unittest.TestCase):
         self.assertEqual(manifest["Files"][0]["NumRows"], 0)
         self.assertEqual(manifest["Files"][8]["NumRows"], 0)
         self.assertEqual(manifest["RequestDigest"], plan.request_digest)
+        # The manifest has the same permissions as the rank files it lists,
+        # not the owner-only mode of a temporary file
+        rank_file = os.path.join(
+            os.path.dirname(result.manifest), manifest["Files"][0]["Path"]
+        )
+        self.assertEqual(
+            os.stat(result.manifest).st_mode, os.stat(rank_file).st_mode
+        )
         # Same union as a single rank
         nine = load_beams(base_files, manifests=[result.manifest])
         _, _, fresh_files = self.fresh("Fresh", 2)
@@ -545,6 +553,80 @@ class TestBeamRefinement(unittest.TestCase):
             h5file["BeamRequest/Requests"][0, 2] += 1e-15
         with self.assertRaisesRegex(ValueError, "modified"):
             read_plan(request_file)
+        self.assertEqual(file_hashes(base_files), before)
+
+    def test_interruptions(self):
+        """Recovery from an interruption at each stage of an execution with
+        three ranks (16, 32 and 16 of the 64 requests)."""
+        _, _, base_files = self.fresh("Base", 1)
+        before = file_hashes(base_files)
+        baseline = load_beams(base_files)
+        plan = plan_refinement(baseline)
+        _, fresh_files = self.fresh("Fresh", 2)[1:]
+        expected = load_beams(fresh_files)
+
+        def stage_all(prefix):
+            tracer = FakeTracer()
+            for rank in range(3):
+                result = execute_plan(
+                    plan, baseline, lambda: tracer, prefix, 3, ranks=[rank]
+                )
+                # Rank jobs only stage, even the last one
+                self.assertEqual(result.status, "staged")
+                self.assertIsNone(result.manifest)
+            self.assertEqual(result.missing_ranks, ())
+            self.assertEqual(tracer.num_traced_samples, 64)
+            return batch_paths(prefix, plan.batch, 3)
+
+        def finish(prefix, paths):
+            result = execute_plan(plan, baseline, never_called, prefix, 3)
+            self.assertEqual(result.status, "completed")
+            self.assertEqual(result.traced_ranks, ())
+            self.assertFalse(os.path.exists(paths.staging))
+            merged = load_beams(base_files, manifests=[result.manifest])
+            self.assert_same_frames(merged, expected)
+
+        # During the integration of a rank: a stale marker write and a
+        # partial file are discarded, and only that rank is traced again
+        prefix = self.path("DuringTrace")
+        paths = batch_paths(prefix, plan.batch, 3)
+        os.makedirs(paths.staging)
+        with open(paths.marker + ".interrupted.tmp", "w") as open_file:
+            open_file.write("{")
+        stage_all(prefix)
+        os.remove(paths.staged(1))
+        with open(paths.partial(1), "wb") as open_file:
+            open_file.write(b"interrupted")
+        tracer = FakeTracer()
+        result = execute_plan(plan, baseline, lambda: tracer, prefix, 3)
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.traced_ranks, (1,))
+        self.assertEqual(tracer.num_traced_samples, 32)
+        self.assertFalse(os.path.exists(paths.partial(1)))
+
+        # After some or all ranks are staged, during the moves to the final
+        # names, and after all moves but before the manifest
+        for name, num_moved in [
+            ("Staged", 0),
+            ("DuringPublication", 2),
+            ("BeforeManifest", 3),
+        ]:
+            prefix = self.path(name)
+            paths = stage_all(prefix)
+            for rank in range(num_moved):
+                os.replace(paths.staged(rank), paths.ranks[rank])
+            with open(paths.manifest + ".interrupted.tmp", "w") as open_file:
+                open_file.write("{")
+            finish(prefix, paths)
+
+        # A moved file that was replaced afterwards is never merged
+        prefix = self.path("Modified")
+        paths = stage_all(prefix)
+        os.replace(paths.staged(0), paths.ranks[0])
+        shutil.copyfile(paths.staged(2), paths.ranks[0])
+        with self.assertRaisesRegex(ValueError, "delete it"):
+            execute_plan(plan, baseline, never_called, prefix, 3)
+        self.assertFalse(os.path.exists(paths.manifest))
         self.assertEqual(file_hashes(base_files), before)
 
     def test_identity(self):

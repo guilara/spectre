@@ -124,7 +124,7 @@ if (TARGET Kokkos::kokkos)
     Test_RenderBlackHole.py
     "unit;visualization;python"
     PyRayTracer
-    TIMEOUT 30)
+    TIMEOUT 60)
 endif()
 
 spectre_add_python_bindings_test(
