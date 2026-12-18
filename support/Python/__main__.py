@@ -24,6 +24,7 @@ class Cli(click.Group):
             "bbh",
             "clean-output",
             "combine-h5",
+            "compare-beam-neighbors",
             "element-id-to-paraview",
             "delete-subfiles",
             "eccentricity-control-params",
@@ -66,6 +67,12 @@ class Cli(click.Group):
             from spectre.IO.H5.CombineH5 import combine_h5_command
 
             return combine_h5_command
+        elif name == "compare-beam-neighbors":
+            from spectre.Visualization.BeamNeighbors import (
+                compare_beam_neighbors_command,
+            )
+
+            return compare_beam_neighbors_command
         elif name == "element-id-to-paraview":
             from spectre.Visualization.ElementIdToParaview import (
                 element_id_to_paraview_command,
