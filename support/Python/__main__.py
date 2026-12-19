@@ -44,6 +44,7 @@ class Cli(click.Group):
             "resubmit",
             "run-next",
             "schedule",
+            "study-beam-repair",
             "simplify-traces",
             "status",
             "transform-volume-data",
@@ -60,6 +61,12 @@ class Cli(click.Group):
             from spectre.Pipelines.Bns import bns_pipeline
 
             return bns_pipeline
+        if name == "study-beam-repair":
+            from spectre.Visualization.BeamRepair import (
+                study_beam_repair_command,
+            )
+
+            return study_beam_repair_command
         if name == "calibrate-beam-refinement":
             from spectre.Visualization.BeamCalibration import (
                 calibrate_beam_refinement_command,

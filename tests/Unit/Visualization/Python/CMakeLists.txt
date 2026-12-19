@@ -114,6 +114,48 @@ set(RENDER_BEAMS_DEPENDENCY None)
 if (TARGET Kokkos::kokkos)
   set(RENDER_BEAMS_DEPENDENCY PyRayTracer)
   spectre_add_python_bindings_test(
+    "Unit.Visualization.Python.BeamLocalized"
+    Test_BeamLocalized.py
+    "unit;visualization;python"
+    PyRayTracer
+    TIMEOUT 120)
+  spectre_add_python_bindings_test(
+    "Unit.Visualization.Python.BeamTransfer"
+    Test_BeamTransfer.py
+    "unit;visualization;python"
+    PyRayTracer
+    TIMEOUT 120)
+  spectre_add_python_bindings_test(
+    "Unit.Visualization.Python.BeamHoldout"
+    Test_BeamHoldout.py
+    "unit;visualization;python"
+    PyRayTracer
+    TIMEOUT 120)
+  spectre_add_python_bindings_test(
+    "Unit.Visualization.Python.BeamContinuous"
+    Test_BeamContinuous.py
+    "unit;visualization;python"
+    PyRayTracer
+    TIMEOUT 120)
+  spectre_add_python_bindings_test(
+    "Unit.Visualization.Python.BeamPhase"
+    Test_BeamPhase.py
+    "unit;visualization;python"
+    PyRayTracer
+    TIMEOUT 120)
+  spectre_add_python_bindings_test(
+    "Unit.Visualization.Python.BeamReversal"
+    Test_BeamReversal.py
+    "unit;visualization;python"
+    PyRayTracer
+    TIMEOUT 120)
+  spectre_add_python_bindings_test(
+    "Unit.Visualization.Python.BeamRepair"
+    Test_BeamRepair.py
+    "unit;visualization;python"
+    PyRayTracer
+    TIMEOUT 120)
+  spectre_add_python_bindings_test(
     "Unit.Visualization.Python.BeamCalibration"
     Test_BeamCalibration.py
     "unit;visualization;python"

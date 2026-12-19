@@ -109,4 +109,8 @@ AllowShortIfStatementsOnASingleLine: false
 AllowShortLoopsOnASingleLine: false
 PointerAlignment: Left
 DerivePointerAlignment: false
+---
+Language: Json
+BasedOnStyle: LLVM
+IndentWidth: 4
 ...

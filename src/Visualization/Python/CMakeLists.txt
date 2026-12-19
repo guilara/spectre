@@ -8,6 +8,13 @@ spectre_python_add_module(
   PYTHON_FILES
   __init__.py
   BeamCalibration.py
+  BeamRepair.py
+  BeamReversal.py
+  BeamContinuous.py
+  BeamHoldout.py
+  BeamTransfer.py
+  BeamLocalized.py
+  BeamPhase.py
   BeamNeighbors.py
   BeamRefinement.py
   BeamValidation.py
