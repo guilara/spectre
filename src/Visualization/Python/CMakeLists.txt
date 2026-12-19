@@ -14,6 +14,8 @@ spectre_python_add_module(
   BeamHoldout.py
   BeamTransfer.py
   BeamLocalized.py
+  BeamMissedSky.py
+  BeamCombined.py
   BeamPhase.py
   BeamNeighbors.py
   BeamRefinement.py
