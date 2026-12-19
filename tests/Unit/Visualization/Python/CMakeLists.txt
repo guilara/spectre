@@ -114,6 +114,12 @@ set(RENDER_BEAMS_DEPENDENCY None)
 if (TARGET Kokkos::kokkos)
   set(RENDER_BEAMS_DEPENDENCY PyRayTracer)
   spectre_add_python_bindings_test(
+    "Unit.Visualization.Python.BeamSpin"
+    Test_BeamSpin.py
+    "unit;visualization;python"
+    PyRayTracer
+    TIMEOUT 120)
+  spectre_add_python_bindings_test(
     "Unit.Visualization.Python.BeamBoundary"
     Test_BeamBoundary.py
     "unit;visualization;python"
