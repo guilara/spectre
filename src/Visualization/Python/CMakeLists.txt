@@ -21,6 +21,7 @@ spectre_python_add_module(
   BeamCritical.py
   BeamDepth.py
   BeamJoint.py
+  BeamVariation.py
   BeamPair.py
   BeamHermite.py
   BeamOracle.py
