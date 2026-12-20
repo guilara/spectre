@@ -23,6 +23,7 @@ spectre_python_add_module(
   BeamJoint.py
   BeamVariation.py
   BeamSpatial.py
+  BeamMacro.py
   BeamPair.py
   BeamHermite.py
   BeamOracle.py
