@@ -18,6 +18,12 @@ spectre_python_add_module(
   BeamCombined.py
   BeamBoundary.py
   BeamSpin.py
+  BeamCritical.py
+  BeamDepth.py
+  BeamJoint.py
+  BeamPair.py
+  BeamHermite.py
+  BeamOracle.py
   BeamDirections.py
   BeamPhase.py
   BeamNeighbors.py
