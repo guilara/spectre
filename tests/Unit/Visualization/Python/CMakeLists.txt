@@ -126,6 +126,12 @@ if (TARGET Kokkos::kokkos)
     PyRayTracer
     TIMEOUT 120)
   spectre_add_python_bindings_test(
+    "Unit.Visualization.Python.BeamSpatial"
+    Test_BeamSpatial.py
+    "unit;visualization;python"
+    PyRayTracer
+    TIMEOUT 120)
+  spectre_add_python_bindings_test(
     "Unit.Visualization.Python.BeamJoint"
     Test_BeamJoint.py
     "unit;visualization;python"

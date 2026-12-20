@@ -10,6 +10,7 @@ set(LIBRARY "Test_RayTracer")
 set(LIBRARY_SOURCES
   Test_BeamRegression.cpp
   Test_BeamRequest.cpp
+  Test_BlockError.cpp
   Test_KerrVariation.cpp
   Test_LightBeams.cpp
   Test_RayTracer.cpp
