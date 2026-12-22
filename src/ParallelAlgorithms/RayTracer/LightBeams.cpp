@@ -19,6 +19,7 @@
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/Factory.hpp"
 #include "ParallelAlgorithms/RayTracer/IntegrateRay.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/Camera.hpp"
+#include "ParallelAlgorithms/RayTracer/TraceBatch.hpp"
 #include "PointwiseFunctions/GeneralRelativity/Tags.hpp"
 #include "Utilities/ErrorHandling/Error.hpp"
 #include "Utilities/Gsl.hpp"
@@ -189,16 +190,24 @@ std::vector<LightBeam> trace_light_beams(
     ERROR("The stencil scale of the light beams must be positive, but is "
           << beam_options.stencil_scale << ".");
   }
-  using RayTracer_detail::BackgroundUnavailable;
-  using RayTracer_detail::BeamSideUnavailable;
-  using RayTracer_detail::CrossingSearch;
-  using RayTracer_detail::integrate_light_beam;
-  using RayTracer_detail::integrate_ray;
-  using RayTracer_detail::StencilOptions;
   auto& background_spacetime = *background_spacetime_ptr;
   auto& camera = *camera_ptr;
   background_spacetime.initialize(camera.time_bounds(frame));
   camera.initialize(frame, background_spacetime);
+  std::vector<RayTracer_detail::BeamVars> states{};
+  std::vector<LightBeam> result{};
+  RayTracer_detail::trace_initialized_beams(
+      background_spacetime, camera, pixel_indices, options, beam_options,
+      make_not_null(&states), make_not_null(&result));
+  return result;
+}
+
+void RayTracer_detail::trace_initialized_beams(
+    const BackgroundSpacetime& background_spacetime, const Camera& camera,
+    const std::vector<std::array<double, 2>>& pixel_indices,
+    const TraceOptions& options, const LightBeamOptions& beam_options,
+    const gsl::not_null<std::vector<BeamVars>*> scratch,
+    const gsl::not_null<std::vector<LightBeam>*> output) {
   TraceOptions ray_options = options;
   ray_options.num_output_steps = 0;
   const StencilOptions stencil{beam_options.length_scale,
@@ -211,8 +220,11 @@ std::vector<LightBeam> trace_light_beams(
   // Screen projection and launch state. Computed serially so projection errors
   // (e.g. orthographic cameras) are raised outside the parallel loop.
   const size_t num_beams = pixel_indices.size();
-  std::vector<LightBeam> beams(num_beams);
-  std::vector<BeamVars> launch_states(num_beams);
+  auto& beams = *output;
+  beams.clear();
+  beams.resize(num_beams);
+  auto& launch_states = *scratch;
+  launch_states.resize(num_beams);
   const auto& camera_position = camera.position();
   for (size_t p = 0; p < num_beams; ++p) {
     auto& beam = beams[p];
@@ -321,7 +333,6 @@ std::vector<LightBeam> trace_light_beams(
                    derived_background);
         });
       });
-  return beams;
 }
 
 }  // namespace ray_tracing

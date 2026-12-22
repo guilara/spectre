@@ -17,6 +17,7 @@ set(LIBRARY_SOURCES
   Test_ReferenceBeams.cpp
   Test_ReferenceRays.cpp
   Test_TraceBeams.cpp
+  Test_TraceSession.cpp
   )
 
 add_test_library(${LIBRARY} "${LIBRARY_SOURCES}")

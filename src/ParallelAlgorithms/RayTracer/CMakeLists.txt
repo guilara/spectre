@@ -19,6 +19,7 @@ spectre_target_sources(
   ReferenceBeams.cpp
   ReferenceRays.cpp
   TraceBeams.cpp
+  TraceSession.cpp
   )
 
 spectre_target_headers(
@@ -32,7 +33,9 @@ spectre_target_headers(
   ReferenceBeams.hpp
   ReferenceRays.hpp
   Tags.hpp
+  TraceBatch.hpp
   TraceBeams.hpp
+  TraceSession.hpp
   )
 
 target_link_libraries(

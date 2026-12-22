@@ -14,6 +14,7 @@
 #include "DataStructures/Tensor/Tensor.hpp"
 #include "Options/String.hpp"
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/BackgroundSpacetime.hpp"
+#include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/KerrSchild.hpp"
 #include "PointwiseFunctions/GeneralRelativity/DerivativeSpatialMetric.hpp"
 #include "PointwiseFunctions/GeneralRelativity/Tags.hpp"
 #include "Utilities/PrettyType.hpp"
@@ -116,5 +117,9 @@ bool operator!=(const WrappedGr<SolutionType>& lhs,
 template <typename SolutionType>
 PUP::able::PUP_ID WrappedGr<SolutionType>::my_PUP_ID = 0;  // NOLINT
 /// \endcond
+
+// Keep the virtual field request and its expensive solution instantiation
+// in the tracing library, including when a binding constructs the background.
+extern template class WrappedGr<gr::Solutions::KerrSchild>;
 
 }  // namespace ray_tracing

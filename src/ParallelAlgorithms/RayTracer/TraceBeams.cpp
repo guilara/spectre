@@ -30,6 +30,7 @@
 #include "ParallelAlgorithms/RayTracer/LightBeams.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/Camera.hpp"
 #include "ParallelAlgorithms/RayTracer/RayTracer.hpp"
+#include "ParallelAlgorithms/RayTracer/TraceBatch.hpp"
 #include "Utilities/ErrorHandling/Assert.hpp"
 #include "Utilities/ErrorHandling/Error.hpp"
 #include "Utilities/Gsl.hpp"
@@ -356,6 +357,68 @@ std::string beam_cache_key(const BeamMetadata& metadata) {
   return result;
 }
 
+BeamTable RayTracer_detail::beam_table(
+    const std::vector<BeamSample>& local_samples,
+    const std::vector<size_t>& sample_ids, const std::vector<LightBeam>& beams,
+    const size_t rank) {
+  const size_t num_local = beams.size();
+  BeamTable table{num_local};
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  for (size_t p = 0; p < num_local; ++p) {
+    const auto& beam = beams[p];
+    table.ray_index(p) = local_samples[p].ray_index;
+    table.sample_id(p) = sample_ids[p];
+    table.ray_status(p) = beam.ray_status;
+    table.beam_status(p) = beam.status;
+    table.time(p) = beam.crossing_time;
+    table.launch_energy(p) = beam.launch_energy;
+    for (size_t m = 0; m < 2; ++m) {
+      table.pixel_offset(p, m) = gsl::at(local_samples[p].pixel_offset, m);
+    }
+    for (size_t r = 0; r < num_vars; ++r) {
+      table.state(p, r) = gsl::at(beam.crossing_state, r);
+    }
+    for (size_t i = 0; i < 3; ++i) {
+      table.sky_direction(p, i) = gsl::at(beam.sky_direction, i);
+      table.launch_direction(p, i) = gsl::at(beam.screen.direction, i);
+      for (size_t a = 0; a < 2; ++a) {
+        table.sky_jacobian(p, i, a) = gsl::at(gsl::at(beam.sky_jacobian, a), i);
+        table.launch_axes(p, a, i) =
+            gsl::at(gsl::at(beam.screen.tangents, a), i);
+      }
+    }
+    for (size_t a = 0; a < 2; ++a) {
+      for (size_t m = 0; m < 2; ++m) {
+        table.pixel_jacobian(p, a, m) =
+            gsl::at(gsl::at(beam.screen.pixel_jacobian, a), m);
+      }
+    }
+    // Launch handedness c_1 x c_2 = nu
+    const auto& tangents = beam.screen.tangents;
+    if (not beam.screen.degenerate_pole and all_finite(tangents[0]) and
+        all_finite(tangents[1]) and
+        not(dot(cross(tangents[0], tangents[1]), beam.screen.direction) >
+            0.5)) {
+      ERROR("The launch axes of sample "
+            << p << " on rank " << rank
+            << " are not right-handed: c_1 x c_2 . nu = "
+            << dot(cross(tangents[0], tangents[1]), beam.screen.direction));
+    }
+    const auto& n = beam.sky_direction;
+    const auto& sky_jacobian = beam.sky_jacobian;
+    if (beam.status == LightBeamStatus::Valid and all_finite(n) and
+        all_finite(sky_jacobian[0]) and all_finite(sky_jacobian[1])) {
+      const auto jacobian = angular_jacobian(n, sky_jacobian);
+      table.angular_determinant(p) =
+          jacobian[0][0] * jacobian[1][1] - jacobian[0][1] * jacobian[1][0];
+    } else {
+      table.angular_determinant(p) = nan;
+    }
+  }
+
+  return table;
+}
+
 BeamFrame trace_beams(
     const gsl::not_null<BackgroundSpacetime*> background_spacetime_ptr,
     const gsl::not_null<Camera*> camera_ptr, const size_t frame,
@@ -438,72 +501,15 @@ BeamFrame trace_beams(
   const size_t num_local = local_samples.size();
   std::vector<std::array<double, 2>> pixel_indices(num_local);
   for (size_t p = 0; p < num_local; ++p) {
-    const auto& sample = local_samples[p];
-    pixel_indices[p] = {
-        {static_cast<double>(sample.ray_index % width) + sample.pixel_offset[0],
-         static_cast<double>(sample.ray_index / width) +
-             sample.pixel_offset[1]}};
+    pixel_indices[p] = RayTracer_detail::pixel_index(local_samples[p], width);
   }
   const auto beams =
       trace_light_beams(background_spacetime_ptr, camera_ptr, frame,
                         pixel_indices, options, beam_options);
 
   BeamFrame result{};
-  auto& table = result.table;
-  table = BeamTable{num_local};
-  const double nan = std::numeric_limits<double>::quiet_NaN();
-  for (size_t p = 0; p < num_local; ++p) {
-    const auto& beam = beams[p];
-    table.ray_index(p) = local_samples[p].ray_index;
-    table.sample_id(p) = sample_ids[p];
-    table.ray_status(p) = beam.ray_status;
-    table.beam_status(p) = beam.status;
-    table.time(p) = beam.crossing_time;
-    table.launch_energy(p) = beam.launch_energy;
-    for (size_t m = 0; m < 2; ++m) {
-      table.pixel_offset(p, m) = gsl::at(local_samples[p].pixel_offset, m);
-    }
-    for (size_t r = 0; r < num_vars; ++r) {
-      table.state(p, r) = gsl::at(beam.crossing_state, r);
-    }
-    for (size_t i = 0; i < 3; ++i) {
-      table.sky_direction(p, i) = gsl::at(beam.sky_direction, i);
-      table.launch_direction(p, i) = gsl::at(beam.screen.direction, i);
-      for (size_t a = 0; a < 2; ++a) {
-        table.sky_jacobian(p, i, a) = gsl::at(gsl::at(beam.sky_jacobian, a), i);
-        table.launch_axes(p, a, i) =
-            gsl::at(gsl::at(beam.screen.tangents, a), i);
-      }
-    }
-    for (size_t a = 0; a < 2; ++a) {
-      for (size_t m = 0; m < 2; ++m) {
-        table.pixel_jacobian(p, a, m) =
-            gsl::at(gsl::at(beam.screen.pixel_jacobian, a), m);
-      }
-    }
-    // Launch handedness c_1 x c_2 = nu
-    const auto& tangents = beam.screen.tangents;
-    if (not beam.screen.degenerate_pole and all_finite(tangents[0]) and
-        all_finite(tangents[1]) and
-        not(dot(cross(tangents[0], tangents[1]), beam.screen.direction) >
-            0.5)) {
-      ERROR("The launch axes of sample "
-            << p << " on rank " << rank
-            << " are not right-handed: c_1 x c_2 . nu = "
-            << dot(cross(tangents[0], tangents[1]), beam.screen.direction));
-    }
-    const auto& n = beam.sky_direction;
-    const auto& sky_jacobian = beam.sky_jacobian;
-    if (beam.status == LightBeamStatus::Valid and all_finite(n) and
-        all_finite(sky_jacobian[0]) and all_finite(sky_jacobian[1])) {
-      const auto jacobian = angular_jacobian(n, sky_jacobian);
-      table.angular_determinant(p) =
-          jacobian[0][0] * jacobian[1][1] - jacobian[0][1] * jacobian[1][0];
-    } else {
-      table.angular_determinant(p) = nan;
-    }
-  }
-
+  result.table =
+      RayTracer_detail::beam_table(local_samples, sample_ids, beams, rank);
   result.metadata = make_metadata(camera, frame, rank, num_ranks, num_samples,
                                   options, beam_options, batch);
   add_background(make_not_null(&result.metadata), *background_spacetime_ptr,

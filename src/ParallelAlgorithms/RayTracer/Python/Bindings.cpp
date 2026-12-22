@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
@@ -23,6 +24,7 @@
 #include "ParallelAlgorithms/RayTracer/ReferenceBeams.hpp"
 #include "ParallelAlgorithms/RayTracer/ReferenceRays.hpp"
 #include "ParallelAlgorithms/RayTracer/TraceBeams.hpp"
+#include "ParallelAlgorithms/RayTracer/TraceSession.hpp"
 #include "Utilities/ErrorHandling/SegfaultHandler.hpp"
 #include "Utilities/Gsl.hpp"
 #include "Utilities/Kokkos/KokkosCore.hpp"
@@ -85,6 +87,52 @@ py::array_t<T> view_to_array(const ViewType& view,
   for (size_t k = 0; k < view.span(); ++k) {
     data[k] = static_cast<T>(view.data()[k]);
   }
+  return result;
+}
+
+py::dict rays_to_dict(const std::vector<ReferenceRay>& rays) {
+  const auto size = static_cast<py::ssize_t>(rays.size());
+  py::array_t<int> ray_status(size);
+  py::array_t<bool> degenerate_pole(size);
+  py::array_t<bool> crossed(size);
+  py::array_t<bool> ambiguous(size);
+  py::array_t<bool> grazing(size);
+  py::array_t<double> launch_energy(size);
+  py::array_t<double> time(size);
+  py::array_t<double> state(std::vector<py::ssize_t>{size, 7});
+  py::array_t<double> sky_direction(std::vector<py::ssize_t>{size, 3});
+  py::array_t<double> launch_direction(std::vector<py::ssize_t>{size, 3});
+  for (py::ssize_t s = 0; s < size; ++s) {
+    const auto& ray = rays[static_cast<size_t>(s)];
+    ray_status.mutable_at(s) = static_cast<int>(ray.ray_status);
+    degenerate_pole.mutable_at(s) = ray.degenerate_pole;
+    crossed.mutable_at(s) = ray.crossed;
+    ambiguous.mutable_at(s) = ray.ambiguous;
+    grazing.mutable_at(s) = ray.grazing;
+    launch_energy.mutable_at(s) = ray.launch_energy;
+    time.mutable_at(s) = ray.crossing_time;
+    for (py::ssize_t k = 0; k < 7; ++k) {
+      state.mutable_at(s, k) =
+          gsl::at(ray.crossing_state, static_cast<size_t>(k));
+    }
+    for (py::ssize_t k = 0; k < 3; ++k) {
+      sky_direction.mutable_at(s, k) =
+          gsl::at(ray.sky_direction, static_cast<size_t>(k));
+      launch_direction.mutable_at(s, k) =
+          gsl::at(ray.launch_direction, static_cast<size_t>(k));
+    }
+  }
+  py::dict result{};
+  result["RayStatus"] = ray_status;
+  result["DegeneratePole"] = degenerate_pole;
+  result["Crossed"] = crossed;
+  result["Ambiguous"] = ambiguous;
+  result["Grazing"] = grazing;
+  result["LaunchEnergy"] = launch_energy;
+  result["Time"] = time;
+  result["State"] = state;
+  result["SkyDirection"] = sky_direction;
+  result["LaunchDirection"] = launch_direction;
   return result;
 }
 
@@ -329,8 +377,7 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
   enable_segfault_handler();
   py::module_::import("spectre.DataStructures");
   py::module_::import("spectre.DataStructures.Tensor");
-  m.def("initialize", &initialize_kokkos,
-        py::arg("num_threads") = std::nullopt,
+  m.def("initialize", &initialize_kokkos, py::arg("num_threads") = std::nullopt,
         "Initialize Kokkos with the given number of host threads. Kokkos is "
         "initialized only once per process, so call this before anything "
         "else that traces rays. Without a call, 'trace_frame' initializes "
@@ -338,8 +385,9 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
         "OMP_NUM_THREADS, or all cores). Repeating the call with the same "
         "number of threads, or with None, does nothing. The Serial backend "
         "always runs one thread.");
-  m.def("is_initialized", []() { return Kokkos::is_initialized(); },
-        "Whether Kokkos is initialized");
+  m.def(
+      "is_initialized", []() { return Kokkos::is_initialized(); },
+      "Whether Kokkos is initialized");
   m.def(
       "num_threads",
       []() {
@@ -700,6 +748,97 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
       "(arrays, metadata): a dict of named numpy arrays with one row per "
       "sample (see 'spectre.RayTracer.ReadBeams' for the names and shapes) "
       "and a dict of metadata.");
+  py::class_<TraceSession>(
+      m, "TraceSession",
+      "One initialized scene. Pass C-contiguous uintp parent indices, "
+      "float64 offsets (n,2) and uintp sample IDs. Results own their arrays.")
+      .def(
+          py::init([](BackgroundSpacetime& background_spacetime, Camera& camera,
+                      const double target_radius, const size_t frame,
+                      const std::optional<double> length_scale,
+                      const double stencil_scale,
+                      const size_t max_stencil_retries, const double abs_tol,
+                      const double rel_tol,
+                      const std::optional<double> escape_radius,
+                      const double max_redshift, const double pole_tolerance,
+                      const double grazing_tolerance,
+                      const size_t num_crossing_samples) {
+            initialize_kokkos(std::nullopt);
+            const auto [options, beam_options] = make_beam_options(
+                target_radius, length_scale, stencil_scale, max_stencil_retries,
+                abs_tol, rel_tol, escape_radius, max_redshift, pole_tolerance,
+                grazing_tolerance, num_crossing_samples);
+            return std::make_unique<TraceSession>(background_spacetime, camera,
+                                                  frame, options, beam_options);
+          }),
+          py::arg("background_spacetime"), py::arg("camera"),
+          py::arg("target_radius"), py::arg("frame") = 0,
+          py::arg("length_scale") = std::nullopt,
+          py::arg("stencil_scale") = default_light_beam_options.stencil_scale,
+          py::arg("max_stencil_retries") =
+              default_light_beam_options.max_stencil_retries,
+          py::arg("abs_tol") = default_options.abs_tol,
+          py::arg("rel_tol") = default_options.rel_tol,
+          py::arg("escape_radius") = default_options.escape_radius,
+          py::arg("max_redshift") = default_options.max_redshift,
+          py::arg("pole_tolerance") = default_light_beam_options.pole_tolerance,
+          py::arg("grazing_tolerance") =
+              default_light_beam_options.grazing_tolerance,
+          py::arg("num_crossing_samples") =
+              default_light_beam_options.num_crossing_samples)
+      .def_property_readonly("metadata",
+                             [](const TraceSession& session) {
+                               return metadata_to_dict(session.metadata());
+                             })
+      .def_property_readonly("ray_key", &TraceSession::ray_key)
+      .def_property_readonly("beam_key", &TraceSession::beam_key)
+      .def_property_readonly("capacities", &TraceSession::capacities)
+      .def(
+          "trace_rays",
+          [](TraceSession& session,
+             const py::array_t<size_t, py::array::c_style>& indices,
+             const py::array_t<double, py::array::c_style>& offsets,
+             const py::array_t<size_t, py::array::c_style>& ids) {
+            const auto samples = make_samples(indices, offsets, ids).value();
+            auto batch = [&]() {
+              const py::gil_scoped_release release{};
+              return session.trace_rays(samples);
+            }();
+            auto result = rays_to_dict(batch.rays);
+            const auto n = static_cast<py::ssize_t>(batch.samples.size());
+            py::array_t<size_t> parents(n), identities(n);
+            py::array_t<double> positions(std::vector<py::ssize_t>{n, 2});
+            for (py::ssize_t i = 0; i < n; ++i) {
+              const auto& sample = batch.samples[static_cast<size_t>(i)];
+              parents.mutable_at(i) = sample.ray_index;
+              identities.mutable_at(i) = sample.sample_id.value();
+              positions.mutable_at(i, 0) = sample.pixel_offset[0];
+              positions.mutable_at(i, 1) = sample.pixel_offset[1];
+            }
+            result["RayIndex"] = parents;
+            result["PixelOffset"] = positions;
+            result["SampleId"] = identities;
+            return result;
+          },
+          py::arg("ray_indices").noconvert(),
+          py::arg("pixel_offsets").noconvert(),
+          py::arg("sample_ids").noconvert())
+      .def(
+          "trace_beams",
+          [](TraceSession& session,
+             const py::array_t<size_t, py::array::c_style>& indices,
+             const py::array_t<double, py::array::c_style>& offsets,
+             const py::array_t<size_t, py::array::c_style>& ids) {
+            const auto samples = make_samples(indices, offsets, ids).value();
+            auto batch = [&]() {
+              const py::gil_scoped_release release{};
+              return session.trace_beams(samples);
+            }();
+            return beam_table_to_dict(batch);
+          },
+          py::arg("ray_indices").noconvert(),
+          py::arg("pixel_offsets").noconvert(),
+          py::arg("sample_ids").noconvert());
   m.def(
       "beam_metadata",
       [](BackgroundSpacetime& background_spacetime, Camera& camera,
@@ -763,50 +902,7 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
         const auto rays = trace_reference_rays(
             make_not_null(&background_spacetime), make_not_null(&camera), frame,
             samples, options, beam_options);
-        const auto size = static_cast<py::ssize_t>(rays.size());
-        py::array_t<int> ray_status(size);
-        py::array_t<bool> degenerate_pole(size);
-        py::array_t<bool> crossed(size);
-        py::array_t<bool> ambiguous(size);
-        py::array_t<bool> grazing(size);
-        py::array_t<double> launch_energy(size);
-        py::array_t<double> time(size);
-        py::array_t<double> state(std::vector<py::ssize_t>{size, 7});
-        py::array_t<double> sky_direction(std::vector<py::ssize_t>{size, 3});
-        py::array_t<double> launch_direction(
-            std::vector<py::ssize_t>{size, 3});
-        for (py::ssize_t s = 0; s < size; ++s) {
-          const auto& ray = rays[static_cast<size_t>(s)];
-          ray_status.mutable_at(s) = static_cast<int>(ray.ray_status);
-          degenerate_pole.mutable_at(s) = ray.degenerate_pole;
-          crossed.mutable_at(s) = ray.crossed;
-          ambiguous.mutable_at(s) = ray.ambiguous;
-          grazing.mutable_at(s) = ray.grazing;
-          launch_energy.mutable_at(s) = ray.launch_energy;
-          time.mutable_at(s) = ray.crossing_time;
-          for (py::ssize_t k = 0; k < 7; ++k) {
-            state.mutable_at(s, k) =
-                gsl::at(ray.crossing_state, static_cast<size_t>(k));
-          }
-          for (py::ssize_t k = 0; k < 3; ++k) {
-            sky_direction.mutable_at(s, k) =
-                gsl::at(ray.sky_direction, static_cast<size_t>(k));
-            launch_direction.mutable_at(s, k) =
-                gsl::at(ray.launch_direction, static_cast<size_t>(k));
-          }
-        }
-        py::dict result{};
-        result["RayStatus"] = ray_status;
-        result["DegeneratePole"] = degenerate_pole;
-        result["Crossed"] = crossed;
-        result["Ambiguous"] = ambiguous;
-        result["Grazing"] = grazing;
-        result["LaunchEnergy"] = launch_energy;
-        result["Time"] = time;
-        result["State"] = state;
-        result["SkyDirection"] = sky_direction;
-        result["LaunchDirection"] = launch_direction;
-        return result;
+        return rays_to_dict(rays);
       },
       py::arg("background_spacetime"), py::arg("camera"),
       py::arg("ray_indices"), py::arg("pixel_offsets"),

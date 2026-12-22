@@ -1,0 +1,150 @@
+// Distributed under the MIT License.
+// See LICENSE.txt for details.
+
+#include "Framework/TestingFramework.hpp"
+
+#include <array>
+#include <cmath>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <vector>
+
+#include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/WrappedGr.hpp"
+#include "ParallelAlgorithms/RayTracer/ReferenceBeams.hpp"
+#include "ParallelAlgorithms/RayTracer/TraceSession.hpp"
+#include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/KerrSchild.hpp"
+#include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/Minkowski.hpp"
+
+namespace ray_tracing {
+namespace {
+using Flat = WrappedGr<gr::Solutions::Minkowski<3>>;
+
+class TestBackground : public Flat {
+ public:
+  std::shared_ptr<size_t> initializations = std::make_shared<size_t>(0);
+  bool fail = false;
+  std::unique_ptr<BackgroundSpacetime> get_clone() const override {
+    return std::make_unique<TestBackground>(*this);
+  }
+  void initialize(std::array<double, 2> /*bounds*/) override {
+    ++*initializations;
+  }
+  std::optional<tuples::tagged_tuple_from_typelist<tags>> variables(
+      const tnsr::I<double, 3, Frame>& x, const double time,
+      const std::optional<gsl::not_null<std::vector<size_t>*>> order)
+      const override {
+    if (fail and time < 0.) {
+      throw std::runtime_error("synthetic failure");
+    }
+    if (x.get(0) >= 10. and x.get(1) >= 0.3) {
+      return std::nullopt;
+    }
+    return Flat::variables(x, time, order);
+  }
+};
+
+Camera camera(const double duration = 100.) {
+  return Camera{{{0., 0., 0.}},
+                {{10., 0., 0.}},
+                {{0., 0., 1.}},
+                PerspectiveProjection{{{60., 60.}}},
+                {{3, 3}},
+                true,
+                0.,
+                0.,
+                1,
+                duration};
+}
+
+SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.TraceSession",
+                  "[Unit][ParallelAlgorithms]") {
+  const LightBeamOptions settings{.target_radius = 20., .length_scale = 1.};
+  const auto kerr = [](const double speed) {
+    return WrappedGr<gr::Solutions::KerrSchild>{gr::Solutions::KerrSchild{
+        1., {{0., 0., 0.5}}, {{-30., 0., 0.}}, {{0., speed, 0.}}}};
+  };
+  const TraceSession static_scene(kerr(0.), camera(), 0, {}, settings);
+  const TraceSession boosted(kerr(0.01), camera(), 0, {}, settings);
+  CHECK(static_scene.metadata().numbers.at("BackgroundBoostY") == 0.);
+  CHECK(boosted.metadata().numbers.at("BackgroundBoostY") == 0.01);
+  CHECK(static_scene.beam_key() != boosted.beam_key());
+  CHECK(static_scene.ray_key() != boosted.ray_key());
+  auto stencil = settings;
+  stencil.stencil_scale *= 2.;
+  const TraceSession changed(kerr(0.), camera(), 0, {}, stencil);
+  CHECK(static_scene.beam_key() != changed.beam_key());
+  CHECK(static_scene.ray_key() == changed.ray_key());
+  CHECK_THROWS_AS(TraceSession(Flat{}, camera(), 1, {}, settings),
+                  std::invalid_argument);
+  const BeamSample center{4, {{0., 0.}}, 42};
+  const BeamSample other{4, {{2., -0.25}}, 43};
+  TestBackground bg{};
+  TraceSession first(bg, camera(), 0, {}, settings);
+  const auto old = first.trace_rays({center});
+  REQUIRE(old.rays[0].crossed);
+  bg.fail = true;
+  {
+    TraceSession second(bg, camera(), 0, {}, settings);
+    CHECK(second.trace_rays({center}).rays[0].ray_status == RayStatus::Failed);
+  }
+  CHECK(*bg.initializations == 2);
+  CHECK_FALSE(beam_cache_reusable(first.metadata()));
+  const auto beam = first.trace_beams({center});
+  CHECK(beam.beam_status(0) == LightBeamStatus::Valid);
+  CHECK(first.trace_beams({}).size() == 0);
+  CHECK(first.trace_rays({}).rays.empty());
+  CHECK_THROWS_AS(first.trace_beams({center, center}), std::invalid_argument);
+  CHECK_THROWS_AS(first.trace_rays({BeamSample{9, {}, 1}}),
+                  std::invalid_argument);
+  CHECK_THROWS_AS(first.trace_rays({BeamSample{0, {}}}), std::invalid_argument);
+  CHECK_THROWS_AS(first.trace_rays({BeamSample{
+                      0, {{std::numeric_limits<double>::quiet_NaN(), 0.}}, 1}}),
+                  std::invalid_argument);
+  const auto more = first.trace_rays({other, center});
+  const auto capacities = first.capacities();
+  CHECK(more.samples[1].sample_id == 42);
+  CHECK(more.rays[1].crossing_state == old.rays[0].crossing_state);
+  CHECK(first.trace_rays({center}).rays[0].crossed);
+  CHECK(first.capacities() == capacities);
+  CHECK(*bg.initializations == 2);
+  CHECK(beam.sample_id(0) == 42);
+  CHECK(beam.angular_determinant(0) == approx(1.));
+  CHECK(first.beam_key() != first.ray_key());
+
+  bg.fail = false;
+  auto side = settings;
+  side.stencil_scale = 1.;
+  side.max_stencil_retries = 0;
+  TraceSession unavailable(bg, camera(), 0, {}, side);
+  const auto result = unavailable.trace_beams({center});
+  CHECK(result.beam_status(0) == LightBeamStatus::Unavailable);
+  CHECK(std::isfinite(result.time(0)));
+  CHECK(std::isnan(result.angular_determinant(0)));
+  CHECK(std::isnan(result.sky_jacobian(0, 0, 0)));
+  TraceSession short_run(Flat{}, camera(1.), 0, {}, settings);
+  CHECK(short_run.trace_rays({center}).rays[0].ray_status ==
+        RayStatus::TimeLimitReached);
+  TraceOptions cutoff{};
+  cutoff.escape_radius = 0.001;
+  TraceSession early(Flat{}, camera(), 0, cutoff, settings);
+  const auto escaped = early.trace_rays({center}).rays[0];
+  CHECK(escaped.ray_status == RayStatus::Escaped);
+  CHECK_FALSE(escaped.crossed);
+  CHECK(std::isnan(escaped.sky_direction[0]));
+  cutoff.max_redshift = -1.;
+  TraceSession capture(Flat{}, camera(), 0, cutoff, settings);
+  CHECK(capture.trace_rays({center}).rays[0].ray_status == RayStatus::Captured);
+  auto grazing = settings;
+  grazing.grazing_tolerance = 2.;
+  TraceSession tangent(Flat{}, camera(), 0, {}, grazing);
+  CHECK(tangent.trace_rays({center}).rays[0].grazing);
+  CHECK(tangent.trace_beams({center}).beam_status(0) ==
+        LightBeamStatus::Grazing);
+  const auto roots = first_outward_crossing({-1., 1., -1., 1.});
+  CHECK(roots.ambiguous);
+  CHECK(roots.interval == 0);
+}
+}  // namespace
+}  // namespace ray_tracing

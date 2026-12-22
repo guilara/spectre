@@ -17,6 +17,7 @@
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/Factory.hpp"
 #include "ParallelAlgorithms/RayTracer/IntegrateRay.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/Camera.hpp"
+#include "ParallelAlgorithms/RayTracer/TraceBatch.hpp"
 #include "Utilities/ErrorHandling/Error.hpp"
 #include "Utilities/Gsl.hpp"
 #include "Utilities/Kokkos/KokkosCore.hpp"
@@ -55,16 +56,23 @@ std::vector<ReferenceRay> trace_reference_rays(
     ERROR("The target radius of the reference rays must be positive, but is "
           << beam_options.target_radius << ".");
   }
-  using RayTracer_detail::BackgroundUnavailable;
-  using RayTracer_detail::CrossingSearch;
-  using RayTracer_detail::integrate_ray;
-  using RayTracer_detail::Vars;
   auto& background_spacetime = *background_spacetime_ptr;
   auto& camera = *camera_ptr;
-  const size_t num_rays = camera.num_rays(frame);
-  const size_t width = camera.resolution()[0];
   background_spacetime.initialize(camera.time_bounds(frame));
   camera.initialize(frame, background_spacetime);
+  std::vector<RayTracer_detail::Vars> states{};
+  return RayTracer_detail::trace_initialized_rays(
+      background_spacetime, camera, frame, samples, options, beam_options,
+      make_not_null(&states));
+}
+
+std::vector<ReferenceRay> RayTracer_detail::trace_initialized_rays(
+    const BackgroundSpacetime& background_spacetime, const Camera& camera,
+    const size_t frame, const std::vector<BeamSample>& samples,
+    const TraceOptions& options, const LightBeamOptions& beam_options,
+    const gsl::not_null<std::vector<Vars>*> scratch) {
+  const size_t num_rays = camera.num_rays(frame);
+  const size_t width = camera.resolution()[0];
   TraceOptions ray_options = options;
   ray_options.num_output_steps = 0;
   const double nan = std::numeric_limits<double>::quiet_NaN();
@@ -75,7 +83,8 @@ std::vector<ReferenceRay> trace_reference_rays(
   // bitwise equal launches.
   const size_t num_samples = samples.size();
   std::vector<ReferenceRay> rays(num_samples);
-  std::vector<Vars> states(num_samples);
+  auto& states = *scratch;
+  states.resize(num_samples);
   const auto& position = camera.position();
   for (size_t s = 0; s < num_samples; ++s) {
     const auto& sample = samples[s];
@@ -90,10 +99,7 @@ std::vector<ReferenceRay> trace_reference_rays(
                              << sample.pixel_offset[0] << ", "
                              << sample.pixel_offset[1] << ").");
     }
-    const std::array<double, 2> pixel_index{
-        {static_cast<double>(sample.ray_index % width) + sample.pixel_offset[0],
-         static_cast<double>(sample.ray_index / width) +
-             sample.pixel_offset[1]}};
+    const auto pixel_index = RayTracer_detail::pixel_index(sample, width);
     auto& ray = rays[s];
     ray.crossing_state = {{nan, nan, nan, nan, nan, nan, nan}};
     ray.sky_direction = {{nan, nan, nan}};

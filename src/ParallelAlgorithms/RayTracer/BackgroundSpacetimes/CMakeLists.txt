@@ -5,6 +5,7 @@ spectre_target_sources(
   ${LIBRARY}
   PRIVATE
   NumericData.cpp
+  WrappedGr.cpp
   )
 
 spectre_target_headers(
