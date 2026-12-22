@@ -19,6 +19,7 @@
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/Factory.hpp"
 #include "ParallelAlgorithms/RayTracer/BeamRequest.hpp"
 #include "ParallelAlgorithms/RayTracer/LightBeams.hpp"
+#include "ParallelAlgorithms/RayTracer/Python/Screen.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/Factory.hpp"
 #include "ParallelAlgorithms/RayTracer/RayTracer.hpp"
 #include "ParallelAlgorithms/RayTracer/ReferenceBeams.hpp"
@@ -374,6 +375,7 @@ BeamRequest dict_to_beam_request(const py::dict& dict) {
 }  // namespace
 
 PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
+  bind_screen(m);
   enable_segfault_handler();
   py::module_::import("spectre.DataStructures");
   py::module_::import("spectre.DataStructures.Tensor");
