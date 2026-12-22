@@ -8,6 +8,8 @@ spectre_python_add_module(
   LIBRARY_NAME ${LIBRARY}
   SOURCES
   Bindings.cpp
+  Diffuse.cpp
+  Diffuse.hpp
   Screen.cpp
   Screen.hpp
   PYTHON_FILES

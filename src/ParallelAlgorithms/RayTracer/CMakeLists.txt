@@ -14,6 +14,8 @@ spectre_target_sources(
   PRIVATE
   BeamReconstruction.cpp
   BeamRequest.cpp
+  DiffuseFilter.cpp
+  DiffuseSession.cpp
   IntegrateRay.cpp
   LightBeams.cpp
   RayTracer.cpp
@@ -22,6 +24,7 @@ spectre_target_sources(
   ScreenMesh.cpp
   ScreenPolicy.cpp
   ScreenSession.cpp
+  SharedSampling.cpp
   TraceBeams.cpp
   TraceSession.cpp
   )
@@ -29,9 +32,12 @@ spectre_target_sources(
 # Preserve direct division in the frozen screen calculations.
 set_property(SOURCE
   BeamReconstruction.cpp
+  DiffuseFilter.cpp
+  DiffuseSession.cpp
   ScreenMesh.cpp
   ScreenPolicy.cpp
   ScreenSession.cpp
+  SharedSampling.cpp
   APPEND PROPERTY COMPILE_OPTIONS -fno-reciprocal-math -ffp-contract=off
   )
 
@@ -41,6 +47,8 @@ spectre_target_headers(
   HEADERS
   BeamReconstruction.hpp
   BeamRequest.hpp
+  DiffuseFilter.hpp
+  DiffuseSession.hpp
   IntegrateRay.hpp
   LightBeams.hpp
   RayTracer.hpp
@@ -51,6 +59,7 @@ spectre_target_headers(
   ScreenMesh.hpp
   ScreenPolicy.hpp
   ScreenSession.hpp
+  SharedSampling.hpp
   TraceBatch.hpp
   TraceBeams.hpp
   TraceSession.hpp

@@ -16,6 +16,7 @@ set(LIBRARY_SOURCES
   Test_RayTracer.cpp
   Test_ReferenceBeams.cpp
   Test_ReferenceRays.cpp
+  Test_Diffuse.cpp
   Test_Screen.cpp
   Test_TraceBeams.cpp
   Test_TraceSession.cpp

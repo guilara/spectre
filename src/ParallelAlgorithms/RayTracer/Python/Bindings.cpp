@@ -18,7 +18,9 @@
 #include "DataStructures/Tensor/Tensor.hpp"
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/Factory.hpp"
 #include "ParallelAlgorithms/RayTracer/BeamRequest.hpp"
+#include "ParallelAlgorithms/RayTracer/DiffuseSession.hpp"
 #include "ParallelAlgorithms/RayTracer/LightBeams.hpp"
+#include "ParallelAlgorithms/RayTracer/Python/Diffuse.hpp"
 #include "ParallelAlgorithms/RayTracer/Python/Screen.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/Factory.hpp"
 #include "ParallelAlgorithms/RayTracer/RayTracer.hpp"
@@ -376,6 +378,7 @@ BeamRequest dict_to_beam_request(const py::dict& dict) {
 
 PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
   bind_screen(m);
+  bind_diffuse(m);
   enable_segfault_handler();
   py::module_::import("spectre.DataStructures");
   py::module_::import("spectre.DataStructures.Tensor");
@@ -993,6 +996,11 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
       "and the baseline files, then trace the requested samples of this rank "
       "as the request's batch. Returns (arrays, metadata) like "
       "'trace_beams'.");
+  m.def("reconstruct_c8", &screen::reconstruct_c8, py::arg("model"),
+        py::arg("identity"), py::arg("first_row"), py::arg("count"),
+        py::arg("threads") = 1, py::call_guard<py::gil_scoped_release>());
+  m.def("resolve_c8", &screen::resolve_c8, py::arg("block"), py::arg("session"),
+        py::arg("rolled"), py::call_guard<py::gil_scoped_release>());
 }
 
 }  // namespace ray_tracing
