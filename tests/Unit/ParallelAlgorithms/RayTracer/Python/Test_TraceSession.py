@@ -30,6 +30,29 @@ class TestTraceSession(unittest.TestCase):
     def setUpClass(cls):
         rt.initialize(num_threads=1)
 
+    def test_identity_rejection(self):
+        session = rt.TraceSession(rt.Minkowski(), camera(), 20.0)
+        identity = rt.DirectionId(
+            rt.C8(1, 1, True, 0.0), "scene", "wrong", "roll", False
+        )
+        block = rt.DirectionBlock(
+            identity,
+            0,
+            np.zeros(8, np.uintp),
+            np.ones(8, np.int32),
+            np.ones(8, np.uint8),
+            np.tile([1.0, 0.0, 0.0], (8, 1)),
+        )
+        for rolled in [True, False]:
+            with self.assertRaises(ValueError):
+                rt.resolve_c8(block, session, rolled)
+        args = (
+            np.array([], np.uintp),
+            np.zeros((0, 2)),
+            np.array([], np.uintp),
+        )
+        self.assertEqual(session.trace_rays(*args)["Time"].shape, (0,))
+
     def test_lifetime(self):
         session = rt.TraceSession(rt.Minkowski(), camera(), 20.0)
         parents = np.array([8, 15, 0, 24], dtype=np.uintp)

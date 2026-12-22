@@ -113,6 +113,14 @@ spectre_add_python_bindings_test(
 set(RENDER_BEAMS_DEPENDENCY None)
 if (TARGET Kokkos::kokkos)
   set(RENDER_BEAMS_DEPENDENCY PyRayTracer)
+  foreach(module BeamDirections BeamOracle)
+    spectre_add_python_bindings_test(
+      "Unit.Visualization.Python.${module}"
+      Test_${module}.py
+      "unit;visualization;python"
+      PyRayTracer
+      TIMEOUT 10)
+  endforeach()
   spectre_add_python_bindings_test(
     "Unit.Visualization.Python.BeamCritical"
     Test_BeamCritical.py

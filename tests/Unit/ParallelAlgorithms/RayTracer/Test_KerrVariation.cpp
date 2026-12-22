@@ -30,17 +30,20 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.KerrVariation",
     u[6] = 1.;
     CHECK(k.rate(y, u, f) == f);
     auto scaled = w;
-    for (size_t i = 0; i < 3; i++)
+    for (size_t i = 0; i < 3; i++) {
       scaled[i] /= 100.;
+    }
     CHECK(k.rate(y, w, f) != k.rate(y, scaled, f));
-    for (size_t i = 0; i < 3; i++)
+    for (size_t i = 0; i < 3; i++) {
       scaled[i] *= 100.;
+    }
     CHECK(k.rate(y, w, f) == k.rate(y, scaled, f));
-    for (size_t i = 0; i < 3; i++)
+    for (size_t i = 0; i < 3; i++) {
       for (size_t j = 0; j < 3; j++) {
         variation::Jet s;
-        for (size_t m = 0; m < 3; m++)
+        for (size_t m = 0; m < 3; m++) {
           s = s + k.G[i][m] * k.gamma[m][j];
+        }
         CHECK(std::abs(s.z - double(i == j)) < 1.e-12);
         for (size_t l = 0; l < 3; l++) {
           CHECK(std::abs(s.g[l]) < 1.e-12);
@@ -50,6 +53,7 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.KerrVariation",
           }
         }
       }
+    }
   }
 }
 SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.CommonStages",

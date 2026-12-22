@@ -3,6 +3,7 @@
 import itertools
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
@@ -14,7 +15,9 @@ from spectre.Visualization import BeamBoundary as w
 
 class TestBoundary(unittest.TestCase):
     def setUp(self):
-        self.enterContext(w.c.d.offline())
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.stack.enter_context(w.c.d.offline())
 
     def test_mesh(self):
         pts = np.array([[0, 0], [6, 0], [0, 6], [6, 6]])
@@ -232,26 +235,28 @@ class TestBoundary(unittest.TestCase):
         mesh = w.Mesh(grid[:3], search.label[:3])
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            self.enterContext(patch.object(w, "ROOT", root))
-            self.enterContext(
+            self.stack.enter_context(patch.object(w, "ROOT", root))
+            self.stack.enter_context(
                 patch.object(
                     w, "ORDERS", {"first": ("B", 1), "second": ("B", 1)}
                 )
             )
-            self.enterContext(
+            self.stack.enter_context(
                 patch.object(w, "check_initial", return_value="locked")
             )
-            self.enterContext(
+            self.stack.enter_context(
                 patch.object(
                     w,
                     "foundation",
                     return_value=({}, search, grid, {"B": np.arange(3)}),
                 )
             )
-            self.enterContext(
+            self.stack.enter_context(
                 patch.object(w.x, "read", return_value=({"old": []}, {}))
             )
-            self.enterContext(patch.object(w.x, "archived", return_value=None))
+            self.stack.enter_context(
+                patch.object(w.x, "archived", return_value=None)
+            )
             w.b.seal(
                 root / "initial60_B.json",
                 dict(topology=mesh.digest, weights=[[0, 2, 1.0]]),

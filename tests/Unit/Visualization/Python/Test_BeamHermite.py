@@ -1,6 +1,7 @@
 # Distributed under the MIT License.
 # See LICENSE.txt for details.
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -14,7 +15,9 @@ from spectre.Visualization import BeamHermite as h
 
 class TestHermite(unittest.TestCase):
     def setUp(self):
-        self.enterContext(h.z.c.d.offline())
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.stack.enter_context(h.z.c.d.offline())
         self.x = np.array([[-0.5, -0.4], [0.5, -0.4], [0, 0.6]])
 
     def test_quadratic(self):

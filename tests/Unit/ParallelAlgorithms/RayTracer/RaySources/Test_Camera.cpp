@@ -84,26 +84,23 @@ void test_projection_options() {
           "Spherical:\n"
           "  AngularExtent: [360.0, 180.0]")));
   // The projection can't be inferred from its options alone
-  CHECK_THROWS_WITH(
-      TestHelpers::test_creation<Camera::Projection::type>(
-          "OpeningAngle: [60.0, 40.0]"),
-      Catch::Matchers::ContainsSubstring(
-          "Failed to convert value to type "
-          "PerspectiveProjection or OrthographicProjection or "
-          "SphericalProjection"));
+  CHECK_THROWS_WITH(TestHelpers::test_creation<Camera::Projection::type>(
+                        "OpeningAngle: [60.0, 40.0]"),
+                    Catch::Matchers::ContainsSubstring(
+                        "Failed to convert value to type "
+                        "PerspectiveProjection or OrthographicProjection or "
+                        "SphericalProjection"));
   // The angular extent of the spherical projection is bounded
-  CHECK_THROWS_WITH(
-      TestHelpers::test_creation<Camera::Projection::type>(
-          "Spherical:\n"
-          "  AngularExtent: [400.0, 180.0]"),
-      Catch::Matchers::ContainsSubstring(
-          "The longitude extent must be in (0, 360] degrees"));
-  CHECK_THROWS_WITH(
-      TestHelpers::test_creation<Camera::Projection::type>(
-          "Spherical:\n"
-          "  AngularExtent: [360.0, 0.0]"),
-      Catch::Matchers::ContainsSubstring(
-          "The latitude extent must be in (0, 180] degrees"));
+  CHECK_THROWS_WITH(TestHelpers::test_creation<Camera::Projection::type>(
+                        "Spherical:\n"
+                        "  AngularExtent: [400.0, 180.0]"),
+                    Catch::Matchers::ContainsSubstring(
+                        "The longitude extent must be in (0, 360] degrees"));
+  CHECK_THROWS_WITH(TestHelpers::test_creation<Camera::Projection::type>(
+                        "Spherical:\n"
+                        "  AngularExtent: [360.0, 0.0]"),
+                    Catch::Matchers::ContainsSubstring(
+                        "The latitude extent must be in (0, 180] degrees"));
 }
 
 void check_flat_tetrad(const Camera& camera) {
@@ -195,10 +192,10 @@ void check_spherical_flat(
     const std::string& angular_extent,
     const std::vector<std::pair<size_t, tnsr::i<double, 3>>>&
         expected_momenta) {
-  auto camera = test_camera(camera_options(
-      "    Spherical:\n"
-      "      AngularExtent: " +
-      angular_extent + "\n"));
+  auto camera =
+      test_camera(camera_options("    Spherical:\n"
+                                 "      AngularExtent: " +
+                                 angular_extent + "\n"));
   CHECK(std::holds_alternative<SphericalProjection>(camera.projection()));
   const WrappedGr<gr::Solutions::Minkowski<3>> background_spacetime{};
   camera.initialize(/* frame */ 0, background_spacetime);
@@ -255,10 +252,10 @@ void test_spherical_flat() {
 void test_moving_flat() {
   INFO("Moving camera in flat spacetime");
   const double speed = 0.6;
-  auto camera = test_camera(camera_options(
-      "    Spherical:\n"
-      "      AngularExtent: [360.0, 180.0]\n",
-      "[-0.6, 0.0, 0.0]"));
+  auto camera =
+      test_camera(camera_options("    Spherical:\n"
+                                 "      AngularExtent: [360.0, 180.0]\n",
+                                 "[-0.6, 0.0, 0.0]"));
   CHECK(camera.velocity() == std::array{-speed, 0.0, 0.0});
   const WrappedGr<gr::Solutions::Minkowski<3>> background_spacetime{};
   camera.initialize(/* frame */ 0, background_spacetime);
@@ -311,10 +308,10 @@ void test_moving_flat() {
   }
   {
     INFO("The velocity must be timelike");
-    auto light_speed_camera = test_camera(camera_options(
-        "    Perspective:\n"
-        "      OpeningAngle: [60.0, 40.0]\n",
-        "[0.0, 1.0, 0.0]"));
+    auto light_speed_camera =
+        test_camera(camera_options("    Perspective:\n"
+                                   "      OpeningAngle: [60.0, 40.0]\n",
+                                   "[0.0, 1.0, 0.0]"));
     CHECK_THROWS_WITH(
         light_speed_camera.initialize(/* frame */ 0, background_spacetime),
         Catch::Matchers::ContainsSubstring("is not timelike"));

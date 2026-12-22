@@ -29,6 +29,23 @@ class TestDiffuse(unittest.TestCase):
         with self.assertRaises(ValueError):
             rt.DirectionId(grid, "mesh", "base", "base", True).encode(keys)
 
+    def test_colors(self):
+        source = np.array([[2.0, 3.0, 6.0]]) / 7.0
+        result = rt.diffuse_skies(source)
+        source[:] = 0.0
+        self.assertEqual(result.shape, (1, 8))
+        self.assertEqual(result.dtype, np.float64)
+        np.testing.assert_allclose(
+            result[0, :4], [1.0, 0.5 + 0.8 / 7, 0.5 + 1.2 / 7, 0.5 + 2.4 / 7]
+        )
+        with self.assertRaises(ValueError):
+            rt.diffuse_skies(np.zeros((2, 2)))
+        with self.assertRaises(ValueError):
+            rt.display_diffuse(np.array([np.nan]))
+        rgb = rt.display_diffuse(np.array([[-1.0, 0.25, 2.0]]))
+        self.assertEqual(rgb.dtype, np.uint8)
+        np.testing.assert_equal(rgb, [[0, 128, 255]])
+
     def test_tiles(self):
         for width in [1, 3, 7]:
             height = 5
@@ -74,6 +91,15 @@ class TestDiffuse(unittest.TestCase):
                     self.assertAlmostEqual(z, result["Z"][i], places=12)
                     self.assertEqual(result["members"][i], np.sum(r <= 4))
                     self.assertEqual(result["intensity"][i, 0], 1.0)
+                    solid_angle = (
+                        2
+                        * math.pi**2
+                        * math.sin(math.pi * (y + 0.5) / height)
+                        / (width * height)
+                    )
+                    self.assertAlmostEqual(
+                        result["flux"][i, 0], solid_angle, places=13
+                    )
                     self.assertAlmostEqual(
                         result["intensity"][i, 1],
                         0.9

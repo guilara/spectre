@@ -3,6 +3,7 @@
 import itertools
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,8 +16,10 @@ from spectre.Visualization import BeamJoint as j
 
 class TestJoint(unittest.TestCase):
     def setUp(self):
-        self.enterContext(j.z.c.d.offline())
-        self.out = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.stack.enter_context(j.z.c.d.offline())
+        self.out = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
 
     def test_design(self):
         design = list(itertools.product(j.CASES, j.TOLS))

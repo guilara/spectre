@@ -1,6 +1,7 @@
 # Distributed under the MIT License.
 # See LICENSE.txt for details.
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -15,9 +16,11 @@ from spectre.Visualization import BeamPair as p
 
 class TestBeamPair(unittest.TestCase):
     def setUp(self):
-        self.enterContext(p.z.c.d.offline())
-        self.out = Path(self.enterContext(TemporaryDirectory()))
-        self.enterContext(patch.object(p, "R", self.out))
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.stack.enter_context(p.z.c.d.offline())
+        self.out = Path(self.stack.enter_context(TemporaryDirectory()))
+        self.stack.enter_context(patch.object(p, "R", self.out))
 
     def test_roles(self):
         with self.assertRaises(ValueError):

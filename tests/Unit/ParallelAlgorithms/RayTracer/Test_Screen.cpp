@@ -5,13 +5,10 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
-#include <numbers>
 #include <stdexcept>
-#include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/WrappedGr.hpp"
+
 #include "ParallelAlgorithms/RayTracer/ScreenMath.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenSession.hpp"
-#include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/Minkowski.hpp"
 
 namespace ray_tracing::screen {
 namespace {
@@ -107,152 +104,8 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.Screen",
   CHECK(border.predict(border.locate({{3.5, 4.5}})[0]).decision ==
         Decision::Missing);
 
-  // Degree-elevated affine polynomial (u, v, 1), normalized at u=v=1/4.
-  Patch linear{};
-  linear.has_h = true;
-  linear.hermite = {{{0, 0, 1},
-                     {1, 0, 1},
-                     {0, 1, 1},
-                     {1. / 3, 0, 1},
-                     {2. / 3, 0, 1},
-                     {2. / 3, 1. / 3, 1},
-                     {1. / 3, 2. / 3, 1},
-                     {0, 2. / 3, 1},
-                     {0, 1. / 3, 1},
-                     {1. / 3, 1. / 3, 1}}};
-  const auto value = evaluate(g, mesh.faces()[1], linear, {4, 3.5},
-                              g.ray({4, 3.5}), false, &a);
-  const auto expected = unit({.25, .25, 1});
-  CHECK(angle(value.direction, expected) < 1.e-13);
-  CHECK(length(add(a.pixel[0], scale(project({.5, 0, 0}, expected),
-                                     -1 / std::sqrt(1.125)))) < 1.e-13);
-  linear.hermite = {};
-  CHECK_FALSE(
-      evaluate(g, mesh.faces()[1], linear, {4, 4}, tie.ray, false).valid);
   nodes.scene = "other";
   CHECK_THROWS_AS(fit(mesh, nodes), std::invalid_argument);
-  const double nan = std::numeric_limits<double>::quiet_NaN();
-  Patch p{};
-  p.has_h = true;
-  p.has_ct = true;
-  const auto gate = [&](double eta, double lim) {
-    return classify_v1(p, 4 * eta, nan, lim, false, false, 1).decision.mask;
-  };
-  CHECK(gate(std::nextafter(2.5e-15, 0.), 1) == -1);
-  CHECK(gate(2.5e-15, 1) == -1);
-  CHECK(gate(std::nextafter(2.5e-15, 1.), 1) == 1);
-  CHECK(gate(1.e-12, std::nextafter(1.e-10, 0.)) == -1);
-  CHECK(gate(1.e-12, 1.e-10) == -1);
-  CHECK(gate(1.e-12, std::nextafter(1.e-10, 1.)) == 1);
-  CHECK(gate(.1, 1) == -1);
-  CHECK(gate(std::nextafter(.1, 0.), 1) == 1);
-  CHECK(gate(std::nextafter(.1, 1.), 1) == -1);
-  CHECK(gate(nan, 1) == -1);
-  CHECK(classify_v1(p, nan, .04, 1, false, false, 1).decision.mask == 1);
-  p.travel = std::nextafter(std::numbers::pi, 4.);
-  CHECK(gate(.01, 1) == -1);
-  p.travel = std::numbers::pi;
-  CHECK(gate(.01, 1) == -1);
-  p.travel = std::nextafter(std::numbers::pi, 0.);
-  CHECK(gate(.01, 1) == 1);
-  const auto queue =
-      fallback("flat", {3, 5, 3}, {{1, 1}, {2, 2}, {1, 1}},
-               {Decision::Conflict, Decision::Sky, Decision::Conflict});
-  CHECK(queue.requests.size() == 1);
-  CHECK(queue.scatter == std::vector<size_t>{0, absent, 0});
-  CHECK_THROWS_AS(fallback("flat", {1, 1}, {{1, 1}, {2, 1}},
-                           {Decision::Missing, Decision::Missing}),
-                  std::invalid_argument);
-}
-
-SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.ScreenCube",
-                  "[Unit][ParallelAlgorithms]") {
-  const Geometry g{true, 16, 8, 0., "sphere"};
-  std::vector<Site> sites;
-  std::vector<Triangle> faces;
-  for (size_t i = 0; i < 8; ++i) {
-    Vector q{};
-    for (size_t j = 0; j < 3; ++j) {
-      q[j] = (i & (size_t{1} << j)) ? cube_scale : -cube_scale;
-    }
-    sites.push_back({i, q});
-  }
-  for (size_t i = 0; i < 6; ++i) {
-    const size_t a = i / 2;
-    const size_t base = (i % 2 == 0 ? size_t{1} << a : 0);
-    const size_t u = size_t{1} << ((a + 1) % 3), v = size_t{1} << ((a + 2) % 3);
-    const size_t l = base + (i % 2 == 0 ? 0 : v),
-                 r = base + (i % 2 == 0 ? v : 0);
-    faces.push_back({{l, l + u, r + u}, i});
-    faces.push_back({{r + u, r, l}, i});
-  }
-  const ScreenMesh mesh(g, sites, faces, 3);
-  CHECK(mesh.locate({0, 4}).face == mesh.locate({16, 4}).face);
-  CHECK(mesh.locate({4, 0}).face == absent);
-  CHECK(mesh.locate({4, 8}).face == absent);
-  CHECK(mesh.locate({4, 9}).face == absent);
-  CHECK(mesh.locate_ray(unit({1, 1, 0})).count == 2);
-  for (const auto& s : sites) {
-    const auto owner = mesh.locate_ray(unit(s.q));
-    REQUIRE(owner.count >= 3);
-    for (const auto& f : mesh.faces()) {
-      if (std::find(f.key.begin(), f.key.end(), s.id) != f.key.end()) {
-        CHECK_FALSE(f.key < mesh.faces()[owner.face].key);
-      }
-    }
-  }
-  faces.pop_back();
-  CHECK_THROWS_AS(ScreenMesh(g, sites, faces), std::invalid_argument);
-}
-
-SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.ScreenSession",
-                  "[Unit][ParallelAlgorithms]") {
-  WrappedGr<gr::Solutions::Minkowski<3>> flat{};
-  Camera camera{{{0., 0., 0.}},
-                {{1., 0., 0.}},
-                {{0., 0., 1.}},
-                PerspectiveProjection{{{90., 90.}}},
-                {{4, 4}},
-                true,
-                0.,
-                0.,
-                1,
-                100.};
-  TraceSession session(
-      flat, camera, 0, {},
-      LightBeamOptions{.target_radius = 20., .length_scale = 20.});
-  const Geometry g{false, 8, 8, .5, session.beam_key(), true};
-  const ScreenMesh mesh(g, square(), triangles);
-  std::vector<BeamSample> samples;
-  for (const auto& s : mesh.sites()) {
-    samples.push_back(camera_sample(g, session, g.pixel(unit(s.q)), s.id));
-  }
-  const auto beams = session.trace_beams(samples);
-  CHECK_THROWS_AS(session_nodes(mesh, session, beams, "stale"),
-                  std::invalid_argument);
-  auto nodes = session_nodes(mesh, session, beams, session.beam_key());
-  for (const auto& n : nodes.rows) {
-    REQUIRE(n.valid);
-  }
-  const Reconstruction model(mesh, nodes);
-  REQUIRE(model.patches()[0].has_ct);
-  const auto loc = model.locate({{3.5, 4.5}});
-  CHECK(model.predict(loc[0]).decision == Decision::Sky);
-  nodes.rows[1].valid = false;
-  const Reconstruction partial(mesh, nodes);
-  const auto l = partial.locate({{4.5, 3.5}});
-  const auto decision = partial.predict(l[0]).decision;
-  REQUIRE(decision == Decision::Missing);
-  const auto queue =
-      fallback(g.scene, {100, 101, 100}, {{4.5, 3.5}, {3.5, 4.5}, {4.5, 3.5}},
-               {decision, Decision::Sky, decision});
-  const auto approved = model.predict(loc[0]).value.direction;
-  const auto answers =
-      resolve(g, session, queue, {{}, {Visibility::Sky, approved}, {}},
-              {camera_sample(g, session, {4.5, 3.5}, 100)});
-  CHECK(answers[0].visibility == Visibility::Sky);
-  CHECK(answers[0].direction == answers[2].direction);
-  CHECK(answers[1].direction == approved);
 }
 }  // namespace
 }  // namespace ray_tracing::screen

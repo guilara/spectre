@@ -3,6 +3,7 @@
 import itertools
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
@@ -14,7 +15,9 @@ from spectre.Visualization import BeamCombined as x
 
 class TestCombined(unittest.TestCase):
     def setUp(self):
-        self.enterContext(x.c.d.offline())
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.stack.enter_context(x.c.d.offline())
 
     def test_selection(self):
         cut = 1 / 3

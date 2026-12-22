@@ -41,3 +41,9 @@ spectre_add_python_bindings_test(
   "Unit;Python"
   PyRayTracer
   TIMEOUT 15)
+
+spectre_add_python_bindings_test(
+  "Unit.RayTracer.Python.ReadBeams"
+  Test_ReadBeams.py
+  "Unit;Python"
+  PyRayTracer)

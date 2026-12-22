@@ -1555,6 +1555,33 @@ class TestKerrBeamValidation(unittest.TestCase):
         self.assertEqual(file_hashes([beam_file]), before)
 
 
+class TestRayCommands(unittest.TestCase):
+    def test_registration(self):
+        from spectre.__main__ import Cli
+        from spectre.Visualization.BeamCalibration import (
+            calibrate_beam_refinement_command,
+        )
+        from spectre.Visualization.BeamNeighbors import (
+            compare_beam_neighbors_command,
+        )
+        from spectre.Visualization.BeamRepair import study_beam_repair_command
+        from spectre.Visualization.RenderBlackHole import (
+            render_black_hole_command,
+        )
+
+        cli = Cli()
+        names = cli.list_commands(None)
+        for name, command in {
+            "calibrate-beam-refinement": calibrate_beam_refinement_command,
+            "compare-beam-neighbors": compare_beam_neighbors_command,
+            "render-black-hole": render_black_hole_command,
+            "study-beam-repair": study_beam_repair_command,
+            "validate-beams": validate_beams_command,
+        }.items():
+            self.assertEqual(names.count(name), 1)
+            self.assertIs(cli.get_command(None, name), command)
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     unittest.main(verbosity=2)

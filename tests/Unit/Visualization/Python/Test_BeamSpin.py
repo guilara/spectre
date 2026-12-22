@@ -3,6 +3,7 @@
 import itertools
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -18,7 +19,9 @@ from spectre.Visualization import RenderBeams as rb
 
 class TestTransferStudy(unittest.TestCase):
     def setUp(self):
-        self.enterContext(d.c.d.offline())
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.stack.enter_context(d.c.d.offline())
 
     def test_separation(self):
         p = d.camera(60).geometry()[0]
@@ -204,7 +207,7 @@ class TestTransferStudy(unittest.TestCase):
         u = np.tile([-1.0, 1.0], 4).reshape(1, 8, 1)
         close(e.paired_cross(u, u), [-1 / 7])
         close(e.pseudo(u, u).mean(1), [-1 / 7])
-        close(e.pseudo(u, u) - e.pseudo(u, u), 0)
+        close(e.pseudo(u, u), np.full((1, 8), -1 / 7))
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 """Synthetic diagnostics, including offline calibration regressions."""
 
 import unittest
+from contextlib import ExitStack
 from unittest.mock import patch
 
 import numpy as np
@@ -14,7 +15,9 @@ from spectre.Visualization import BeamMissedSky as m
 
 class TestMissedSky(unittest.TestCase):
     def setUp(self):
-        self.enterContext(m.c.d.offline())
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.stack.enter_context(m.c.d.offline())
 
     def test_cells(self):
         a, b, r = np.indices((2, 2, 2)).reshape(3, 8)

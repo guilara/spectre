@@ -42,6 +42,29 @@ class TestScreen(unittest.TestCase):
         npt.assert_equal(h["decision"], a["decision"])
         self.assertTrue(np.isfinite(h["jet"]).all())
         npt.assert_allclose(a["direction"][0], [0, 1, 0], atol=1e-13)
+        for axis in range(2):
+            step = np.eye(2)[axis] * 1.0e-5
+            pair = np.stack([p[1] + step, p[1] - step])
+            plus, minus = model.query(pair, keys[:2], hermite=True)["direction"]
+            npt.assert_allclose(
+                h["jet"][1, 6:12].reshape(3, 2)[:, axis],
+                (plus - minus) / 2.0e-5,
+                rtol=1.0e-8,
+                atol=1.0e-10,
+            )
+        grid = rt.C8(8, 8, False, 0.5)
+        identity = rt.DirectionId(grid, "flat", "frame", "", True)
+        block = rt.reconstruct_c8(model, identity, 3, 1)
+        encoded = block.pack()
+        self.assertEqual(
+            rt.DirectionBlock.unpack(identity, 3, encoded).pack(), encoded
+        )
+        with self.assertRaises(ValueError):
+            rt.reconstruct_c8(model, identity, 8, 1)
+        with self.assertRaises(ValueError):
+            rt.reconstruct_c8(
+                model, rt.DirectionId(grid, "stale", "frame", "", True), 0, 1
+            )
         nodes[1, 1] = 0
         partial = rt.BeamReconstruction(*args, nodes, dyadic=True)
         b = partial.query(p, keys)

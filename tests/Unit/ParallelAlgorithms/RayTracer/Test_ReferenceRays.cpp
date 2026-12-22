@@ -59,10 +59,9 @@ std::vector<BeamSample> make_samples() {
 std::array<double, 2> pixel_index(const BeamSample& sample,
                                   const size_t width) {
   // Same arithmetic as `trace_beams`
-  return {{static_cast<double>(sample.ray_index % width) +
-               sample.pixel_offset[0],
-           static_cast<double>(sample.ray_index / width) +
-               sample.pixel_offset[1]}};
+  return {
+      {static_cast<double>(sample.ray_index % width) + sample.pixel_offset[0],
+       static_cast<double>(sample.ray_index / width) + sample.pixel_offset[1]}};
 }
 
 void test_flat(const std::array<double, 3>& velocity) {
@@ -96,13 +95,12 @@ void test_flat(const std::array<double, 3>& velocity) {
         camera.screen_direction(pixel_index(samples[s], resolution[0]));
     CHECK(ray.launch_direction == screen.direction);
     CHECK(ray.launch_energy == camera.launch_energy(screen.direction));
-    CHECK_ITERABLE_CUSTOM_APPROX(
-        ray.sky_direction, launch_sky_direction(camera, screen.direction),
-        custom_approx);
-    CHECK(magnitude(std::array<double, 3>{{ray.crossing_state[0],
-                                           ray.crossing_state[1],
-                                           ray.crossing_state[2]}}) ==
-          custom_approx(100.0));
+    CHECK_ITERABLE_CUSTOM_APPROX(ray.sky_direction,
+                                 launch_sky_direction(camera, screen.direction),
+                                 custom_approx);
+    CHECK(magnitude(std::array<double, 3>{
+              {ray.crossing_state[0], ray.crossing_state[1],
+               ray.crossing_state[2]}}) == custom_approx(100.0));
   }
 }
 

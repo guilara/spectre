@@ -1,0 +1,75 @@
+// Distributed under the MIT License.
+// See LICENSE.txt for details.
+
+#include "Framework/TestingFramework.hpp"
+
+#include <cmath>
+#include <stdexcept>
+#include <vector>
+
+#include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/WrappedGr.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenMath.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenSession.hpp"
+#include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/Minkowski.hpp"
+
+namespace ray_tracing::screen {
+namespace {
+using namespace detail;
+std::vector<Site> square() {
+  const double q = cube_scale, d = q / 4;
+  return {
+      {10, {-d, q, d}}, {20, {d, q, d}}, {30, {d, q, -d}}, {40, {-d, q, -d}}};
+}
+const std::vector<Triangle> triangles{{{30, 40, 10}, 6}, {{10, 20, 30}, 6}};
+
+SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.ScreenSession",
+                  "[Unit][ParallelAlgorithms]") {
+  WrappedGr<gr::Solutions::Minkowski<3>> flat{};
+  Camera camera{{{0., 0., 0.}},
+                {{1., 0., 0.}},
+                {{0., 0., 1.}},
+                PerspectiveProjection{{{90., 90.}}},
+                {{4, 4}},
+                true,
+                0.,
+                0.,
+                1,
+                100.};
+  TraceSession session(
+      flat, camera, 0, {},
+      LightBeamOptions{.target_radius = 20., .length_scale = 20.});
+  const Geometry g{false, 8, 8, .5, session.beam_key(), true};
+  const ScreenMesh mesh(g, square(), triangles);
+  std::vector<BeamSample> samples;
+  for (const auto& s : mesh.sites()) {
+    samples.push_back(camera_sample(g, session, g.pixel(unit(s.q)), s.id));
+  }
+  const auto beams = session.trace_beams(samples);
+  CHECK_THROWS_AS(session_nodes(mesh, session, beams, "stale"),
+                  std::invalid_argument);
+  auto nodes = session_nodes(mesh, session, beams, session.beam_key());
+  for (const auto& n : nodes.rows) {
+    REQUIRE(n.valid);
+  }
+  const Reconstruction model(mesh, nodes);
+  REQUIRE(model.patches()[0].has_ct);
+  const auto loc = model.locate({{3.5, 4.5}});
+  CHECK(model.predict(loc[0]).decision == Decision::Sky);
+  nodes.rows[1].valid = false;
+  const Reconstruction partial(mesh, nodes);
+  const auto l = partial.locate({{4.5, 3.5}});
+  const auto decision = partial.predict(l[0]).decision;
+  REQUIRE(decision == Decision::Missing);
+  const auto queue =
+      fallback(g.scene, {100, 101, 100}, {{4.5, 3.5}, {3.5, 4.5}, {4.5, 3.5}},
+               {decision, Decision::Sky, decision});
+  const auto approved = model.predict(loc[0]).value.direction;
+  const auto answers =
+      resolve(g, session, queue, {{}, {Visibility::Sky, approved}, {}},
+              {camera_sample(g, session, {4.5, 3.5}, 100)});
+  CHECK(answers[0].visibility == Visibility::Sky);
+  CHECK(answers[0].direction == answers[2].direction);
+  CHECK(answers[1].direction == approved);
+}
+}  // namespace
+}  // namespace ray_tracing::screen

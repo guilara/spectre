@@ -2,6 +2,7 @@
 # See LICENSE.txt for details.
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
@@ -14,7 +15,9 @@ from spectre.Visualization import BeamOracle as o
 
 class TestCritical(unittest.TestCase):
     def setUp(self):
-        self.enterContext(z.c.d.offline())
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.stack.enter_context(z.c.d.offline())
 
     def test_oracle(self):
         masks = o.masks(
@@ -30,6 +33,7 @@ class TestCritical(unittest.TestCase):
         eq(colors, [1, 0, 0, 0])
         loss = np.arange(8.0) ** 2
         close(o.shapley(loss).sum(), -49.0)
+        close(o.shapley(loss), [-7.0, -14.0, -28.0])
         u = np.tile([-1.0, 1.0], 4).reshape(1, 8, 1)
         close(o.e.pseudo(u, u).mean(), -1 / 7)
 

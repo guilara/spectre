@@ -14,8 +14,9 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.BlockError",
   using namespace beam_error;
   State x{}, f{}, e{};
   Groups spec{};
-  for (size_t k = 0; k < 6; ++k)
+  for (size_t k = 0; k < 6; ++k) {
     spec[k] = {static_cast<double>(k + 1), .5};
+  }
   Settings s(spec);
   std::array<size_t, 6> count{};
   for (size_t i = 0; i < 21; ++i) {

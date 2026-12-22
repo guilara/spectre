@@ -1,6 +1,7 @@
 # Distributed under the MIT License.
 # See LICENSE.txt for details.
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -14,8 +15,10 @@ from spectre.Visualization import BeamDepth as v
 
 class TestDepth(unittest.TestCase):
     def setUp(self):
-        self.enterContext(v.z.c.d.offline())
-        self.out = Path(self.enterContext(TemporaryDirectory()))
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.stack.enter_context(v.z.c.d.offline())
+        self.out = Path(self.stack.enter_context(TemporaryDirectory()))
         self.x = np.array([[92, 47], [92, 48], [93, 47], [93, 48]])
         n, t = v.h.analytic("flat", (self.x - [92.3, 47.5]) * 0.1)
         key = self.x * v.S
