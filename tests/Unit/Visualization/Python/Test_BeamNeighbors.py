@@ -602,6 +602,28 @@ class TestBeamNeighbors(unittest.TestCase):
         npt.assert_allclose(nearest["Delta"][0, 0], [0.05, 0.0], atol=1e-14)
         npt.assert_allclose(production["Distance2"][0, 0], 1.6**2)
 
+    def test_seam_oracle(self):
+        offsets = np.zeros((24, 2))
+        offsets[15, 0] = 0.375
+        _, _, _, index = synthetic_frame(
+            (8, 3),
+            np.arange(24),
+            offsets,
+            projection="spherical",
+            extent=(360.0, 60.0),
+        )
+        nodes = np.array([[-0.375, 0], [-0.3125, 0], [0.875, 0]])
+        parents = [8, 15]
+        local = nearest_owners(index, parents, nodes)
+        result = nearest_owners(index, parents, nodes, local["Distance2"])
+        for p, parent in enumerate(parents):
+            for q, node in enumerate(nodes):
+                row, d2 = brute_force_owner(index, parent, node)
+                self.assertEqual(result["Row"][p, q], row)
+                self.assertEqual(result["Distance2"][p, q], d2)
+        self.assertEqual(result["TieCount"][0, 1], 2)
+        self.assertEqual(index.rows["RayIndex"][result["Row"][0, 0]], 15)
+
     def test_edges_and_periodic_seam(self):
         # Spherical over 360 degrees: periodic horizontally only
         _, _, image, index = synthetic_frame(

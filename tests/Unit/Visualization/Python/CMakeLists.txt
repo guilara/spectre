@@ -113,7 +113,7 @@ spectre_add_python_bindings_test(
 set(RENDER_BEAMS_DEPENDENCY None)
 if (TARGET Kokkos::kokkos)
   set(RENDER_BEAMS_DEPENDENCY PyRayTracer)
-  foreach(module BeamDirections BeamOracle)
+  foreach(module BeamDirections BeamHistory BeamOracle)
     spectre_add_python_bindings_test(
       "Unit.Visualization.Python.${module}"
       Test_${module}.py

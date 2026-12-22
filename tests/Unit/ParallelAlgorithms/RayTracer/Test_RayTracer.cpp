@@ -24,6 +24,45 @@
 namespace ray_tracing {
 namespace {
 
+SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.FrameSequence",
+                  "[Unit][ParallelAlgorithms]") {
+  WrappedGr<gr::Solutions::Minkowski<3>> flat{};
+  Camera camera{{0., 0., 0.},
+                {1., 0., 0.},
+                {0., 0., 1.},
+                PerspectiveProjection{{60., 40.}},
+                {3, 1},
+                true,
+                2.,
+                .5,
+                2,
+                4.};
+  TraceOptions options{};
+  options.num_output_steps = 3;
+  const std::string file = "Unit.RayTracer.FrameSequence.h5";
+  REQUIRE_FALSE(file_system::check_if_file_exists(file));
+  trace_frames(make_not_null(&flat), make_not_null(&camera), 0, 1, options,
+               file);
+  CHECK(camera.time() == 2.5);
+  {
+    const h5::H5File<h5::AccessType::ReadOnly> output(file);
+    for (const std::string frame : {"Frame0", "Frame1"}) {
+      const auto data = output.get<h5::Dat>("Camera/" + frame).get_data();
+      REQUIRE(data.rows() == 3);
+      CHECK(data(1, 1) == static_cast<int>(RayStatus::TimeLimitReached));
+      CHECK(data(1, 2) == approx(4.));
+      CHECK(data(1, 8) == 0.);
+      output.close_current_object();
+      const auto trace =
+          output.get<h5::Dat>("RayTraces/" + frame + "/Ray1").get_data();
+      REQUIRE(trace.rows() == 3);
+      CHECK(trace(1, 0) == approx(2.));
+      output.close_current_object();
+    }
+  }
+  file_system::rm(file, true);
+}
+
 void test_partition_ranks() {
   INFO("Partition rays across ranks");
   for (size_t num_ranks = 1; num_ranks <= 8; ++num_ranks) {

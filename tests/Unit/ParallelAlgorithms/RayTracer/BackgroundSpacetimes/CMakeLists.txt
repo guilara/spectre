@@ -5,6 +5,7 @@ set(LIBRARY "Test_RayTracerBackgroundSpacetimes")
 
 set(LIBRARY_SOURCES
   Test_BackgroundSpacetime.cpp
+  Test_Factory.cpp
   Test_NumericData.cpp
   Test_WrappedGr.cpp
   )

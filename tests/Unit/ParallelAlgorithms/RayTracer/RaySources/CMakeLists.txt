@@ -5,6 +5,8 @@ set(LIBRARY "Test_RayTracerSources")
 
 set(LIBRARY_SOURCES
   Test_Camera.cpp
+  Test_Factory.cpp
+  Test_RaySource.cpp
   )
 
 add_test_library(${LIBRARY} "${LIBRARY_SOURCES}")

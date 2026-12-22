@@ -803,6 +803,24 @@ class TestBeamRefinement(unittest.TestCase):
         self.assertEqual(copy.request_digest, plan.request_digest)
         self.assertEqual(copy.requests.tobytes(), plan.requests.tobytes())
 
+        # Damage copies independently. A rejected table must leave the
+        # original request readable in the same process.
+        for name, pattern in [("Batch", "index below"), ("Requests", "rank")]:
+            broken = self.path(name + ".h5")
+            ray_tracer.write_beam_request(broken, request)
+            with h5py.File(broken, "r+") as h5:
+                group = h5["BeamRequest"]
+                if name == "Batch":
+                    group.attrs.modify(name, 0.5)
+                else:
+                    del group[name]
+                    group.create_dataset(name, data=np.zeros(4))
+            with self.assertRaisesRegex(RuntimeError, pattern):
+                ray_tracer.read_beam_request(broken)
+        self.assertEqual(
+            ray_tracer.read_beam_request(request_file)["Batch"], plan.batch
+        )
+
     def test_offline(self):
         _, _, base_files = self.fresh("Base", 1)
         runner = CliRunner()

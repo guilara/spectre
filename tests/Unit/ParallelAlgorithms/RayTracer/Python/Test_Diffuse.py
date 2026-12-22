@@ -22,6 +22,12 @@ class TestDiffuse(unittest.TestCase):
         self.assertEqual(grid.positions(0, 0, 1).shape, (0, 2))
         id1 = rt.DirectionId(grid, "mesh", "base", "polar", True)
         keys = np.array([last, 1024 * 32768, 0, last], dtype=np.uint64)
+        with self.assertRaises(TypeError):
+            id1.encode(keys[::2])
+        with self.assertRaises(TypeError):
+            id1.encode(keys.astype(np.int32))
+        with self.assertRaisesRegex(ValueError, "vector"):
+            id1.encode(keys.reshape(2, 2))
         parent, offsets, roll = id1.encode(keys)
         np.testing.assert_array_equal(roll, [1, 0, 1, 1])
         np.testing.assert_array_equal(offsets[0], offsets[-1])

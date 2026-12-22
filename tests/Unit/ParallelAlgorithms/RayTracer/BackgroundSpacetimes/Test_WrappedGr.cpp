@@ -4,6 +4,7 @@
 #include "Framework/TestingFramework.hpp"
 
 #include <array>
+#include <type_traits>
 
 #include "Framework/TestCreation.hpp"
 #include "Framework/TestHelpers.hpp"
@@ -11,6 +12,8 @@
 #include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/KerrSchild.hpp"
 #include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/Minkowski.hpp"
 #include "PointwiseFunctions/GeneralRelativity/DerivativeSpatialMetric.hpp"
+
+#include "Utilities/Serialization/Serialize.hpp"
 
 namespace ray_tracing {
 namespace {
@@ -33,6 +36,11 @@ void test_wrapped_gr(const std::string& options_string) {
   const auto& background_spacetime =
       dynamic_cast<const WrappedGr<SolutionType>&>(*created);
   {
+    if constexpr (std::is_same_v<SolutionType, gr::Solutions::KerrSchild>) {
+      CHECK(background_spacetime.wrapped_solution().dimensionless_spin()[2] ==
+            .5);
+      CHECK(background_spacetime.wrapped_solution().center()[0] == 1.);
+    }
     INFO("Semantics");
     test_serialization(background_spacetime);
     test_copy_semantics(background_spacetime);
@@ -72,6 +80,15 @@ void test_wrapped_gr(const std::string& options_string) {
 
 SPECTRE_TEST_CASE("Unit.RayTracer.BackgroundSpacetimes.WrappedGr",
                   "[Unit][ParallelAlgorithms]") {
+  using Kerr = WrappedGr<gr::Solutions::KerrSchild>;
+  CHECK(Kerr::name() == "KerrSchild");
+  const Kerr first{gr::Solutions::KerrSchild{2., {0., 0., .25}, {1., 2., 3.}}};
+  const Kerr other{gr::Solutions::KerrSchild{3., {0., 0., .25}, {1., 2., 3.}}};
+  Kerr migrated{static_cast<CkMigrateMessage*>(nullptr)};
+  serialize_and_deserialize(make_not_null(&migrated), first);
+  CHECK(migrated == first);
+  CHECK(first != other);
+  CHECK(first.wrapped_solution().mass() == 2.);
   test_wrapped_gr<gr::Solutions::KerrSchild>(
       "KerrSchild:\n"
       "  Mass: 1.0\n"

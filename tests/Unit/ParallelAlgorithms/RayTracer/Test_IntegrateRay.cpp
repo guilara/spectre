@@ -33,5 +33,50 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.IntegrateRay",
   REQUIRE(energy.has_value());
   CHECK(*energy == Vars{});
 }
+
+SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.DenseEvents",
+                  "[Unit][ParallelAlgorithms]") {
+  const WrappedGr<gr::Solutions::Minkowski<3>> flat{};
+  // The affine solution has zero local truncation error. Choose the
+  // initial step larger than the interval so both events share a step.
+  TraceOptions options{};
+  options.abs_tol = 4.;
+  options.escape_radius = .25;
+  options.num_output_steps = 5;
+  RayTraces history("straight", 1, 5);
+  for (double sign : {-1., 1.}) {
+    for (double energy : {0., 6.}) {
+      Vars state{0., 0., 0., 1., 0., 0., energy};
+      CrossingSearch search{
+          .radius = .625, .grazing_tolerance = 1.e-12, .num_samples = 4};
+      const auto status =
+          integrate_ray(make_not_null(&state), 3., sign, flat, options, history,
+                        0, make_not_null(&search));
+      for (size_t i = 0; i < 5; ++i) {
+        CHECK(history(0, i, 0) == approx(sign * i / 4.));
+        CHECK(history(0, i, 6) == approx(energy));
+      }
+      if (energy > 5.) {
+        CHECK(status == RayStatus::Captured);
+        CHECK_FALSE(search.time.has_value());
+      } else {
+        CHECK(status == RayStatus::Escaped);
+        REQUIRE(search.time.has_value());
+        CHECK(*search.time == approx(3. + sign * .625));
+        CHECK(state[0] == approx(sign * .625));
+        CHECK_FALSE(search.grazing);
+      }
+    }
+  }
+  Vars state{0., 0., 0., 1., 0., 0., 0.};
+  CrossingSearch distant{.radius = 2., .grazing_tolerance = 1.e-12};
+  CHECK(integrate_ray(make_not_null(&state), 0., 1., flat, options, history, 0,
+                      make_not_null(&distant)) == RayStatus::Escaped);
+  CHECK_FALSE(distant.time.has_value());
+  options.escape_radius.reset();
+  CHECK(integrate_ray(make_not_null(&state), 1., .125, flat, options, history,
+                      0) == RayStatus::TimeLimitReached);
+  CHECK(state[0] == approx(1.125));
+}
 }  // namespace
 }  // namespace ray_tracing::RayTracer_detail

@@ -11,6 +11,7 @@ set(LIBRARY_SOURCES
   Test_BeamReconstruction.cpp
   Test_BeamRegression.cpp
   Test_BeamRequest.cpp
+  Test_BeamVariation.cpp
   Test_BlockError.cpp
   Test_DiffuseFilter.cpp
   Test_DiffuseSession.cpp
@@ -27,6 +28,7 @@ set(LIBRARY_SOURCES
   Test_ScreenPolicy.cpp
   Test_ScreenSession.cpp
   Test_SharedSampling.cpp
+  Test_Tags.cpp
   Test_TraceBatch.cpp
   Test_TraceBeams.cpp
   Test_TraceSession.cpp
@@ -43,3 +45,13 @@ target_link_libraries(
 add_subdirectory(BackgroundSpacetimes)
 add_subdirectory(Python)
 add_subdirectory(RaySources)
+
+# This process must start before the normal test main initializes Kokkos.
+add_spectre_executable(Test_TraceSessionRuntime EXCLUDE_FROM_ALL
+  Test_TraceSessionRuntime.cpp)
+target_link_libraries(Test_TraceSessionRuntime PRIVATE RayTracer)
+add_dependencies(Test_RayTracer Test_TraceSessionRuntime)
+add_test(NAME Unit.ParallelAlgorithms.RayTracer.TraceSessionRuntime
+  COMMAND Test_TraceSessionRuntime)
+set_tests_properties(Unit.ParallelAlgorithms.RayTracer.TraceSessionRuntime
+  PROPERTIES LABELS "unit;parallelalgorithms")

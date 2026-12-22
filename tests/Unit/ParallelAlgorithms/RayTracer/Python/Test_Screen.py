@@ -31,6 +31,13 @@ class TestScreen(unittest.TestCase):
         )
         args = ("flat", False, 8, 8, 0.5, ids, sites, triangles)
         model = rt.BeamReconstruction(*args, nodes, dyadic=True)
+        diagnostics = model.diagnostics()
+        self.assertEqual(diagnostics.shape, (2, 12))
+        npt.assert_equal(diagnostics[:, :4], [[1, 1, 0, 0], [1, 1, 0, 0]])
+        diagnostics[:] = np.nan
+        npt.assert_equal(model.diagnostics()[:, 10:], 1)
+        with self.assertRaises(ValueError):
+            rt.BeamReconstruction(*args, nodes[:, :16].copy(), dyadic=True)
         self.assertTrue(model.diagnostics()[:, 1].all())
         p = np.array([[4.0, 4.0], [4.5, 3.5], [4.5, 3.5]])
         keys = np.array([12, 14, 14], np.uint64)

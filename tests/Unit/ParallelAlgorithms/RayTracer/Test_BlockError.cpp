@@ -18,6 +18,13 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.BlockError",
     spec[k] = {static_cast<double>(k + 1), .5};
   }
   Settings s(spec);
+  CHECK(s.a[6] == 3.);
+  CHECK(s.a[17] == 5.);
+  CHECK(s.r[20] == .5);
+  const Settings split(Pair{.25, .5}, Pair{.75, 1.});
+  CHECK(split.a[6] == .25);
+  CHECK(split.a[7] == .75);
+  CHECK(split.r[20] == 1.);
   std::array<size_t, 6> count{};
   for (size_t i = 0; i < 21; ++i) {
     ++count[group(i)];
@@ -36,6 +43,8 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.BlockError",
   Settings u(Pair{.01, 0.});
   Settings v(Pair{.01, 0.}, Pair{.01, 0.});
   CHECK(u.a == v.a);
+  CHECK(u.a[20] == .01);
+  CHECK(u.r[0] == 0.);
   e.fill(0.);
   e[7] = e[14] = .01;
   CHECK(normalize(u, x, f, e, -1) == 1.);

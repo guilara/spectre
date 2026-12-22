@@ -44,6 +44,10 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.ScreenSession",
   for (const auto& s : mesh.sites()) {
     samples.push_back(camera_sample(g, session, g.pixel(unit(s.q)), s.id));
   }
+  const auto edge = camera_sample(g, session, {0., 8.}, 77);
+  CHECK(edge.ray_index == 12);
+  CHECK(edge.pixel_offset == Point{{-.5, .5}});
+  CHECK(edge.sample_id == 77);
   const auto beams = session.trace_beams(samples);
   CHECK_THROWS_AS(session_nodes(mesh, session, beams, "stale"),
                   std::invalid_argument);
@@ -52,6 +56,9 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.ScreenSession",
     REQUIRE(n.valid);
   }
   const Reconstruction model(mesh, nodes);
+  CHECK(model.mesh().geometry().scene == session.beam_key());
+  REQUIRE(model.diagnostics().size() == 2);
+  CHECK(model.diagnostics()[0].decision.mask == 1);
   REQUIRE(model.patches()[0].has_ct);
   const auto loc = model.locate({{3.5, 4.5}});
   CHECK(model.predict(loc[0]).decision == Decision::Sky);
@@ -64,12 +71,25 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.ScreenSession",
       fallback(g.scene, {100, 101, 100}, {{4.5, 3.5}, {3.5, 4.5}, {4.5, 3.5}},
                {decision, Decision::Sky, decision});
   const auto approved = model.predict(loc[0]).value.direction;
+  auto wrong = camera_sample(g, session, {4.5, 3.5}, 100);
+  wrong.pixel_offset[0] += .01;
+  CHECK_THROWS_AS(resolve(g, session, queue, std::vector<Answer>(3), {wrong}),
+                  std::invalid_argument);
+  CHECK(queue.requests.size() == 1);
   const auto answers =
       resolve(g, session, queue, {{}, {Visibility::Sky, approved}, {}},
               {camera_sample(g, session, {4.5, 3.5}, 100)});
   CHECK(answers[0].visibility == Visibility::Sky);
   CHECK(answers[0].direction == answers[2].direction);
   CHECK(answers[1].direction == approved);
+  auto mismatched = g;
+  mismatched.focal = 1.;
+  CHECK_THROWS_AS(camera_sample(mismatched, session, {4., 4.}, 100),
+                  std::invalid_argument);
+  mismatched = g;
+  mismatched.scene = "stale";
+  CHECK_THROWS_AS(camera_sample(mismatched, session, {4., 4.}, 100),
+                  std::invalid_argument);
 }
 }  // namespace
 }  // namespace ray_tracing::screen

@@ -69,6 +69,47 @@ std::string camera_options(const std::string& projection_options,
          velocity + "\n";
 }
 
+SPECTRE_TEST_CASE("Unit.RayTracer.RaySources.CameraContract",
+                  "[Unit][ParallelAlgorithms]") {
+  Camera camera{{1., 2., 3.},
+                {2., 2., 3.},
+                {0., 0., 1.},
+                PerspectiveProjection{{60., 40.}},
+                {5, 3},
+                true,
+                2.,
+                .5,
+                4,
+                7.,
+                true};
+  CHECK(camera.position().get(1) == 2.);
+  CHECK(camera.only_upper_half());
+  CHECK(camera.num_rays(3) == 10);
+  CHECK(camera.time_bounds(3) == std::array<double, 2>{{-3.5, 3.5}});
+  CHECK(camera.integration_time() == 7.);
+  CHECK(camera.resolution() == std::array<size_t, 2>{{5, 3}});
+  CHECK(camera.center_rays());
+  CHECK(std::get<PerspectiveProjection>(camera.projection()).opening_angle[1] ==
+        40.);
+  CHECK(camera.screen_coordinates(7) == std::array<double, 2>{{.5, .5}});
+  const Camera other{{1., 2., 3.},
+                     {2., 2., 3.},
+                     {0., 0., 1.},
+                     PerspectiveProjection{{60., 40.}},
+                     {5, 3},
+                     true,
+                     2.,
+                     .5,
+                     4,
+                     7.,
+                     false};
+  CHECK(camera != other);
+  test_serialization(camera);
+  test_serialization(OrthographicProjection{{2., 3.}});
+  test_serialization(SphericalProjection{{270., 120.}});
+  test_serialization(PerspectiveProjection{{60., 40.}});
+}
+
 void test_projection_options() {
   INFO("Projection is chosen by name");
   CHECK(std::holds_alternative<PerspectiveProjection>(

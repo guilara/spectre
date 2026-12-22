@@ -4,6 +4,7 @@
 #include "Framework/TestingFramework.hpp"
 
 #include <array>
+#include <limits>
 
 #include "Domain/Creators/RegisterDerivedWithCharm.hpp"
 #include "Domain/Creators/Sphere.hpp"
@@ -22,6 +23,8 @@
 #include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/KerrSchild.hpp"
 #include "PointwiseFunctions/GeneralRelativity/DerivativeSpatialMetric.hpp"
 #include "Utilities/FileSystem.hpp"
+
+#include "Utilities/Serialization/Serialize.hpp"
 
 namespace ray_tracing {
 
@@ -108,6 +111,15 @@ void test_numeric_data(const std::string& options_string) {
   auto& background_spacetime = dynamic_cast<NumericData&>(*created);
   {
     INFO("Semantics");
+    NumericData changed{"other", "VolumeData", -1, ::Verbosity::Silent};
+    CHECK(changed != background_spacetime);
+    changed = background_spacetime;
+    CHECK_FALSE(changed != background_spacetime);
+    const NumericData copied(changed);
+    CHECK(copied == background_spacetime);
+    NumericData migrated{static_cast<CkMigrateMessage*>(nullptr)};
+    serialize_and_deserialize(make_not_null(&migrated), background_spacetime);
+    CHECK(migrated == background_spacetime);
     test_serialization(background_spacetime);
     test_copy_semantics(background_spacetime);
     auto move_background_spacetime = background_spacetime;
@@ -121,6 +133,9 @@ void test_numeric_data(const std::string& options_string) {
     INFO("Variables");
     const tnsr::I<double, 3> x{{1.0, 2.0, 3.0}};
     background_spacetime.initialize({0.0, 1.0});
+    const double infinity = std::numeric_limits<double>::infinity();
+    CHECK(background_spacetime.time_bounds() ==
+          std::array<double, 2>{{-infinity, infinity}});
     const auto vars = background_spacetime.variables(x, 0.0).value();
     const gr::Solutions::KerrSchild solution{/* mass */ 1.,
                                              /* spin */ {{0., 0., 0.}},

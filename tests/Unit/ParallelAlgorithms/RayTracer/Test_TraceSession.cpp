@@ -5,11 +5,15 @@
 
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string>
+#include <unistd.h>
 #include <vector>
+#include "Utilities/CleanupRoutine.hpp"
 
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/WrappedGr.hpp"
 #include "ParallelAlgorithms/RayTracer/ReferenceBeams.hpp"
@@ -78,6 +82,13 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.TraceSession",
   CHECK(static_scene.ray_key() == changed.ray_key());
   CHECK_THROWS_AS(TraceSession(Flat{}, camera(), 1, {}, settings),
                   std::invalid_argument);
+  for (double invalid : {0., -1., std::numeric_limits<double>::infinity(),
+                         std::numeric_limits<double>::quiet_NaN()}) {
+    TraceOptions bad{};
+    bad.abs_tol = invalid;
+    CHECK_THROWS_AS(TraceSession(Flat{}, camera(), 0, bad, settings),
+                    std::invalid_argument);
+  }
   const BeamSample center{4, {{0., 0.}}, 42};
   const BeamSample other{4, {{2., -0.25}}, 43};
   TestBackground bg{};
@@ -86,7 +97,35 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.TraceSession",
   REQUIRE(old.rays[0].crossed);
   bg.fail = true;
   {
-    TraceSession second(bg, camera(), 0, {}, settings);
+    TraceOptions logged{};
+    logged.verbosity = ::Verbosity::Quiet;
+    TraceSession second(bg, camera(), 0, logged, settings);
+    const auto close_file = [](std::FILE* file) { std::fclose(file); };
+    const std::unique_ptr<std::FILE, decltype(close_file)> log(std::tmpfile(),
+                                                               close_file);
+    REQUIRE(log != nullptr);
+    REQUIRE(std::fflush(stdout) == 0);
+    const int saved = dup(STDOUT_FILENO);
+    REQUIRE(saved >= 0);
+    int restored = -1;
+    {
+      const CleanupRoutine restore{[&]() {
+        std::fflush(stdout);
+        restored = dup2(saved, STDOUT_FILENO);
+        close(saved);
+      }};
+      REQUIRE(dup2(fileno(log.get()), STDOUT_FILENO) == STDOUT_FILENO);
+      const auto failed = second.trace_beams({center});
+      CHECK(failed.ray_status(0) == RayStatus::Failed);
+      CHECK_FALSE(std::isfinite(failed.angular_determinant(0)));
+    }
+    REQUIRE(restored == STDOUT_FILENO);
+    std::rewind(log.get());
+    std::array<char, 1024> buffer{};
+    const auto size = std::fread(buffer.data(), 1, buffer.size(), log.get());
+    const std::string output(buffer.data(), size);
+    CHECK(output.find("Integrating light beam 0 failed: synthetic failure") !=
+          std::string::npos);
     CHECK(second.trace_rays({center}).rays[0].ray_status == RayStatus::Failed);
   }
   CHECK(*bg.initializations == 2);
@@ -121,6 +160,10 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.TraceSession",
   const auto result = unavailable.trace_beams({center});
   CHECK(result.beam_status(0) == LightBeamStatus::Unavailable);
   CHECK(std::isfinite(result.time(0)));
+  CHECK(result.time(0) == approx(-20.));
+  CHECK(result.state(0, 0) == approx(20.));
+  CHECK(result.sky_direction(0, 0) == approx(1.));
+  CHECK(result.ray_status(0) == RayStatus::Escaped);
   CHECK(std::isnan(result.angular_determinant(0)));
   CHECK(std::isnan(result.sky_jacobian(0, 0, 0)));
   TraceSession short_run(Flat{}, camera(1.), 0, {}, settings);
@@ -145,6 +188,8 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.TraceSession",
   const auto roots = first_outward_crossing({-1., 1., -1., 1.});
   CHECK(roots.ambiguous);
   CHECK(roots.interval == 0);
+  CHECK(capacities[0] >= 2);
+  CHECK(capacities[1] >= 1);
 }
 }  // namespace
 }  // namespace ray_tracing

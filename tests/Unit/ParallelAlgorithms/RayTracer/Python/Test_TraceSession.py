@@ -1,12 +1,27 @@
 # Distributed under the MIT License.
 # See LICENSE.txt for details.
 
+import multiprocessing
 import unittest
+import unittest.mock
 
 import numpy as np
 import numpy.testing as npt
 
 import spectre.RayTracer as rt
+
+
+def check_finalizer():
+    # Finalization is irreversible. Capture and run the registered callback
+    # in a fresh interpreter without retaining any sessions or views.
+    with unittest.mock.patch("atexit.register") as register:
+        rt.initialize(num_threads=1)
+    register.assert_called_once()
+    register.call_args.args[0]()
+    with unittest.TestCase().assertRaisesRegex(
+        RuntimeError, "already finalized"
+    ):
+        rt.initialize(num_threads=1)
 
 
 def camera(speed=0.0):
@@ -29,6 +44,41 @@ class TestTraceSession(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         rt.initialize(num_threads=1)
+
+    def test_finalizer(self):
+        child = multiprocessing.get_context("spawn").Process(
+            target=check_finalizer
+        )
+        child.start()
+        child.join()
+        self.assertEqual(child.exitcode, 0)
+
+    def test_options(self):
+        background = rt.KerrSchild(mass=0.25, spin=[0.0, 0.0, 0.125])
+        scene = rt.Camera(
+            position=[10.0, 0.0, 0.0],
+            focus=[0.0, 0.0, 0.0],
+            up=[0.0, 0.0, 1.0],
+            projection=rt.SphericalProjection(angular_extent=[360.0, 180.0]),
+            resolution=[8, 4],
+            center_rays=True,
+            start_time=0.0,
+            interval=0.0,
+            num_frames=1,
+            integration_time=50.0,
+        )
+        session = rt.TraceSession(
+            background, scene, 40.0, abs_tol=2.0e-9, stencil_scale=3.0e-5
+        )
+        data = session.metadata
+        self.assertIn("Mass=0.25,Spin=[0,0,0.125]", data["Background"])
+        self.assertEqual(data["AbsTol"], 2.0e-9)
+        self.assertEqual(data["StencilScale"], 3.0e-5)
+        self.assertEqual(data["LengthScale"], 40.0)
+        data["AbsTol"] = 0.0
+        self.assertEqual(session.metadata["AbsTol"], 2.0e-9)
+        self.assertNotEqual(session.ray_key, session.beam_key)
+        self.assertEqual(tuple(session.capacities), (0, 0))
 
     def test_identity_rejection(self):
         session = rt.TraceSession(rt.Minkowski(), camera(), 20.0)

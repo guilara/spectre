@@ -133,6 +133,16 @@ void test_beam_request() {
 
   {
     INFO("Round trip of the request file");
+    auto malformed = request;
+    malformed.baseline[0][0] = .5;
+    CHECK_THROWS_WITH(write_beam_request(request_file, malformed),
+                      Catch::Matchers::ContainsSubstring("RayIndex 0.5"));
+    malformed = request;
+    malformed.baseline[1] = malformed.baseline[0];
+    CHECK_THROWS_WITH(
+        write_beam_request(request_file, malformed),
+        Catch::Matchers::ContainsSubstring("sorted by unique keys"));
+    CHECK_FALSE(file_system::check_if_file_exists(request_file));
     write_beam_request(request_file, request);
     CHECK_THROWS_WITH(write_beam_request(request_file, request),
                       Catch::Matchers::ContainsSubstring("already exists"));
@@ -235,6 +245,10 @@ void test_beam_request() {
     };
     CHECK_THROWS_WITH(check(request, {}),
                       Catch::Matchers::ContainsSubstring("No baseline files"));
+    auto wrong_key = request;
+    wrong_key.cache_key += "UnknownSetting=7\n";
+    CHECK_THROWS_WITH(check(wrong_key, {baseline_file}),
+                      Catch::Matchers::ContainsSubstring("UnknownSetting"));
     auto stale = request;
     stale.baseline[2][2] = 0.5;
     CHECK_THROWS_WITH(check(stale, {baseline_file}),

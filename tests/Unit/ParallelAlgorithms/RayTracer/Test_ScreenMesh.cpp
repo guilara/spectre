@@ -49,6 +49,23 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.ScreenCube",
       }
     }
   }
+  CHECK(mesh.sites().size() == 8);
+  CHECK(mesh.geometry().width == 16);
+  const auto basis = tangent_basis({1., 0., 0.});
+  CHECK(basis[0] == Vector{{0., 0., 1.}});
+  CHECK(basis[1] == Vector{{0., -1., 0.}});
+  CHECK(tangent_basis({-1., 0., 0.})[0] == Vector{{0., 0., -1.}});
+  for (size_t chart = 0; chart < 6; ++chart) {
+    Vector normal{};
+    normal[chart / 2] = chart % 2 == 0 ? 1. : -1.;
+    const auto columns = chart_columns(chart, normal);
+    CHECK(detail::cross(columns[0], columns[1]) == normal);
+    CHECK(chart_point(chart, normal) == Point{{0., 0.}});
+    const auto shifted =
+        unit(detail::add(normal, detail::scale(columns[0], .25)));
+    CHECK(chart_point(chart, shifted)[0] == approx(.25));
+  }
+  CHECK_THROWS_AS(chart_columns(7, {1., 0., 0.}), std::invalid_argument);
   faces.pop_back();
   CHECK_THROWS_AS(ScreenMesh(g, sites, faces), std::invalid_argument);
 }

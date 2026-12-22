@@ -26,6 +26,7 @@
 #include "ParallelAlgorithms/RayTracer/LightBeams.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/Camera.hpp"
 #include "ParallelAlgorithms/RayTracer/RayTracer.hpp"
+#include "ParallelAlgorithms/RayTracer/TraceBatch.hpp"
 #include "ParallelAlgorithms/RayTracer/TraceBeams.hpp"
 #include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/KerrSchild.hpp"
 #include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/Minkowski.hpp"
@@ -232,6 +233,26 @@ void test_source_basis() {
   }
 }
 
+void test_signed_table() {
+  LightBeam beam{};
+  beam.status = LightBeamStatus::Valid;
+  beam.screen.direction = {0., 0., 1.};
+  beam.screen.tangents = {{{1., 0., 0.}, {0., 1., 0.}}};
+  beam.sky_direction = {0., 0., 1.};
+  beam.sky_jacobian = {{{2., 0., 0.}, {0., -3., 0.}}};
+  const auto table = [&beam]() {
+    return RayTracer_detail::beam_table({BeamSample{2, {}, 3}}, {3}, {beam}, 0);
+  };
+  CHECK(table().angular_determinant(0) == -6.);
+  beam.sky_jacobian[1][1] = 1.e-15;
+  CHECK(table().angular_determinant(0) == 2.e-15);
+  beam.sky_jacobian[1][1] = std::numeric_limits<double>::infinity();
+  CHECK(std::isnan(table().angular_determinant(0)));
+  beam.screen.tangents[0][0] = -1.;
+  CHECK_THROWS_WITH(table(),
+                    Catch::Matchers::ContainsSubstring("not right-handed"));
+}
+
 void test_cache_key() {
   BeamMetadata metadata{};
   metadata.text["Background"] = "Minkowski";
@@ -285,6 +306,24 @@ void check_same_row(const BeamTable& lhs, const size_t p, const BeamTable& rhs,
 
 void test_trace_and_write() {
   WrappedGr<gr::Solutions::Minkowski<3>> background{};
+  for (const bool spherical : {false, true}) {
+    Camera::Projection::type projection = OrthographicProjection{{3., 2.}};
+    if (spherical) {
+      projection = SphericalProjection{{270., 120.}};
+    }
+    Camera source{{0., 0., 0.}, {1., 0., 0.}, {0., 0., 1.}, projection, {5, 3},
+                  true,         0.,           0.,           1,          10.};
+    const auto metadata =
+        beam_metadata(make_not_null(&background), make_not_null(&source), 0, {},
+                      make_beam_options());
+    CHECK(metadata.text.at("Projection") ==
+          (spherical ? "Spherical(AngularExtent)" : "Orthographic(Extent)"));
+    CHECK(metadata.numbers.at("ProjectionParameter1") ==
+          (spherical ? 120. : 2.));
+  }
+  const auto legend = beam_table_legend();
+  REQUIRE(legend.size() == 40);
+  CHECK(legend.back() == "AngularDeterminant");
   auto camera = make_camera({{3, 2}});
   const TraceOptions options{};
   const auto beam_options = make_beam_options();
@@ -296,6 +335,7 @@ void test_trace_and_write() {
   const auto& table = beams.table;
   REQUIRE(table.size() == 6);
   CHECK(beams.metadata.text.at("Background") == "Minkowski");
+  CHECK(beams.metadata.text.at("Projection") == "Perspective(OpeningAngle)");
   CHECK(beams.metadata.text.at("BackgroundLabel") == "Minkowski");
   CHECK(beams.metadata.numbers.at("CacheReusable") == 1.0);
   CHECK(beams.metadata.numbers.at("Batch") == 0.0);
@@ -641,6 +681,7 @@ void test_status_round_trip() {
 SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.TraceBeams",
                   "[Unit][ParallelAlgorithms]") {
   test_source_basis();
+  test_signed_table();
   test_cache_key();
   test_trace_and_write();
   test_background_identifiers();

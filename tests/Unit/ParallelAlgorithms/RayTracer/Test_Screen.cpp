@@ -24,6 +24,30 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.Screen",
                   "[Unit][ParallelAlgorithms]") {
   const Geometry g{false, 8, 8, .5, "flat", true};
   const ScreenMesh mesh(g, square(), triangles);
+  // Exhaust every closed triangle on the half-pixel grid. The shared
+  // diagonal is owned by the smaller physical key in either row order.
+  auto reversed = triangles;
+  std::reverse(reversed.begin(), reversed.end());
+  const ScreenMesh permuted(g, square(), reversed, 3);
+  std::vector<Point> pixels;
+  for (int y = 5; y <= 11; ++y) {
+    for (int x = 5; x <= 11; ++x) {
+      pixels.push_back({.5 * x, .5 * y});
+    }
+  }
+  const auto batch = permuted.locate_batch(pixels);
+  REQUIRE(batch.size() == pixels.size());
+  for (size_t i = 0; i < pixels.size(); ++i) {
+    const auto [x, y] = pixels[i];
+    const bool inside = x >= 3 and x <= 5 and y >= 3 and y <= 5;
+    const size_t count = inside ? (x == y ? 2 : 1) : 0;
+    CHECK(batch[i].count == count);
+    CHECK(mesh.locate(pixels[i]).count == count);
+    if (inside) {
+      CHECK(batch[i].face == (x >= y ? 0 : 1));
+      CHECK(mesh.locate(pixels[i]).face == (x >= y ? 1 : 0));
+    }
+  }
   const auto tie = mesh.locate({4, 4}, {{1, 1}, {1, -1}});
   CHECK(tie.count == 2);
   CHECK(tie.conflict);
@@ -51,6 +75,30 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.Screen",
     nodes.rows.push_back(
         {Visibility::Sky, true, v, tangent_basis(v), tangent_basis(v)});
   }
+  Nodes constant = nodes;
+  for (auto& node : constant.rows) {
+    node.direction = {0., 1., 0.};
+    node.derivative = {};
+  }
+  const auto uniform = fit(mesh, constant);
+  for (const auto& patch : uniform) {
+    REQUIRE(patch.has_ct);
+    for (const auto& child : patch.children) {
+      for (const auto& control : child) {
+        CHECK_ITERABLE_APPROX(control, (Vector{{0., 1., 0.}}));
+      }
+    }
+  }
+  // Linear radial jets change one Bezier control's sign while the
+  // vertex directions and the edge midpoint remain in one hemisphere.
+  for (size_t i = 0; i < constant.rows.size(); ++i) {
+    auto& node = constant.rows[i];
+    for (size_t j = 0; j < 2; ++j) {
+      node.derivative[j] = {0., -12. * node.axes[j][0], 0.};
+    }
+  }
+  const auto unsafe = fit(mesh, constant);
+  CHECK_FALSE(unsafe[1].has_h);
   auto patches = fit(mesh, nodes);
   for (size_t i = 0; i < 2; ++i) {
     const auto& face = mesh.faces()[i];

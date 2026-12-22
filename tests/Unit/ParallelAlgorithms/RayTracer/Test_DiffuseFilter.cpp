@@ -29,6 +29,15 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.Diffuse",
   for (size_t i = 1; i < 8; ++i) {
     b.rows[i].n = direction;
   }
+  auto malformed = b;
+  malformed.rows[0].origin = Origin::Reconstructed;
+  CHECK_THROWS_AS(malformed.validate(), std::invalid_argument);
+  malformed = b;
+  malformed.rows[2].n = {0., 0., 0.};
+  CHECK_THROWS_AS(malformed.validate(), std::invalid_argument);
+  malformed = b;
+  malformed.rows.pop_back();
+  CHECK_THROWS_AS(malformed.validate(), std::invalid_argument);
   auto data = b.pack();
   const auto light = shade(DirectionBlock::unpack(id, 0, data), diffuse_skies);
   const LightBlock* lines[] = {&light};
