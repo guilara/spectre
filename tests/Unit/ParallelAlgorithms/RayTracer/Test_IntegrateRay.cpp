@@ -32,7 +32,7 @@ struct Probe {
 
 // Used only for synchronous solves and a single-pixel submission.
 struct Lookup : WrappedGr<gr::Solutions::Minkowski<3>> {
-  enum class Mode { Flat, Shrink, Missing, SideError, Unexpected, Rapid };
+  enum class Mode { Flat, Shrink, Missing, SideError, Unexpected, Rapid, Jump };
   Mode mode = Mode::Flat;
   std::vector<Probe>* probes = nullptr;
 
@@ -59,6 +59,12 @@ struct Lookup : WrappedGr<gr::Solutions::Minkowski<3>> {
       }
     }
     auto fields = WrappedGr::variables(x, time);
+    if (mode == Mode::Jump) {
+      if (probes->size() > 14) {
+        throw std::logic_error("unexpected retry evaluations");
+      }
+      get(get<gr::Tags::Lapse<double>>(*fields)) = time == 0x1p53 ? 1. : 1.e6;
+    }
     if (mode == Mode::Rapid) {
       get(get<gr::Tags::Lapse<double>>(*fields)) = 2. + sin(4000. * time);
     }
@@ -294,6 +300,97 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.DenseEvents",
   CHECK(integrate_ray(make_not_null(&state), 1., .125, flat, options, history,
                       0) == RayStatus::TimeLimitReached);
   CHECK(state[0] == approx(1.125));
+}
+SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.InvalidInterval",
+                  "[Unit][ParallelAlgorithms]") {
+  const WrappedGr<gr::Solutions::Minkowski<3>> flat{};
+  const double epoch = 0x1p53;
+  TraceOptions options{};
+  options.abs_tol = .0625;
+  options.rel_tol = 1.e-20;
+  options.num_output_steps = 3;
+  options.max_redshift = -1.;
+  const RayTraces history("invalid", 1, 3);
+  for (const double sign : {-1., 1.}) {
+    Vars ray{0., 0., 0., 1., 0., 0., 0.};
+    CrossingSearch search{
+        .radius = .125, .grazing_tolerance = 1.e-6, .num_samples = 2};
+    for (const double duration : {.25, 4.}) {
+      history(0, 1, 0) = 42.;
+      history(0, 2, 0) = 43.;
+      CHECK_THROWS_AS(
+          integrate_ray(make_not_null(&ray), epoch, sign * duration, flat,
+                        options, history, 0, make_not_null(&search)),
+          std::runtime_error);
+      CHECK(ray[0] == 0.);
+      CHECK_FALSE(search.time.has_value());
+      CHECK(history(0, 1, 0) == 42.);
+      CHECK(history(0, 2, 0) == 43.);
+    }
+  }
+  options.num_output_steps = 0;
+  options.rel_tol = 1.e308;
+  Vars ray{10., 0., 0., 1., 0., 0., 0.};
+  CHECK_THROWS_AS(integrate_ray(make_not_null(&ray), 0., 1., flat, options,
+                                std::nullopt, 0),
+                  std::runtime_error);
+  CHECK(ray[0] == 10.);
+  for (const size_t slot : std::array<size_t, 2>{13, 20}) {
+    BeamVars beam{};
+    beam[3] = 1.;
+    beam.at(slot) = 10.;
+    CrossingSearch search{
+        .radius = .5, .grazing_tolerance = 1.e-6, .num_samples = 2};
+    CHECK_THROWS_AS(
+        integrate_light_beam(make_not_null(&beam), 0., 1., flat, options,
+                             {1., 1.e-5, 1}, make_not_null(&search)),
+        std::runtime_error);
+    CHECK_FALSE(search.time.has_value());
+    CHECK(beam[0] == 0.);
+  }
+}
+
+SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.TimeProgress",
+                  "[Unit][ParallelAlgorithms]") {
+  const WrappedGr<gr::Solutions::Minkowski<3>> flat{};
+  const double epoch = 0x1p53;
+  TraceOptions options{};
+  options.abs_tol = 16.;
+  options.rel_tol = 1.e-20;
+  for (const double dt : {-1., 0., 2.}) {
+    Vars state{0., 0., 0., 1., 0., 0., 0.};
+    CHECK(integrate_ray(make_not_null(&state), epoch, dt, flat, options,
+                        std::nullopt, 0) == RayStatus::TimeLimitReached);
+    CHECK(state[0] == approx(dt));
+  }
+  // The initial step of two advances by one ULP. The jump in lapse at
+  // the endpoint forces rejection and shrinkage below half an ULP.
+  std::vector<Probe> probes{};
+  Lookup lookup{};
+  lookup.probes = &probes;
+  lookup.mode = Lookup::Mode::Jump;
+  const BackgroundSpacetime& background = lookup;
+  options.abs_tol = 4.;
+  Vars state{0., 0., 0., 1., 0., 0., 0.};
+  CHECK_THROWS_AS(integrate_ray(make_not_null(&state), epoch, 4., background,
+                                options, std::nullopt, 0),
+                  std::runtime_error);
+  REQUIRE(probes.size() == 7);
+  CHECK(probes[0].time == epoch);
+  CHECK(probes[6].time == epoch + 2.);
+  CHECK(state[0] == 0.);
+  options.abs_tol = .0625;
+  BeamVars beam{};
+  beam[3] = 1.;
+  CrossingSearch search{
+      .radius = .5, .grazing_tolerance = 1.e-6, .num_samples = 2};
+  probes.clear();
+  CHECK_THROWS_AS(
+      integrate_light_beam(make_not_null(&beam), epoch, -4., background,
+                           options, {1., 1.e-5, 1}, make_not_null(&search)),
+      std::runtime_error);
+  CHECK(probes.empty());
+  CHECK_FALSE(search.time.has_value());
 }
 }  // namespace
 }  // namespace ray_tracing::RayTracer_detail

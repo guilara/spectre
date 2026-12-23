@@ -15,6 +15,7 @@ set(LIBRARY_SOURCES
   Test_DiffuseSession.cpp
   Test_IntegrateRay.cpp
   Test_LightBeams.cpp
+  Test_OdeControl.cpp
   Test_RayTracer.cpp
   Test_ReferenceBeams.cpp
   Test_ReferenceRays.cpp

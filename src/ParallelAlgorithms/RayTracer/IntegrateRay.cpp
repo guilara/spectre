@@ -20,6 +20,7 @@
 #include "DataStructures/Tensor/Tensor.hpp"
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/BackgroundSpacetime.hpp"
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/Factory.hpp"
+#include "ParallelAlgorithms/RayTracer/OdeControl.hpp"
 #include "ParallelAlgorithms/RayTracer/ReferenceBeams.hpp"
 #include "PointwiseFunctions/GeneralRelativity/GeodesicEquation.hpp"
 #include "Utilities/GenerateInstantiations.hpp"
@@ -205,6 +206,31 @@ double coordinate_radius(const State& state) {
   return sqrt(square(state[0]) + square(state[1]) + square(state[2]));
 }
 
+// Dense output retries inside do_step. Check the actual attempted step
+// before each trial, including any reduction made by the Boost adjuster.
+template <typename Stepper>
+class RayController
+    : public boost::numeric::odeint::controlled_runge_kutta<Stepper,
+                                                            RayErrorChecker> {
+  using Base =
+      boost::numeric::odeint::controlled_runge_kutta<Stepper, RayErrorChecker>;
+  using State = typename Stepper::state_type;
+
+ public:
+  RayController(const RayErrorChecker& checker, const double direction)
+      : Base(checker), direction_(direction) {}
+
+  template <typename System>
+  auto try_step(System system, const State& state, const State& rate,
+                double& time, State& next, State& next_rate, double& step) {
+    check_progress(time, time + step, direction_);
+    return Base::try_step(system, state, rate, time, next, next_rate, step);
+  }
+
+ private:
+  double direction_;
+};
+
 // Integrate a ray or a light beam with the RHS `rhs`. See `integrate_ray`.
 template <typename State, typename Rhs>
 RayStatus integrate(
@@ -214,10 +240,10 @@ RayStatus integrate(
     const std::optional<gsl::not_null<CrossingSearch*>> crossing_search) {
   namespace odeint = boost::numeric::odeint;
   using OdeState = odeint::runge_kutta_dopri5<State>;
-  auto stepper =
-      odeint::make_dense_output(options.abs_tol, options.rel_tol, OdeState{});
-  const double end_time = start_time + integration_time;
-  // Sign of the integration direction in time
+  using Controller = RayController<OdeState>;
+  odeint::dense_output_runge_kutta<Controller> stepper{
+      Controller{{options.abs_tol, options.rel_tol}, integration_time}};
+  const double end_time = ray_end_time(start_time, integration_time);
   const double direction = integration_time < 0.0 ? -1.0 : 1.0;
 
   // Output steps are spaced uniformly in time. The last output step is at the
@@ -242,9 +268,13 @@ RayStatus integrate(
 
   // There are probably smarter ways to choose the initial time step, but this
   // seems to work well enough and the adaptive stepper will take over anyway
-  const double initial_dt =
-      sqrt(options.abs_tol + options.rel_tol * abs(integration_time)) *
-      direction;
+  double initial_dt = 0.;
+  {
+    const ScopedFpeState no_traps(false);
+    initial_dt =
+        sqrt(options.abs_tol + options.rel_tol * abs(integration_time)) *
+        direction;
+  }
   // Find the first outward crossing of the target sphere in the last accepted
   // step, which started at `step_start_time` in `step_start_state`. Returns
   // true and sets `*ray` to the state at the crossing if there is one.
@@ -317,21 +347,21 @@ RayStatus integrate(
   stepper.initialize(*ray, start_time, initial_dt);
   double previous_radius = coordinate_radius(*ray);
   State step_start_state{};
-  while (direction * (end_time - stepper.current_time()) > 0.0) {
-    // Don't step past the end time, so the background spacetime is only
-    // evaluated within the time bounds of the ray source
-    if (direction *
-            (stepper.current_time() + stepper.current_time_step() - end_time) >
-        0.0) {
-      const State current_state = stepper.current_state();
-      stepper.initialize(current_state, stepper.current_time(),
-                         end_time - stepper.current_time());
-    }
+  while (direction > 0. ? stepper.current_time() < end_time
+                        : stepper.current_time() > end_time) {
     const double step_start_time = stepper.current_time();
+    if (needs_clipping(step_start_time, stepper.current_time_step(), end_time,
+                       direction)) {
+      const State current_state = stepper.current_state();
+      stepper.initialize(current_state, step_start_time,
+                         end_time - step_start_time);
+    }
     if (crossing_search.has_value()) {
       step_start_state = *ray;
     }
     stepper.do_step(std::cref(rhs));
+    // Do not publish state or interpolate a degenerate dense interval.
+    check_progress(step_start_time, stepper.current_time(), direction);
     *ray = stepper.current_state();
     // Record output steps that were covered by this step
     while (num_recorded < num_output_steps and

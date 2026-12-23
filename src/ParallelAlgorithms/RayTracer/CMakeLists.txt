@@ -51,15 +51,16 @@ spectre_target_headers(
   DiffuseSession.hpp
   IntegrateRay.hpp
   LightBeams.hpp
+  OdeControl.hpp
   RayTracer.hpp
   ReferenceBeams.hpp
   ReferenceRays.hpp
-  Tags.hpp
   ScreenMath.hpp
   ScreenMesh.hpp
   ScreenPolicy.hpp
   ScreenSession.hpp
   SharedSampling.hpp
+  Tags.hpp
   TraceBatch.hpp
   TraceBeams.hpp
   TraceSession.hpp

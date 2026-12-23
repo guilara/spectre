@@ -251,6 +251,9 @@ class TestVariation(unittest.TestCase):
                 os.chdir(previous)
             code = (target / "IntegrateRay.cpp").read_text()
             self.assertEqual(code.count('#include "Pair.inc"'), 1)
+            self.assertEqual(code.count("stepper=controller<State>("), 1)
+            self.assertNotIn("using Controller = RayController", code)
+            self.assertIn("check_progress(step_start_time,", code)
             callback = code.index("LightBeamEquation<Kerr> numeric")
             for name in ("block_order", "side_block_orders"):
                 declaration = code.index(

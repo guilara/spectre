@@ -62,6 +62,44 @@ types float64 and C int. Use num_output_steps and the output file and
 subfile arguments to save history. The tuple always has two elements.
 A radius escape by itself does not establish a target-sphere crossing.
 
+## Step acceptance and coordinate time
+
+The host integrator uses the Dormand–Prince 5(4) embedded difference
+with dense output. Write y for the packed state, f for its initial rate,
+h for the signed trial step and e for the embedded difference. For each
+of the seven ray or 21 beam entries it computes
+
+```
+d[i] = abs_tol + rel_tol * (abs(y[i]) + abs(h) * abs(f[i]))
+r[i] = abs(e[i]) / d[i]
+E = max(r)
+```
+
+Beam position variations already include division by the length scale.
+The same tolerances apply to every component. Each denominator must be
+finite and positive. Each ratio must be finite before reduction. A finite
+E above one requests a smaller step. One is accepted. The controller
+can increase the step only below one half. This tests local truncation
+error. It gives no global bound on crossing coordinates or parity near
+a critical curve.
+
+The endpoint must be finite and distinct from the start for a nonzero
+duration. A zero duration takes no steps. The solver clips a proposal
+that would pass the endpoint and checks signed progress at every trial,
+including internal retries. Each accepted interval must advance to a
+finite time before history interpolation or event processing. A final
+step of one representable spacing is allowed. Dense interpolation at
+large epochs still has the resolution of the time coordinates.
+
+Invalid normalization or loss of progress fails the affected ray. Frame
+results and histories for that row are NaN. Reference and session rays
+have no usable crossing. A failed augmented solve has missing beam data
+even when the invalid component belongs only to a tangent. Ordinary
+restart is reserved for unavailable stencil sides. After successful
+steps the order remains capture, target crossing, escape cutoff and
+time limit. Only the supported host solver uses this checked controller.
+Study generation retains its private controller and the outer time checks.
+
 ## Batches and reuse
 
 See docs/TraceSession.md for complete camera and session examples.

@@ -244,5 +244,74 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.WorkerFailures.Session",
   }
 }
 
+// The first step clips to -2. For the axial ray the x-position rate is
+// unity. An off-axis ray has smaller Cartesian components.
+SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.WorkerFailures.Numerics",
+                  "[Unit][ParallelAlgorithms]") {
+  Flat flat{};
+  Camera scene{{{1., 0., 0.}},
+               {{10., 0., 0.}},
+               {{0., 0., 1.}},
+               PerspectiveProjection{{{60., 60.}}},
+               {{3, 3}},
+               true,
+               0.,
+               0.,
+               1,
+               2.};
+  TraceOptions settings{};
+  // The initial estimate uses 2 * rel_tol. Only the axial component
+  // has scale 3 * rel_tol, which exceeds the finite range.
+  settings.rel_tol = 6.1e307;
+  const LightBeamOptions options{.target_radius = 2., .length_scale = 1.};
+  TraceSession session(flat, scene, 0, settings, options);
+  const std::vector<BeamSample> samples{{3, {}, 3}, {4, {}, 4}, {5, {}, 5}};
+  const auto rays = session.trace_rays(samples);
+  const auto beams = session.trace_beams(samples);
+  REQUIRE(rays.rays.size() == 3);
+  REQUIRE(beams.size() == 3);
+  CHECK(rays.rays[1].ray_status == RayStatus::Failed);
+  CHECK_FALSE(rays.rays[1].crossed);
+  CHECK(std::isnan(rays.rays[1].crossing_time));
+  CHECK(beams.ray_status(1) == RayStatus::Failed);
+  CHECK(beams.beam_status(1) == LightBeamStatus::Missing);
+  CHECK(std::isnan(beams.time(1)));
+  CHECK(std::isnan(beams.state(1, 0)));
+  CHECK(std::isnan(beams.sky_direction(1, 0)));
+  CHECK(std::isnan(beams.sky_jacobian(1, 0, 0)));
+  CHECK(std::isnan(beams.angular_determinant(1)));
+  const std::vector<BeamSample> valid{samples[0], samples[2]};
+  TraceSession fresh(flat, scene, 0, settings, options);
+  const auto expected = fresh.trace_beams(valid);
+  const auto again = session.trace_beams(valid);
+  const auto ordinary = session.trace_rays(valid);
+  for (size_t i = 0; i < 2; ++i) {
+    const size_t row = 2 * i;
+    CHECK(rays.rays[row].ray_status == RayStatus::Escaped);
+    CHECK(rays.rays[row].crossed);
+    CHECK(ordinary.rays[i].crossing_state == rays.rays[row].crossing_state);
+    CHECK(beams.beam_status(row) == LightBeamStatus::Valid);
+    CHECK(again.time(i) == expected.time(i));
+    CHECK(beams.time(row) == expected.time(i));
+    CHECK(again.angular_determinant(i) == expected.angular_determinant(i));
+    CHECK(beams.angular_determinant(row) == expected.angular_determinant(i));
+  }
+  CHECK(std::isnan(beams.time(1)));
+  settings.num_output_steps = 3;
+  RayResults results("results", 9);
+  RayStatuses statuses("statuses", 9);
+  RayTraces history("history", 9, 3);
+  trace_frame(results, statuses, history, make_not_null(&flat),
+              make_not_null(&scene), 0, 0, 1, settings);
+  CHECK(statuses(4) == RayStatus::Failed);
+  for (size_t k = 0; k < num_vars; ++k) {
+    CHECK(std::isnan(results(4, k)));
+    for (size_t j = 0; j < 3; ++j) {
+      CHECK(std::isnan(history(4, j, k)));
+    }
+  }
+  CHECK(statuses(3) == RayStatus::TimeLimitReached);
+  CHECK(statuses(5) == RayStatus::TimeLimitReached);
+}
 }  // namespace
 }  // namespace ray_tracing
