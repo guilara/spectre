@@ -2,11 +2,14 @@
 // See LICENSE.txt for details.
 
 #include "ParallelAlgorithms/RayTracer/ScreenSession.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <map>
 #include <numbers>
+
 #include "ParallelAlgorithms/RayTracer/ScreenMath.hpp"
+
 namespace ray_tracing::screen {
 using namespace detail;
 namespace {
@@ -153,7 +156,7 @@ std::vector<Answer> resolve(const Geometry& g, TraceSession& session,
     if (r.ray_status == RayStatus::Captured) {
       answers[i].visibility = Visibility::Captured;
     } else if (r.ray_status == RayStatus::Escaped and r.crossed and
-               !r.ambiguous and !r.grazing and !r.degenerate_pole) {
+               not r.ambiguous and not r.grazing and not r.degenerate_pole) {
       answers[i] = {Visibility::Sky, r.sky_direction};
     }
   }

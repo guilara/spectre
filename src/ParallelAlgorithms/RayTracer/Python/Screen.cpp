@@ -11,6 +11,7 @@
 #include <pybind11/stl.h>
 #include <utility>
 #include <vector>
+
 #include "ParallelAlgorithms/RayTracer/ScreenPolicy.hpp"
 
 namespace ray_tracing {
@@ -56,7 +57,8 @@ Reconstruction make_screen(const std::string& scene, bool panorama,
   data.rows.reserve(v.size());
   for (size_t i = 0; i < static_cast<size_t>(n); ++i) {
     const double* a = nodes.data(i);
-    if (!(a[0] == -1 or a[0] == 0 or a[0] == 1) or !(a[1] == 0 or a[1] == 1)) {
+    if (not(a[0] == -1 or a[0] == 0 or a[0] == 1) or
+        not(a[1] == 0 or a[1] == 1)) {
       throw py::value_error("Invalid visibility or validity");
     }
     Node node{
@@ -168,7 +170,10 @@ py::dict query(const Reconstruction& model, const Array<double>& pixels,
 }
 }  // namespace
 void bind_screen(py::module_& m) {
-  py::class_<screen::Reconstruction>(m, "BeamReconstruction")
+  py::class_<screen::Reconstruction>(
+      m, "BeamReconstruction",
+      "Fixed screen copied from uintp IDs and (F,4) faces, float64 "
+      "(N,3) sites and (N,17) nodes. Focal length is in image widths.")
       .def(py::init(&make_screen), py::arg("scene"), py::arg("panorama"),
            py::arg("width"), py::arg("height"), py::arg("focal"),
            py::arg("ids").noconvert(), py::arg("sites").noconvert(),
@@ -177,28 +182,35 @@ void bind_screen(py::module_& m) {
            py::arg("threads") = 1)
       .def("query", &query, py::arg("pixels").noconvert(),
            py::arg("keys").noconvert(), py::arg("derivatives") = false,
-           py::arg("threads") = 1, py::arg("hermite") = false)
-      .def("diagnostics", [](const screen::Reconstruction& model) {
-        Array<double> a({static_cast<py::ssize_t>(model.patches().size()),
-                         py::ssize_t{12}});
-        for (size_t i = 0; i < model.patches().size(); ++i) {
-          const auto& p = model.patches()[i];
-          const auto& d = model.diagnostics()[i];
-          const std::array<double, 12> row{double(p.has_h),
-                                           double(p.has_ct),
-                                           double(p.mixed),
-                                           double(p.dark),
-                                           double(d.neighbor),
-                                           p.travel,
-                                           d.limit,
-                                           d.eta,
-                                           d.score,
-                                           double(d.eligible),
-                                           double(d.decision.native),
-                                           double(d.decision.mask)};
-          std::copy(row.begin(), row.end(), a.mutable_data(i));
-        }
-        return a;
-      });
+           py::arg("threads") = 1, py::arg("hermite") = false,
+           "Query (N,2) float64 pixels with uint64 keys. Returns owned arrays "
+           "including decision and direction (N,3). Optional jet (N,15) "
+           "starts with angular and pixel derivatives. Approval is diffuse "
+           "only.")
+      .def(
+          "diagnostics",
+          [](const screen::Reconstruction& model) {
+            Array<double> a({static_cast<py::ssize_t>(model.patches().size()),
+                             py::ssize_t{12}});
+            for (size_t i = 0; i < model.patches().size(); ++i) {
+              const auto& p = model.patches()[i];
+              const auto& d = model.diagnostics()[i];
+              const std::array<double, 12> row{double(p.has_h),
+                                               double(p.has_ct),
+                                               double(p.mixed),
+                                               double(p.dark),
+                                               double(d.neighbor),
+                                               p.travel,
+                                               d.limit,
+                                               d.eta,
+                                               d.score,
+                                               double(d.eligible),
+                                               double(d.decision.native),
+                                               double(d.decision.mask)};
+              std::copy(row.begin(), row.end(), a.mutable_data(i));
+            }
+            return a;
+          },
+          "Return a copy with 12 columns per face ending in native and mask.");
 }
 }  // namespace ray_tracing

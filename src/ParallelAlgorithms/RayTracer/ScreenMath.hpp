@@ -2,9 +2,13 @@
 // See LICENSE.txt for details.
 
 #pragma once
+
 #include <cmath>
 #include <stdexcept>
+#include <string>
+
 #include "ParallelAlgorithms/RayTracer/ScreenMesh.hpp"
+
 namespace ray_tracing::screen::detail {
 inline double dot(Vector a, Vector b) {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -24,13 +28,18 @@ inline Vector project(Vector a, Vector n) {
 }
 inline double length(Vector a) { return std::sqrt(dot(a, a)); }
 inline void require(bool ok) {
-  if (!ok) {
+  if (not ok) {
     throw std::invalid_argument("Invalid screen geometry, identity or input");
   }
 }
 inline Vector unit(Vector a) {
   const double l = length(a);
-  require(l > 0 and std::isfinite(l));
+  if (not(l > 0 and std::isfinite(l))) {
+    throw std::invalid_argument(
+        "Invalid screen geometry, identity or input: expected "
+        "positive finite vector length, got " +
+        std::to_string(l));
+  }
   return {a[0] / l, a[1] / l, a[2] / l};
 }
 inline double angle(Vector a, Vector b) {

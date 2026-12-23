@@ -2,10 +2,13 @@
 // See LICENSE.txt for details.
 
 #include "ParallelAlgorithms/RayTracer/BeamReconstruction.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
+
 #include "ParallelAlgorithms/RayTracer/ScreenMath.hpp"
+
 namespace ray_tracing::screen {
 using namespace detail;
 namespace {
@@ -38,7 +41,7 @@ Patch construct(const ScreenMesh& mesh, const Nodes& data, const Face& f) {
       jets[i][a] = combine(node.derivative, components(node.axes, columns[a]));
     }
   }
-  patch.mixed = !(sky or patch.dark);
+  patch.mixed = not(sky or patch.dark);
   Vector axis = add(add(n[0], n[1]), n[2]);
   axis = scale(axis, 1 / std::max(length(axis), 1.e-100));
   for (size_t i = 0; i < 3; ++i) {
@@ -52,12 +55,12 @@ Patch construct(const ScreenMesh& mesh, const Nodes& data, const Face& f) {
     patch.has_h &= dot(n[i], n[j]) > 0 and dot(q, axis) > 1.e-8;
     for (size_t k : {i, j}) {
       const auto& node = data.rows[f.rows[k]];
-      if (!node.valid) {
+      if (not node.valid) {
         patch.travel = std::numeric_limits<double>::quiet_NaN();
         continue;
       }
       const auto projected = project(rays[k == i ? j : i], rays[k]);
-      if (!(length(projected) > 0)) {
+      if (not(length(projected) > 0)) {
         patch.travel = std::numeric_limits<double>::quiet_NaN();
         continue;
       }
@@ -69,7 +72,7 @@ Patch construct(const ScreenMesh& mesh, const Nodes& data, const Face& f) {
     }
   }
   patch.has_h &= positive(h, axis);
-  if (!patch.has_h) {
+  if (not patch.has_h) {
     return patch;
   }
   // Solve the Bernstein constraints directly. Each outer edge fixes four
@@ -156,7 +159,7 @@ Value evaluate(const Geometry& g, const Face& f, const Patch& patch, Point p,
   if (result != nullptr) {
     *result = {};
   }
-  if (!(ct ? patch.has_ct : patch.has_h)) {
+  if (not(ct ? patch.has_ct : patch.has_h)) {
     return {};
   }
   const auto& x = f.location;
@@ -187,7 +190,7 @@ Value evaluate(const Geometry& g, const Face& f, const Patch& patch, Point p,
     raw = add(raw, scale(c[i], weights[i]));
   }
   const double norm = length(raw);
-  if (!(norm > 1.e-100 and std::isfinite(norm))) {
+  if (not(norm > 1.e-100 and std::isfinite(norm))) {
     return {};
   }
   const Vector n = g.panorama ? unit(raw) : scale(raw, 1 / norm);
@@ -223,7 +226,7 @@ Value evaluate(const Geometry& g, const Face& f, const Patch& patch, Point p,
   const auto basis = tangent_basis(ray);
   const auto pixel = g.pixel_columns(ray);
   auto columns = g.panorama ? chart_columns(f.chart, ray) : pixel;
-  if (!g.panorama) {
+  if (not g.panorama) {
     for (auto& col : columns) {
       col = scale(col, 1. / g.width);
     }
@@ -231,7 +234,7 @@ Value evaluate(const Geometry& g, const Face& f, const Patch& patch, Point p,
   const auto m = components(basis, columns[0]),
              l = components(basis, columns[1]);
   const double jac = det(m, l);
-  if (!(jac > 0)) {
+  if (not(jac > 0)) {
     return value;
   }
   auto& s = result->angular;

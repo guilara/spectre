@@ -82,6 +82,11 @@ using RayTraces = Kokkos::View<double** [num_vars], Kokkos::HostSpace>;
  * devices (GPUs) yet because the ODE integrator, the geodesic equation, and the
  * background spacetimes are host-only.
  *
+ * Prefer trace_frame() with caller-owned views. The constructor and call
+ * operator are defined in RayTracer.cpp and have no guaranteed separately
+ * linkable specialization. Accessor references borrow the functor members.
+ * Copy managed view handles to retain the allocations independently.
+ *
  * Each ray is integrated until one of the conditions listed in `RayStatus` is
  * met.
  */

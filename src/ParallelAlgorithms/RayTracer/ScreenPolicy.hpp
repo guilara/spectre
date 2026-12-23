@@ -2,9 +2,12 @@
 // See LICENSE.txt for details.
 
 #pragma once
+
 #include <cstdint>
 #include <vector>
+
 #include "ParallelAlgorithms/RayTracer/BeamReconstruction.hpp"
+
 namespace ray_tracing::screen {
 /// Unit-width score, prior to applying output width. Only eligible
 /// faces can pass the diffuse threshold.
@@ -13,12 +16,18 @@ struct Diagnostics {
   bool neighbor, eligible, all_dark;
   Classification decision;
 };
+/// Apply the diffuse gate to a single patch. Angle and scaled gradient are
+/// in radians. Limit is the minimum angular scale per image width. A sky
+/// decision requires eligibility and a width-scaled score strictly below 0.1.
 Diagnostics classify_v1(const Patch& patch, double angle, double gradient,
                         double limit, bool neighbor, bool all_dark,
                         size_t width);
+/// Evaluate the seven probes and neighbor veto in input face order.
+/// Supply one patch per face and a positive thread count.
 std::vector<Diagnostics> screen_v1(const ScreenMesh& mesh,
                                    const std::vector<Patch>& patches,
                                    int threads = 1);
+/// Sample disposition before ordinary fallback.
 enum class Decision : int {
   Conflict = -3,
   Missing = -2,
@@ -27,6 +36,7 @@ enum class Decision : int {
   Sky = 1,
   Outside = -4
 };
+/// A forward direction is meaningful only for an approved sky sample.
 struct Prediction {
   Decision decision;
   Value value;
@@ -35,12 +45,18 @@ struct Prediction {
 /// Only approved sky has a forward value. H is optional for comparisons.
 class Reconstruction {
  public:
+  /// Own the mesh and fit the supplied nodes once.
   Reconstruction(ScreenMesh mesh, const Nodes& nodes, int threads = 1);
+  /// Borrow the indexed mesh.
   const ScreenMesh& mesh() const { return mesh_; }
+  /// Borrow fitted patches in face order.
   const std::vector<Patch>& patches() const { return patches_; }
+  /// Borrow gate results in face order.
   const std::vector<Diagnostics>& diagnostics() const { return diagnostics_; }
+  /// Locate continuous pixels with classification conflict detection.
   std::vector<Location> locate(const std::vector<Point>& pixels,
                                int threads = 1) const;
+  /// Evaluate a location, optionally computing both derivative bases.
   Prediction predict(const Location& location,
                      Differential* derivative = nullptr,
                      bool hermite = false) const;
@@ -51,16 +67,20 @@ class Reconstruction {
   std::vector<Diagnostics> diagnostics_;
   std::vector<Classification> classes_;
 };
+/// One unresolved sample and its original continuous pixel position.
 struct Request {
   uint64_t key;
   Point pixel;
   Decision reason;
 };
+/// Unique requests in encounter order and input-to-request indices.
 struct Queue {
   std::string scene;
   std::vector<Request> requests;
   std::vector<size_t> scatter;
 };
+/// Queue missing, withheld and conflicting samples for ordinary tracing.
+/// Repeated keys must have identical coordinates and decisions.
 /// First-occurrence order. Scatter holds absent for already resolved samples.
 Queue fallback(const std::string& scene, const std::vector<uint64_t>& keys,
                const std::vector<Point>& pixels,

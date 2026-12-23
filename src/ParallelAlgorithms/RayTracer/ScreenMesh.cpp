@@ -2,12 +2,14 @@
 // See LICENSE.txt for details.
 
 #include "ParallelAlgorithms/RayTracer/ScreenMesh.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <map>
 #include <numbers>
 #include <set>
 #include <utility>
+
 #include "ParallelAlgorithms/RayTracer/ScreenMath.hpp"
 
 namespace ray_tracing::screen {
@@ -48,14 +50,14 @@ bool contains(const Face& f, Point p) {
 }  // namespace
 Vector Geometry::ray(Point p) const {
   const double x = p[0] / width - .5, y = (p[1] - .5 * height) / width;
-  if (!panorama) {
+  if (not panorama) {
     return unit({x, focal, -y});
   }
   return {std::sin(tau * x) * std::cos(tau * y),
           std::cos(tau * x) * std::cos(tau * y), -std::sin(tau * y)};
 }
 Point Geometry::pixel(Vector v) const {
-  if (!panorama) {
+  if (not panorama) {
     return {.5 * width + width * focal * v[0] / v[1],
             .5 * height - width * focal * v[2] / v[1]};
   }
@@ -63,7 +65,7 @@ Point Geometry::pixel(Vector v) const {
           .5 * height - width * std::atan2(v[2], std::hypot(v[0], v[1])) / tau};
 }
 Basis Geometry::pixel_columns(Vector v) const {
-  if (!panorama) {
+  if (not panorama) {
     return {scale(project({1, 0, 0}, v), v[1] / focal),
             scale(project({0, 0, -1}, v), v[1] / focal)};
   }
@@ -105,8 +107,8 @@ ScreenMesh::ScreenMesh(Geometry geometry, std::vector<Site> sites,
                        const std::vector<Triangle>& triangles, size_t bins)
     : geometry_(std::move(geometry)), sites_(std::move(sites)), bins_(bins) {
   const auto& g = geometry_;
-  const bool plane = !g.panorama;
-  require(g.width > 0 and g.height > 0 and !g.scene.empty() and bins > 0 and
+  const bool plane = not g.panorama;
+  require(g.width > 0 and g.height > 0 and not g.scene.empty() and bins > 0 and
           bins <= 1024 and
           (plane ? (g.focal > 0 and std::isfinite(g.focal))
                  : g.height == g.width / 2 and g.width % 2 == 0));
@@ -157,7 +159,7 @@ ScreenMesh::ScreenMesh(Geometry geometry, std::vector<Site> sites,
         }
       }
       f.location[j] = p;
-      if (!plane) {
+      if (not plane) {
         p[0] += 1;
         p[1] += 1;
       }
@@ -179,7 +181,7 @@ ScreenMesh::ScreenMesh(Geometry geometry, std::vector<Site> sites,
       const auto i = t.ids[j], k = t.ids[(j + 1) % 3];
       std::array<size_t, 2> edge{std::min(i, k), std::max(i, k)};
       const auto [it, fresh] = edges.emplace(edge, std::pair{n, j});
-      if (!fresh) {
+      if (not fresh) {
         const auto [other, l2] = it->second;
         auto& prev = faces_[other];
         require(prev.neighbors[l2] == absent and
@@ -196,7 +198,7 @@ ScreenMesh::ScreenMesh(Geometry geometry, std::vector<Site> sites,
       }
     }
   }
-  if (!plane) {
+  if (not plane) {
     for (const auto& f : faces_) {
       for (auto n : f.neighbors) {
         require(n != absent);
@@ -210,8 +212,8 @@ Location ScreenMesh::locate(Point p,
   require(classes.empty() or classes.size() == faces_.size());
   Location out{};
   const auto& g = geometry_;
-  const bool plane = !g.panorama;
-  if (!std::isfinite(p[0]) or !std::isfinite(p[1]) or p[1] < 0 or
+  const bool plane = not g.panorama;
+  if (not std::isfinite(p[0]) or not std::isfinite(p[1]) or p[1] < 0 or
       p[1] > g.height) {
     return out;
   }
@@ -234,7 +236,7 @@ Location ScreenMesh::locate_ray(
     Vector ray, const std::vector<Classification>& classes) const {
   require(classes.empty() or classes.size() == faces_.size());
   require(std::abs(length(ray) - 1) < 1.e-12);
-  if (!geometry_.panorama) {
+  if (not geometry_.panorama) {
     if (ray[1] <= 0) {
       return {};
     }
@@ -247,16 +249,16 @@ Location ScreenMesh::search(Point p, Vector ray,
   Location out{};
   out.ray = ray;
   const auto& g = geometry_;
-  const bool plane = !g.panorama;
+  const bool plane = not g.panorama;
   const auto visit = [&](size_t c, Point x) {
     const auto ix = bin(plane ? x[0] : 1 + x[0], plane ? g.width : 2),
                iy = bin(plane ? x[1] : 1 + x[1], plane ? g.height : 2);
     for (size_t i : index_[(c * bins_ + iy) * bins_ + ix]) {
-      if (!contains(faces_[i], x)) {
+      if (not contains(faces_[i], x)) {
         continue;
       }
       ++out.count;
-      if (out.face != absent and !classes.empty() and
+      if (out.face != absent and not classes.empty() and
           classes[out.face] != classes[i]) {
         out.conflict = true;
       }

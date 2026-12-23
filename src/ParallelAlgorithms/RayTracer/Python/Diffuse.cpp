@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <pybind11/numpy.h>
 #include <pybind11/stl.h>
+
 #include "ParallelAlgorithms/RayTracer/DiffuseFilter.hpp"
 
 namespace ray_tracing {
@@ -70,18 +71,25 @@ py::dict filter(const DirectionId& id, const std::array<size_t, 4>& tile,
 }  // namespace
 void bind_diffuse(py::module_& m) {
   using namespace screen;
-  py::class_<C8>(m, "C8")
+  py::class_<C8>(m, "C8",
+                 "Positional width, height, panorama and focal length in image "
+                 "widths. Eight samples per pixel.")
       .def(py::init<size_t, size_t, bool, double>())
-      .def("positions", [](const C8& grid, uint64_t start, size_t count,
-                           int threads) {
-        const auto p = grid.positions(start, count, threads);
-        Buffer<double> a({static_cast<py::ssize_t>(count), py::ssize_t{2}});
-        for (size_t i = 0; i < count; ++i) {
-          std::copy_n(p[i].data(), 2, a.mutable_data() + 2 * i);
-        }
-        return a;
-      });
-  py::class_<DirectionId>(m, "DirectionId")
+      .def(
+          "positions",
+          [](const C8& grid, uint64_t start, size_t count, int threads) {
+            const auto p = grid.positions(start, count, threads);
+            Buffer<double> a({static_cast<py::ssize_t>(count), py::ssize_t{2}});
+            for (size_t i = 0; i < count; ++i) {
+              std::copy_n(p[i].data(), 2, a.mutable_data() + 2 * i);
+            }
+            return a;
+          },
+          "Positional start key, count and threads. Returns owned (count,2) "
+          "pixel coordinates.");
+  py::class_<DirectionId>(m, "DirectionId",
+                          "Positional grid, scene, primary key, polar key and "
+                          "synthetic flag. The grid is copied.")
       .def(py::init<C8, std::string, std::string, std::string, bool>())
       .def(
           "encode",
@@ -104,33 +112,50 @@ void bind_diffuse(py::module_& m) {
             }
             return py::make_tuple(parents, offsets, roll);
           },
-          py::arg("keys").noconvert(), py::arg("threads") = 1)
+          py::arg("keys").noconvert(), py::arg("threads") = 1,
+          "Map uint64 keys to (parent, pixel offset, rolled) arrays in input "
+          "order. Offsets have shape (N,2).")
       .def("gather", &filter, py::arg("tile"), py::arg("blocks"),
-           py::arg("threads") = 1, py::arg("audit") = false);
-  py::class_<LightBlock>(m, "LightBlock");
-  py::class_<DirectionBlock>(m, "DirectionBlock")
+           py::arg("threads") = 1, py::arg("audit") = false,
+           "Gather tile (x,y,width,height) from shaded blocks. Owned intensity "
+           "and flux arrays have eight linear channels per pixel.");
+  py::class_<LightBlock>(
+      m, "LightBlock", "Shaded source rows returned by DirectionBlock.shade.");
+  py::class_<DirectionBlock>(
+      m, "DirectionBlock",
+      "Copied full rows starting at row. Supply uintp owners, int32 decisions, "
+      "uint8 origins and float64 (N,3) directions.")
       .def(py::init(&block), py::arg("identity"), py::arg("row"),
            py::arg("owner").noconvert(), py::arg("decision").noconvert(),
            py::arg("origin").noconvert(), py::arg("direction").noconvert())
-      .def("pack", [](const DirectionBlock& b) { return py::bytes(b.pack()); })
-      .def_static("unpack", &DirectionBlock::unpack)
+      .def(
+          "pack", [](const DirectionBlock& b) { return py::bytes(b.pack()); },
+          "Serialize this block to owned bytes.")
+      .def_static("unpack", &DirectionBlock::unpack,
+                  "Positional identity, first row and packed bytes. Reject "
+                  "incompatible blocks.")
       .def(
           "shade",
           [](const DirectionBlock& b, int threads) {
             return shade(b, diffuse_skies, threads);
           },
-          py::call_guard<py::gil_scoped_release>());
-  m.def("diffuse_skies", [](const Buffer<double>& n) {
-    if (n.ndim() != 2 or n.shape(1) != 3) {
-      throw py::value_error("Expected direction rows");
-    }
-    Buffer<double> a({n.shape(0), py::ssize_t{8}});
-    for (py::ssize_t i = 0; i < n.shape(0); ++i) {
-      auto c = diffuse_skies({n.at(i, 0), n.at(i, 1), n.at(i, 2)});
-      std::copy_n(c.data(), 8, a.mutable_data() + 8 * i);
-    }
-    return a;
-  });
+          py::call_guard<py::gil_scoped_release>(),
+          "Pass the thread count positionally. Return a new LightBlock.");
+  m.def(
+      "diffuse_skies",
+      [](const Buffer<double>& n) {
+        if (n.ndim() != 2 or n.shape(1) != 3) {
+          throw py::value_error("Expected direction rows");
+        }
+        Buffer<double> a({n.shape(0), py::ssize_t{8}});
+        for (py::ssize_t i = 0; i < n.shape(0); ++i) {
+          auto c = diffuse_skies({n.at(i, 0), n.at(i, 1), n.at(i, 2)});
+          std::copy_n(c.data(), 8, a.mutable_data() + 8 * i);
+        }
+        return a;
+      },
+      "Map positional (N,3) sky directions to (N,8) linear white, RGB, checker "
+      "and bands.");
   m.def(
       "display_diffuse",
       [](const Buffer<double>& x, double exposure) {
@@ -140,6 +165,8 @@ void bind_diffuse(py::module_& m) {
         }
         return a;
       },
-      py::arg("values"), py::arg("exposure") = 1.);
+      py::arg("values"), py::arg("exposure") = 1.,
+      "Apply exposure, clipping and square root to linear values. Return uint8 "
+      "with the same shape.");
 }
 }  // namespace ray_tracing

@@ -80,7 +80,7 @@ class TestScreen(unittest.TestCase):
         npt.assert_equal(b["scatter"], [0, 1, 1])
         self.assertNotIn("jet", b)
         npt.assert_equal(model.query(p, keys)["direction"], a["direction"])
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "decisions for key 0"):
             partial.query(p, np.zeros(3, np.uint64))
         with self.assertRaises(TypeError):
             model.query(p.astype("f"), keys)

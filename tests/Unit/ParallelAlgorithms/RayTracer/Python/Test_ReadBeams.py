@@ -83,6 +83,15 @@ class TestReadBeams(unittest.TestCase):
                 arrays["SkyJacobian"], [[[2, 1], [0, -3], [0, 0]]]
             )
             npt.assert_array_equal(arrays["AngularDeterminant"], [-6])
+            angular = beams.angular_jacobian(arrays)[0]
+            pixel = arrays["PixelJacobian"][0]
+            npt.assert_equal(angular, [[2, 1], [0, -3]])
+            npt.assert_equal(angular @ pixel, [[9, 13], [-15, -21]])
+            npt.assert_allclose(
+                np.linalg.det([angular, pixel, angular @ pixel]),
+                [-6, -1, 6],
+                rtol=1.0e-13,
+            )
             before = path.read_bytes()
             for field, value in dict(
                 Rank=0.5,

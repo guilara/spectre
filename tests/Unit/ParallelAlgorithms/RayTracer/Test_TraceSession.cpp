@@ -13,13 +13,13 @@
 #include <string>
 #include <unistd.h>
 #include <vector>
-#include "Utilities/CleanupRoutine.hpp"
 
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/WrappedGr.hpp"
 #include "ParallelAlgorithms/RayTracer/ReferenceBeams.hpp"
 #include "ParallelAlgorithms/RayTracer/TraceSession.hpp"
 #include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/KerrSchild.hpp"
 #include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/Minkowski.hpp"
+#include "Utilities/CleanupRoutine.hpp"
 
 #include "FailureBackground.hpp"
 

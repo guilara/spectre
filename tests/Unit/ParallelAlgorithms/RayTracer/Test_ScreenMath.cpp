@@ -29,6 +29,9 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.ScreenMath",
   CHECK(combine(axes, {2, 3}) == Vector{{2, 3, 0}});
   CHECK(components(axes, {2, 3, 4}) == Point{{2, 3}});
   CHECK_THROWS_AS(unit({}), std::invalid_argument);
+  CHECK_THROWS_WITH(unit({}),
+                    "Invalid screen geometry, identity or input: expected "
+                    "positive finite vector length, got 0.000000");
   CHECK_THROWS_AS(unit({0, 0, std::numeric_limits<double>::infinity()}),
                   std::invalid_argument);
 }

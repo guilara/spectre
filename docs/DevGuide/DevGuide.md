@@ -73,6 +73,7 @@ Terms with SpECTRE-specific meanings are defined here.
 Assumes a thorough familiarity and fluency in SpECTRE's usage of TMP.
 - \subpage DataBoxGroup "DataBox"
 - \subpage observers_infrastructure_dev_guide "Observers infrastructure"
+- \subpage ray_tracer_host_api "Host ray tracing"
 - \subpage dev_guide_parallelization_foundations - Parallelization
   infrastructure components and usage
 

@@ -53,6 +53,11 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.ScreenPolicy",
                {Decision::Conflict, Decision::Sky, Decision::Conflict});
   CHECK(queue.requests.size() == 1);
   CHECK(queue.scatter == std::vector<size_t>{0, absent, 0});
+  CHECK_THROWS_WITH(
+      fallback("flat", {7, 7}, {{1, 1}, {1, 1}},
+               {Decision::Missing, Decision::Conflict}),
+      "Invalid screen geometry, identity or input: inconsistent coordinates "
+      "or decisions for key 7");
   CHECK_THROWS_AS(fallback("flat", {1, 1}, {{1, 1}, {2, 1}},
                            {Decision::Missing, Decision::Missing}),
                   std::invalid_argument);

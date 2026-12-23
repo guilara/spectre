@@ -178,7 +178,7 @@ std::vector<FilteredPixel> gather(const DirectionId& id, Tile tile,
                                   int threads, bool audit) {
   const auto sig = id.signature();
   const auto& g = id.grid;
-  const auto [left, top, w, h] = tile;
+  const size_t left = tile.x, top = tile.y, w = tile.width, h = tile.height;
   check(threads > 0 and left <= g.width and top <= g.height and
         w <= g.width - left and h <= g.height - top);
   if (w == 0 or h == 0) {

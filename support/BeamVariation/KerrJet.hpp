@@ -25,8 +25,9 @@ inline Jet operator+(const Jet& a, const Jet& b) {
   Jet c(a.z + b.z);
   for (std::size_t i = 0; i < 3; i++) {
     c.g[i] = a.g[i] + b.g[i];
-    for (std::size_t j = 0; j < 3; j++)
+    for (std::size_t j = 0; j < 3; j++) {
       c.h[i][j] = a.h[i][j] + b.h[i][j];
+    }
   }
   return c;
 }
@@ -34,9 +35,10 @@ inline Jet operator*(const Jet& a, const Jet& b) {
   Jet c(a.z * b.z);
   for (std::size_t i = 0; i < 3; i++) {
     c.g[i] = a.g[i] * b.z + a.z * b.g[i];
-    for (std::size_t j = 0; j < 3; j++)
+    for (std::size_t j = 0; j < 3; j++) {
       c.h[i][j] = a.h[i][j] * b.z + a.z * b.h[i][j] +
                   (a.g[i] * b.g[j] + a.g[j] * b.g[i]);
+    }
   }
   return c;
 }
@@ -44,8 +46,9 @@ inline Jet unary(const Jet& a, double val, double d, double dd) {
   Jet c(val);
   for (std::size_t i = 0; i < 3; i++) {
     c.g[i] = a.g[i] * d;
-    for (std::size_t j = 0; j < 3; j++)
+    for (std::size_t j = 0; j < 3; j++) {
       c.h[i][j] = a.h[i][j] * d + dd * (a.g[i] * a.g[j]);
+    }
   }
   return c;
 }
@@ -77,30 +80,34 @@ struct Fields {
     }
     // Stationary K = Lie_beta(gamma)/(2 alpha). Only first derivatives of K
     // needed.
-    for (std::size_t i = 0; i < 3; i++)
+    for (std::size_t i = 0; i < 3; i++) {
       for (std::size_t j = 0; j < 3; j++) {
         Jet s;
-        for (std::size_t k = 0; k < 3; k++)
+        for (std::size_t k = 0; k < 3; k++) {
           s = s + beta[k] * gamma[i][j].part(k) +
               gamma[i][k] * beta[k].part(j) + gamma[k][j] * beta[k].part(i);
+        }
         K[i][j] = s * inv(2 * alpha);
       }
+    }
   }
   Seven rate(const Seven& y, const Seven& w, const Seven& f) const {
     Seven out{};
     Vec v{}, V{};
     const double da = alpha.delta(w);
-    for (std::size_t i = 0; i < 3; i++)
+    for (std::size_t i = 0; i < 3; i++) {
       for (std::size_t j = 0; j < 3; j++) {
         v[i] += G[i][j].z * y[j + 3];
         V[i] += G[i][j].delta(w) * y[j + 3] + G[i][j].z * w[j + 3];
       }
+    }
     for (std::size_t i = 0; i < 3; i++) {
       out[i] = da * v[i] + alpha.z * V[i] - beta[i].delta(w);
       out[6] -= V[i] * alpha.g[i] + v[i] * alpha.part(i).delta(w);
-      for (std::size_t j = 0; j < 3; j++)
+      for (std::size_t j = 0; j < 3; j++) {
         out[6] += (da * K[i][j].z + alpha.z * K[i][j].delta(w)) * v[i] * v[j] +
                   2 * alpha.z * K[i][j].z * v[i] * V[j];
+      }
     }
     for (std::size_t i = 0; i < 3; i++) {
       out[3 + i] =
@@ -120,11 +127,13 @@ struct Fields {
   }
   double constraint(const Seven& y, const Seven& w, bool deriv) const {
     double s = deriv ? 0. : -1.;
-    for (std::size_t i = 0; i < 3; i++)
-      for (std::size_t j = 0; j < 3; j++)
+    for (std::size_t i = 0; i < 3; i++) {
+      for (std::size_t j = 0; j < 3; j++) {
         s += y[3 + i] *
              (deriv ? 2 * G[i][j].z * w[3 + j] + G[i][j].delta(w) * y[3 + j]
                     : G[i][j].z * y[3 + j]);
+      }
+    }
     return s;
   }
 };

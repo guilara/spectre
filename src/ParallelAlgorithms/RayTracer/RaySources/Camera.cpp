@@ -54,14 +54,16 @@ SphericalProjection::SphericalProjection(
     const Options::Context& context)
     : angular_extent(angular_extent_in) {
   if (angular_extent[0] <= 0.0 or angular_extent[0] > 360.0) {
-    PARSE_ERROR(context, "The longitude extent must be in (0, 360] degrees, "
-                         "but is "
-                             << angular_extent[0] << ".");
+    PARSE_ERROR(context,
+                "The longitude extent must be in (0, 360] degrees, "
+                "but is "
+                    << angular_extent[0] << ".");
   }
   if (angular_extent[1] <= 0.0 or angular_extent[1] > 180.0) {
-    PARSE_ERROR(context, "The latitude extent must be in (0, 180] degrees, "
-                         "but is "
-                             << angular_extent[1] << ".");
+    PARSE_ERROR(context,
+                "The latitude extent must be in (0, 180] degrees, "
+                "but is "
+                    << angular_extent[1] << ".");
   }
 }
 
@@ -412,8 +414,7 @@ tuples::tagged_tuple_from_typelist<typename Camera::tags> Camera::operator()(
                                  sin(longitude) * right_(ti::A)) +
                 sin(latitude) * up_(ti::A));
             return tuples::tagged_tuple_from_typelist<typename Camera::tags>{
-                time_, position_, momentum(view_direction),
-                -integration_time_};
+                time_, position_, momentum(view_direction), -integration_time_};
           }},
       projection_);
 }

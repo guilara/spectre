@@ -10,6 +10,20 @@ import spectre.RayTracer as rt
 
 
 class TestDiffuse(unittest.TestCase):
+    def test_positional_sampling(self):
+        # The original unnamed arguments remain positional.
+        with self.assertRaises(TypeError):
+            rt.C8(width=1, height=1, panorama=False, focal=0.5)
+        grid = rt.C8(1, 1, False, 0.5)
+        with self.assertRaises(TypeError):
+            grid.positions(start=0, count=8, threads=1)
+        points = grid.positions(0, 8, 1)
+        self.assertEqual(points.shape, (8, 2))
+        self.assertTrue(points.flags.owndata)
+        self.assertTrue(np.all((points >= 0) & (points < 1)))
+        points[:] = -1
+        self.assertTrue(np.all(grid.positions(0, 8, 1) >= 0))
+
     def test_shared(self):
         grid = rt.C8(4096, 2048, True, 0.0)
         last = 4096 * 2048 * 8 - 1
@@ -84,6 +98,16 @@ class TestDiffuse(unittest.TestCase):
             ]
             direction[:] = np.nan
             result = identity.gather((0, 0, width, height), blocks)
+            if width == 7:
+                # A partial tile starts away from both image axes and spans
+                # the boundary between the two source blocks.
+                tile = identity.gather(
+                    tile=(4, 2, 2, 3), blocks=blocks, threads=2
+                )
+                for field in ("Z", "members", "intensity", "flux"):
+                    np.testing.assert_array_equal(
+                        tile[field], result[field][[18, 19, 25, 26, 32, 33]]
+                    )
             p = grid.positions(0, count, 1)
             for y in range(height):
                 for x in range(width):

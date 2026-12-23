@@ -2,10 +2,14 @@
 // See LICENSE.txt for details.
 
 #pragma once
+
 #include <array>
 #include <vector>
+
 #include "ParallelAlgorithms/RayTracer/ScreenMesh.hpp"
+
 namespace ray_tracing::screen {
+/// Ordinary ray outcome, independent of derivative validity.
 enum class Visibility { Unknown = -1, Captured = 0, Sky = 1 };
 /// Valid means both angular columns exist. Store each column as a Vector.
 /// Axes are ordered camera tangents and their cross product is the view ray.
@@ -15,6 +19,7 @@ struct Node {
   Vector direction;
   Basis derivative, axes;
 };
+/// Beam samples in mesh site order for one scene and projection.
 struct Nodes {
   std::string scene;
   bool panorama;
@@ -36,6 +41,7 @@ struct Differential {
   double determinant = 0, small = 0, large = 0;
   bool available = false, conditioned = false;
 };
+/// Use the reconstructed unit direction only when valid.
 struct Value {
   Vector direction{};
   size_t child = absent;

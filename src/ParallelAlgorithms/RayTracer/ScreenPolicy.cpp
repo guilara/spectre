@@ -2,22 +2,27 @@
 // See LICENSE.txt for details.
 
 #include "ParallelAlgorithms/RayTracer/ScreenPolicy.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <stdexcept>
+#include <string>
 #include <unordered_map>
 #include <utility>
+
 #include "ParallelAlgorithms/RayTracer/ScreenMath.hpp"
+
 namespace ray_tracing::screen {
 using namespace detail;
 Diagnostics classify_v1(const Patch& p, double a, double b, double limit,
                         bool neighbor, bool all_dark, size_t width) {
   const double eta = .25 * std::fmax(a, b),
                score = eta / std::max(limit, 1.e-14);
-  const bool eligible = p.has_ct and p.has_h and !p.mixed and !neighbor and
-                        p.travel < std::numbers::pi and limit > 1.e-10 and
-                        eta > 2.5e-15;
+  const bool eligible = p.has_ct and p.has_h and not p.mixed and
+                        not neighbor and p.travel < std::numbers::pi and
+                        limit > 1.e-10 and eta > 2.5e-15;
   return {
       a,
       b,
@@ -38,7 +43,7 @@ Diagnostics probe(const ScreenMesh& mesh, const std::vector<Patch>& patches,
   bool neighbor = false, dark = p.dark;
   for (auto j : face.neighbors) {
     if (j != absent) {
-      neighbor |= p.has_ct and (!patches[j].has_ct or !patches[j].has_h);
+      neighbor |= p.has_ct and (not patches[j].has_ct or not patches[j].has_h);
       dark &= patches[j].dark;
     }
   }
@@ -70,7 +75,7 @@ Diagnostics probe(const ScreenMesh& mesh, const std::vector<Patch>& patches,
     if (k < 3) {
       continue;
     }
-    if (!p.has_ct or !p.has_h) {
+    if (not p.has_ct or not p.has_h) {
       a = nan;
       b = nan;
       continue;
@@ -79,14 +84,14 @@ Diagnostics probe(const ScreenMesh& mesh, const std::vector<Patch>& patches,
     const auto pos = g.panorama ? chart_point(face.chart, v) : g.pixel(v);
     const auto x = evaluate(g, face, p, pos, v, false, &h),
                y = evaluate(g, face, p, pos, v, true, &ct);
-    if (!x.valid or !y.valid) {
+    if (not x.valid or not y.valid) {
       a = nan;
       b = nan;
       continue;
     }
     a = std::max(a, angle(x.direction, y.direction));
     const double den = 1 + dot(x.direction, y.direction);
-    if (den <= 1.e-10 or !h.available or !ct.available) {
+    if (den <= 1.e-10 or not h.available or not ct.available) {
       b = nan;
       continue;
     }
@@ -148,13 +153,13 @@ Prediction Reconstruction::predict(const Location& l, Differential* derivative,
   }
   const auto v =
       evaluate(mesh_.geometry(), mesh_.faces()[l.face], patches_[l.face],
-               l.local, l.ray, !hermite, derivative);
+               l.local, l.ray, not hermite, derivative);
   return {v.valid ? Decision::Sky : Decision::Missing, v};
 }
 Queue fallback(const std::string& scene, const std::vector<uint64_t>& keys,
                const std::vector<Point>& pixels,
                const std::vector<Decision>& decisions) {
-  require(!scene.empty() and keys.size() == pixels.size() and
+  require(not scene.empty() and keys.size() == pixels.size() and
           keys.size() == decisions.size());
   Queue out{scene, {}, std::vector<size_t>(keys.size(), absent)};
   std::unordered_map<uint64_t, size_t> first;
@@ -164,18 +169,23 @@ Queue fallback(const std::string& scene, const std::vector<uint64_t>& keys,
       std::adjacent_find(keys.begin(), keys.end(), [](uint64_t a, uint64_t b) {
         return a >= b;
       }) == keys.end();
-  if (!unique_order) {
+  if (not unique_order) {
     first.reserve(keys.size());
   }
   for (size_t i = 0; i < keys.size(); ++i) {
     const auto p = pixels[i];
     const auto d = decisions[i];
     require(std::isfinite(p[0]) and std::isfinite(p[1]));
-    if (!unique_order) {
+    if (not unique_order) {
       const auto [it, fresh] = first.emplace(keys[i], i);
-      if (!fresh) {
+      if (not fresh) {
         const auto j = it->second;
-        require(p == pixels[j] and d == decisions[j]);
+        if (not(p == pixels[j] and d == decisions[j])) {
+          throw std::invalid_argument(
+              "Invalid screen geometry, identity or input: inconsistent "
+              "coordinates or decisions for key " +
+              std::to_string(keys[i]));
+        }
         out.scatter[i] = out.scatter[j];
         continue;
       }

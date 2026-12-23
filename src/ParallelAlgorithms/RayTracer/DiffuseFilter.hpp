@@ -4,10 +4,12 @@
 #pragma once
 
 #include <span>
+
 #include "ParallelAlgorithms/RayTracer/ScreenPolicy.hpp"
 #include "ParallelAlgorithms/RayTracer/SharedSampling.hpp"
 
 namespace ray_tracing::screen {
+/// How a sample acquired its final visibility.
 enum class Origin : uint8_t {
   Dark,
   Reconstructed,
@@ -15,6 +17,7 @@ enum class Origin : uint8_t {
   DirectCapture,
   Unknown
 };
+/// One sample with its original mesh decision and final provenance.
 struct Direction {
   Vector n{};
   size_t owner = absent;
@@ -27,6 +30,7 @@ struct DirectionId {
   C8 grid;
   std::string scene, primary, polar;
   bool synthetic = false;
+  /// Return the identity used to validate cached directions.
   std::string signature() const;
 };
 /// Contiguous full rows. Sample i has key 8 * width * first_row + i.
@@ -34,8 +38,11 @@ struct DirectionBlock {
   DirectionId id;
   size_t first_row;
   std::vector<Direction> rows;
+  /// Check row coverage and directional consistency.
   void validate() const;
+  /// Serialize a validated block for reuse.
   std::string pack() const;
+  /// Decode a block for the requested identity and first image row.
   static DirectionBlock unpack(const DirectionId& expected, size_t first_row,
                                const std::string& data);
 };
@@ -44,7 +51,9 @@ using Colors = std::array<double, 8>;
 Colors diffuse_skies(Vector n);
 /// Inclusive disk in output pixels, without the common quadrature factor.
 double gaussian_weight(double dx, double dy);
+/// Convert one linear intensity to an exposed display byte.
 uint8_t display_channel(double value, double exposure = 1.);
+/// Linear light and provenance at a continuous pixel position.
 struct Source {
   Point pixel;
   Origin origin;
@@ -53,6 +62,7 @@ struct Source {
 using SkyFunction = Colors (*)(Vector);
 struct Tile;
 struct FilteredPixel;
+/// Opaque shaded rows retaining the direction identity.
 class LightBlock {
  private:
   friend LightBlock shade(const DirectionBlock&, SkyFunction, int);
@@ -66,10 +76,13 @@ class LightBlock {
   size_t first_row;
   std::vector<Source> rows;
 };
+/// Evaluate the sky on resolved directions before gathering tiles.
 LightBlock shade(const DirectionBlock& block, SkyFunction sky, int threads = 1);
+/// Output rectangle in pixels from the upper left corner.
 struct Tile {
   size_t x, y, width, height;
 };
+/// Linear intensities, solid-angle fluxes and provenance per pixel.
 struct FilteredPixel {
   Colors intensity{}, flux{};
   std::array<double, 5> fractions{};

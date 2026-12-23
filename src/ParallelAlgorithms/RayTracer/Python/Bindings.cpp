@@ -801,13 +801,20 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
               default_light_beam_options.grazing_tolerance,
           py::arg("num_crossing_samples") =
               default_light_beam_options.num_crossing_samples)
-      .def_property_readonly("metadata",
-                             [](const TraceSession& session) {
-                               return metadata_to_dict(session.metadata());
-                             })
-      .def_property_readonly("ray_key", &TraceSession::ray_key)
-      .def_property_readonly("beam_key", &TraceSession::beam_key)
-      .def_property_readonly("capacities", &TraceSession::capacities)
+      .def_property_readonly(
+          "metadata",
+          [](const TraceSession& session) {
+            return metadata_to_dict(session.metadata());
+          },
+          "Return a copy of the session metadata.")
+      .def_property_readonly(
+          "ray_key", &TraceSession::ray_key,
+          "Ordinary cache identity for this scene and frame.")
+      .def_property_readonly(
+          "beam_key", &TraceSession::beam_key,
+          "Tangent cache identity including stencil settings.")
+      .def_property_readonly("capacities", &TraceSession::capacities,
+                             "Current scratch capacities for sequential reuse.")
       .def(
           "trace_rays",
           [](TraceSession& session,
@@ -837,7 +844,9 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
           },
           py::arg("ray_indices").noconvert(),
           py::arg("pixel_offsets").noconvert(),
-          py::arg("sample_ids").noconvert())
+          py::arg("sample_ids").noconvert(),
+          "Trace ordinary rays in request order. Returns a dictionary of owned "
+          "arrays.")
       .def(
           "trace_beams",
           [](TraceSession& session,
@@ -853,7 +862,9 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
           },
           py::arg("ray_indices").noconvert(),
           py::arg("pixel_offsets").noconvert(),
-          py::arg("sample_ids").noconvert());
+          py::arg("sample_ids").noconvert(),
+          "Return an owned beam table in request order. Check BeamValid before "
+          "using derivatives.");
   m.def(
       "beam_metadata",
       [](BackgroundSpacetime& background_spacetime, Camera& camera,
@@ -1008,9 +1019,13 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
       "'trace_beams'.");
   m.def("reconstruct_c8", &screen::reconstruct_c8, py::arg("model"),
         py::arg("identity"), py::arg("first_row"), py::arg("count"),
-        py::arg("threads") = 1, py::call_guard<py::gil_scoped_release>());
+        py::arg("threads") = 1, py::call_guard<py::gil_scoped_release>(),
+        "Build count full C8 rows starting at first_row. Deferred directions "
+        "remain unknown.");
   m.def("resolve_c8", &screen::resolve_c8, py::arg("block"), py::arg("session"),
-        py::arg("rolled"), py::call_guard<py::gil_scoped_release>());
+        py::arg("rolled"), py::call_guard<py::gil_scoped_release>(),
+        "Return a new block resolving pending samples for the selected session "
+        "orientation.");
 }
 
 }  // namespace ray_tracing
