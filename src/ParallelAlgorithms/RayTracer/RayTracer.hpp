@@ -39,6 +39,7 @@ enum class RayStatus : int {
   Failed = 4
 };
 
+/// Write the termination reason to a stream.
 std::ostream& operator<<(std::ostream& os, RayStatus status);
 
 /// Parameters that control how rays are traced
@@ -60,6 +61,7 @@ struct TraceOptions {
   /// in time from a camera and approach a black hole horizon are strongly
   /// blueshifted, so this condition stops them near the horizon.
   double max_redshift = 5.0;
+  /// Control diagnostic output during integration.
   ::Verbosity verbosity = ::Verbosity::Silent;
 };
 
@@ -97,6 +99,8 @@ struct RayTracer {
   using Frame = ::Frame::Inertial;
 
  public:
+  /// Borrow the initialized scene and retain host view handles. The caller
+  /// supplies disjoint output rows for the synchronous loop.
   RayTracer(BackgroundSpacetime* background_spacetime, RaySource* ray_source,
             RayResults ray_results, RayStatuses ray_statuses,
             std::optional<RayTraces> ray_traces, size_t ray_index_start,

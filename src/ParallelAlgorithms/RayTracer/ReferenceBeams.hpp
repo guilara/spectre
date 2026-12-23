@@ -62,6 +62,7 @@ struct BeamOptions {
 
 /// Result of a five-ray reference beam at one pixel
 struct ReferenceBeam {
+  /// Derivative outcome, independent of the central termination reason.
   BeamStatus status = BeamStatus::Missing;
   /// Rest-frame direction, tangents and pixel Jacobian $A_{Am}$ of the pixel
   ScreenDirection screen{};

@@ -12,8 +12,23 @@ namespace ray_tracing::screen {
 /// Unit-width score, prior to applying output width. Only eligible
 /// faces can pass the diffuse threshold.
 struct Diagnostics {
-  double angle, gradient, eta, limit, score;
-  bool neighbor, eligible, all_dark;
+  /// Maximum angular disagreement of the two fits in radians.
+  double angle;
+  /// Transported derivative error scaled by the square root of face area.
+  double gradient;
+  /// Quarter of the larger discrepancy in radians.
+  double eta;
+  /// Minimum sampled angular scale per image width.
+  double limit;
+  /// Discrepancy divided by the floored angular scale.
+  double score;
+  /// An incident edge neighbor vetoes the sky fit.
+  bool neighbor;
+  /// Sky prerequisites passed before the width test.
+  bool eligible;
+  /// Face and all existing edge neighbors are captured.
+  bool all_dark;
+  /// Native support and width-dependent diffuse mask.
   Classification decision;
 };
 /// Apply the diffuse gate to a single patch. Angle and scaled gradient are
@@ -38,7 +53,9 @@ enum class Decision : int {
 };
 /// A forward direction is meaningful only for an approved sky sample.
 struct Prediction {
+  /// Outcome before direct tracing.
   Decision decision;
+  /// Reconstructed direction for a sky decision only.
   Value value;
 };
 /// Read-only after construction. Predict with locations from this model.
@@ -69,14 +86,20 @@ class Reconstruction {
 };
 /// One unresolved sample and its original continuous pixel position.
 struct Request {
+  /// Sample identity within this scene.
   uint64_t key;
+  /// Original continuous output coordinates, right and down.
   Point pixel;
+  /// Unresolved decision that triggered the request.
   Decision reason;
 };
 /// Unique requests in encounter order and input-to-request indices.
 struct Queue {
+  /// Scene identity shared by all queued samples.
   std::string scene;
+  /// One entry per unresolved key in encounter order.
   std::vector<Request> requests;
+  /// Request row per input, or absent for resolved samples.
   std::vector<size_t> scatter;
 };
 /// Queue missing, withheld and conflicting samples for ordinary tracing.

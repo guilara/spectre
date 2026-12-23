@@ -28,17 +28,25 @@ namespace ray_tracing {
 template <typename SolutionType>
 class WrappedGr : public BackgroundSpacetime {
  public:
+  /// Constructor inputs in parser order.
   using options = typename SolutionType::options;
+  /// Description displayed by the options parser.
   static constexpr Options::String help = SolutionType::help;
+  /// Factory name derived from the wrapped solution type.
   static std::string name() { return pretty_type::name<SolutionType>(); }
 
   WrappedGr() = default;
+  /// Copy the analytic solution.
   WrappedGr(const WrappedGr& /*rhs*/) = default;
+  /// Replace the destination with a copy of the analytic solution.
   WrappedGr& operator=(const WrappedGr& /*rhs*/) = default;
+  /// Move the analytic solution into a new object.
   WrappedGr(WrappedGr&& /*rhs*/) = default;
+  /// Move the analytic solution into the destination.
   WrappedGr& operator=(WrappedGr&& /*rhs*/) = default;
   ~WrappedGr() override = default;
 
+  /// Construct from parsed solution options and parser context.
   template <typename Arg1, typename Arg2, typename... Args>
     requires(tmpl::size<options>::value > 0)
   WrappedGr(Arg1&& /*arg1*/, Arg2&& arg2, Args&&... args)
@@ -54,9 +62,11 @@ class WrappedGr : public BackgroundSpacetime {
                 tuple_slice<0, sizeof...(Args) - 1>(std::forward_as_tuple(
                     std::forward<Arg2>(arg2), std::forward<Args>(args)...)))) {}
 
+  /// Take ownership of an analytic solution.
   explicit WrappedGr(SolutionType wrapped_solution)
       : wrapped_solution_(std::move(wrapped_solution)) {}
 
+  /// Borrow the stored solution for the lifetime of this wrapper.
   const auto& wrapped_solution() const { return wrapped_solution_; }
 
   auto get_clone() const -> std::unique_ptr<BackgroundSpacetime> override {
@@ -69,6 +79,8 @@ class WrappedGr : public BackgroundSpacetime {
   WRAPPED_PUPable_decl_template(WrappedGr);
   /// \endcond
 
+  /// Evaluate the metric fields and derivatives at a point. Analytic
+  /// evaluations ignore the block search order.
   std::optional<tuples::tagged_tuple_from_typelist<tags>> variables(
       const tnsr::I<DataType, Dim, Frame>& x, double t,
       const std::optional<gsl::not_null<std::vector<size_t>*>> /*block_order*/ =
@@ -93,12 +105,14 @@ class WrappedGr : public BackgroundSpacetime {
     return result;
   }
 
+  /// Serialize or restore the object through Charm++.
   // NOLINTNEXTLINE(google-runtime-references)
   void pup(PUP::er& p) override {
     BackgroundSpacetime::pup(p);
     p | wrapped_solution_;
   }
 
+  /// Compare the two stored solutions.
   friend bool operator==(const WrappedGr& lhs, const WrappedGr& rhs) {
     return lhs.wrapped_solution_ == rhs.wrapped_solution_;
   }
@@ -107,6 +121,7 @@ class WrappedGr : public BackgroundSpacetime {
   SolutionType wrapped_solution_;
 };
 
+/// Whether the stored solutions differ.
 template <typename SolutionType>
 bool operator!=(const WrappedGr<SolutionType>& lhs,
                 const WrappedGr<SolutionType>& rhs) {

@@ -11,10 +11,10 @@
 #include <cmath>
 #include <vector>
 
-#include "../../../../support/BeamVariation/KerrJet.hpp"
+#include "../../../../../support/BeamVariation/KerrJet.hpp"
 
 namespace {
-#include "../../../../support/BeamVariation/Stages.inc"
+#include "../../../../../support/BeamVariation/Stages.inc"
 
 SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.KerrVariation",
                   "[Unit][ParallelAlgorithms]") {

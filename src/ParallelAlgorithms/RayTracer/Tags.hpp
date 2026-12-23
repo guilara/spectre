@@ -13,6 +13,7 @@ namespace ray_tracing::Tags {
  */
 template <typename DataType, size_t Dim = 3, typename Frame = Frame::Inertial>
 struct Position : db::SimpleTag {
+  /// Contravariant spatial coordinate components.
   using type = tnsr::I<DataType, Dim, Frame>;
 };
 
@@ -24,6 +25,7 @@ struct Position : db::SimpleTag {
  */
 template <typename DataType, size_t Dim = 3, typename Frame = Frame::Inertial>
 struct Momentum : db::SimpleTag {
+  /// Normalized spatial covector components.
   using type = tnsr::i<DataType, Dim, Frame>;
 };
 
@@ -34,6 +36,7 @@ struct Momentum : db::SimpleTag {
  */
 template <typename DataType>
 struct Redshift : db::SimpleTag {
+  /// Scalar logarithmic energy variable.
   using type = Scalar<DataType>;
 };
 
@@ -41,6 +44,7 @@ struct Redshift : db::SimpleTag {
  * Coordinate time to integrate the ray.
  */
 struct IntegrationTime : db::SimpleTag {
+  /// Signed duration in coordinate time.
   using type = double;
 };
 

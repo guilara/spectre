@@ -10,8 +10,13 @@
 namespace ray_tracing::screen {
 /// Shared Sobol cells, seed 7562000, replicate zero. Key = 8*cell + slot.
 struct C8 {
-  size_t width, height;
+  /// Output columns.
+  size_t width;
+  /// Output rows.
+  size_t height;
+  /// Wrap longitude on an equirectangular grid.
   bool panorama;
+  /// Perspective focal length in image widths.
   double focal;
   /// Total number of samples over all cells.
   size_t size() const;
@@ -26,17 +31,25 @@ struct C8 {
 
 /// Parent pixel and center-relative offset in the selected camera.
 struct Launch {
+  /// Global C8 key, unchanged under camera rotation.
   uint64_t key;
+  /// Row-major camera pixel index.
   size_t parent;
+  /// Right and down displacements in camera pixels.
   Point offset;
+  /// Select the polar camera for this launch.
   bool rolled;
 };
 
 /// Calibrated camera-frame transforms for the frozen 4K projections.
 /// Keys identify the actual ordinary sessions, including camera orientation.
 struct LaunchEncoder {
+  /// Output lattice and projection.
   C8 grid;
-  std::string primary, polar;
+  /// Ordinary ray key for the main camera.
+  std::string primary;
+  /// Ray key for the rotated panorama camera.
+  std::string polar;
   /// Encode ordinary launches in input key order.
   std::vector<Launch> encode(const std::vector<uint64_t>& keys,
                              int threads = 1) const;

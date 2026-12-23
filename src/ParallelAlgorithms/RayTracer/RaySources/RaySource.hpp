@@ -32,8 +32,11 @@ namespace ray_tracing {
  */
 class RaySource : public PUP::able {
  protected:
+  /// Number of spatial coordinates.
   static constexpr size_t Dim = 3;
+  /// Scalar for a single evaluation.
   using DataType = double;
+  /// Inertial coordinates for positions and momenta.
   using Frame = ::Frame::Inertial;
 
   RaySource() = default;
@@ -65,6 +68,7 @@ class RaySource : public PUP::able {
   virtual void initialize(size_t frame,
                           const BackgroundSpacetime& background_spacetime) = 0;
 
+  /// Launch time, position, normalized momentum and signed duration.
   using tags =
       tmpl::list<::Tags::Time, Tags::Position<DataType, Dim, Frame>,
                  Tags::Momentum<DataType, Dim, Frame>, Tags::IntegrationTime>;

@@ -67,6 +67,7 @@ struct LightBeamOptions {
 /// Result of a light beam at one pixel. Unless stated otherwise, entries are
 /// NaN if they weren't computed.
 struct LightBeam {
+  /// Derivative outcome, independent of the central termination reason.
   LightBeamStatus status = LightBeamStatus::Missing;
   /// Why the central ray stopped. It has status `RayStatus::Escaped` if it
   /// crossed the target sphere.

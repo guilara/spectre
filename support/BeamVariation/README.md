@@ -13,7 +13,8 @@ Use the configured Ninja and GCC build from the SpECTRE checkout.
 
 ```bash
 P=build-kokkos/bin/python-spectre
-cmake --build build-kokkos --target PyRayTracer PyInformer cli Test_RayTracer
+cmake --build build-kokkos --target PyRayTracer PyInformer cli \
+  Test_RayTracerResearch
 "$P" support/BeamVariation/generate.py build-variation
 "$P" build-variation/opt.py
 "$P" build-variation/oracle.py

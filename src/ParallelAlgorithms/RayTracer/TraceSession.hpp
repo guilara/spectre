@@ -20,7 +20,9 @@ namespace ray_tracing {
 /// Owning, aligned ordinary results. Only crossed rows have crossing data.
 /// Check ambiguous and grazing separately before trusting a crossing.
 struct RayBatch {
+  /// Owned launch identities and offsets in submission order.
   std::vector<BeamSample> samples{};
+  /// One ordinary result per sample, including failed centers.
   std::vector<ReferenceRay> rays{};
 };
 
@@ -47,16 +49,21 @@ struct RayBatch {
  */
 class TraceSession {
  public:
+  /// Clone the background and initialize the copied camera for one frame.
   TraceSession(const BackgroundSpacetime& background, Camera camera,
                size_t frame, const TraceOptions& options,
                const LightBeamOptions& beam_options);
 
+  /// Return owned ordinary results. Submit sequentially on the host.
   RayBatch trace_rays(const std::vector<BeamSample>& samples);
+  /// Return a new host table. Check beam validity before using derivatives.
   BeamTable trace_beams(const std::vector<BeamSample>& samples);
 
   /// Beam metadata extended with Kerr boost components when applicable.
   const BeamMetadata& metadata() const { return metadata_; }
+  /// Configuration key for ordinary propagation, excluding sample offsets.
   std::string ray_key() const;
+  /// Configuration key including stencil settings, excluding sample offsets.
   std::string beam_key() const;
 
   /// Retained launch-state capacity for ordinary and tangent batches.

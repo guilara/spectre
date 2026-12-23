@@ -8,7 +8,7 @@
 #include <cmath>
 #include <limits>
 
-#include "../../../../support/BeamVariation/BlockError.hpp"
+#include "../../../../../support/BeamVariation/BlockError.hpp"
 
 SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.BlockError",
                   "[Unit][ParallelAlgorithms]") {

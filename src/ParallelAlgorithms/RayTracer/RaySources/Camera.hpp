@@ -23,27 +23,38 @@ namespace ray_tracing {
 struct PerspectiveProjection {
   /// Option group that names this projection in the input file
   struct Perspective {
+    /// Description displayed by the options parser.
     static constexpr Options::String help =
         "Pinhole camera. Rays fan out from the camera position.";
   };
+  /// Horizontal and vertical fields of view in degrees.
   struct OpeningAngle {
+    /// Projection under which the option is parsed.
     using group = Perspective;
+    /// Value parsed from the input file for this option.
     using type = std::array<double, 2>;
+    /// Description displayed by the options parser.
     static constexpr Options::String help =
         "Opening angles in the two screen directions in degrees. "
         "First dimension is horizontal / right and second dimension is "
         "vertical / up.";
   };
+  /// Constructor inputs in parser order.
   using options = tmpl::list<OpeningAngle>;
+  /// Description displayed by the options parser.
   static constexpr Options::String help = Perspective::help;
 
   PerspectiveProjection() = default;
+  /// Set both opening angles in degrees.
   explicit PerspectiveProjection(std::array<double, 2> opening_angle_in);
 
+  /// Horizontal then vertical full angle in degrees.
   std::array<double, 2> opening_angle{};
 
+  /// Serialize or restore the object through Charm++.
   // NOLINTNEXTLINE(google-runtime-references)
   void pup(PUP::er& p);
+  /// Compare both opening angles.
   bool operator==(const PerspectiveProjection& rhs) const = default;
 };
 
@@ -51,29 +62,40 @@ struct PerspectiveProjection {
 struct OrthographicProjection {
   /// Option group that names this projection in the input file
   struct Orthographic {
+    /// Description displayed by the options parser.
     static constexpr Options::String help =
         "Orthographic camera. Rays are emitted parallel to each other from a "
         "screen centered on the camera position. Useful to spawn rays with "
         "specific impact parameters.";
   };
+  /// Physical dimensions of the parallel screen.
   struct Extent {
+    /// Projection under which the option is parsed.
     using group = Orthographic;
+    /// Value parsed from the input file for this option.
     using type = std::array<double, 2>;
+    /// Description displayed by the options parser.
     static constexpr Options::String help =
         "Coordinate width of the screen in the two screen directions. "
         "First dimension is horizontal / right and second dimension is "
         "vertical / up.";
   };
+  /// Constructor inputs in parser order.
   using options = tmpl::list<Extent>;
+  /// Description displayed by the options parser.
   static constexpr Options::String help = Orthographic::help;
 
   OrthographicProjection() = default;
+  /// Set screen width and height in coordinate units.
   explicit OrthographicProjection(std::array<double, 2> extent_in);
 
+  /// Horizontal and vertical lengths in coordinate units.
   std::array<double, 2> extent{};
 
+  /// Serialize or restore the object through Charm++.
   // NOLINTNEXTLINE(google-runtime-references)
   void pup(PUP::er& p);
+  /// Compare both screen lengths.
   bool operator==(const OrthographicProjection& rhs) const = default;
 };
 
@@ -99,30 +121,41 @@ struct OrthographicProjection {
 struct SphericalProjection {
   /// Option group that names this projection in the input file
   struct Spherical {
+    /// Description displayed by the options parser.
     static constexpr Options::String help =
         "Equirectangular (panoramic) camera. Rays fan out from the camera "
         "position, uniformly spaced in longitude and latitude in the camera "
         "frame. An angular extent of [360, 180] covers the full sky.";
   };
+  /// Longitude and latitude coverage in degrees.
   struct AngularExtent {
+    /// Projection under which the option is parsed.
     using group = Spherical;
+    /// Value parsed from the input file for this option.
     using type = std::array<double, 2>;
+    /// Description displayed by the options parser.
     static constexpr Options::String help =
         "Range of longitudes (horizontal / right, at most 360) and latitudes "
         "(vertical / up, at most 180) in degrees, centered on the viewing "
         "direction.";
   };
+  /// Constructor inputs in parser order.
   using options = tmpl::list<AngularExtent>;
+  /// Description displayed by the options parser.
   static constexpr Options::String help = Spherical::help;
 
   SphericalProjection() = default;
+  /// Require positive spans up to 360 and 180 degrees respectively.
   explicit SphericalProjection(std::array<double, 2> angular_extent_in,
                                const Options::Context& context = {});
 
+  /// Full longitude and latitude spans in degrees.
   std::array<double, 2> angular_extent{};
 
+  /// Serialize or restore the object through Charm++.
   // NOLINTNEXTLINE(google-runtime-references)
   void pup(PUP::er& p);
+  /// Compare both angular spans.
   bool operator==(const SphericalProjection& rhs) const = default;
 };
 
@@ -254,80 +287,117 @@ ScreenDirection screen_direction(
  */
 class Camera : public RaySource {
  public:
+  /// Description displayed by the options parser.
   static constexpr Options::String help = "A camera that emits rays.";
 
+  /// Fixed spatial coordinates of the observer.
   struct Position {
+    /// Value parsed from the input file for this option.
     using type = std::array<double, 3>;
+    /// Description displayed by the options parser.
     static constexpr Options::String help = "Position of the camera.";
   };
 
+  /// Spatial point defining the forward direction.
   struct Focus {
+    /// Value parsed from the input file for this option.
     using type = std::array<double, 3>;
+    /// Description displayed by the options parser.
     static constexpr Options::String help =
         "Focus point that the camera is looking at.";
   };
 
+  /// Seed direction for the upward screen axis.
   struct Up {
+    /// Value parsed from the input file for this option.
     using type = std::array<double, 3>;
+    /// Description displayed by the options parser.
     static constexpr Options::String help = "Up direction of the camera.";
   };
 
+  /// Mapping from pixels to initial rays.
   struct Projection {
+    /// Value parsed from the input file for this option.
     using type = CameraProjection;
+    /// Description displayed by the options parser.
     static constexpr Options::String help =
         "How rays are emitted from the screen. Specify 'Perspective' for a "
         "pinhole camera, 'Orthographic' for parallel rays, or 'Spherical' for "
         "an equirectangular (panoramic) camera.";
   };
 
+  /// Pixel counts across and down the full screen.
   struct Resolution {
+    /// Value parsed from the input file for this option.
     using type = std::array<size_t, 2>;
+    /// Description displayed by the options parser.
     static constexpr Options::String help =
         "Number of rays in the two screen directions. "
         "First dimension is horizontal / right and second dimension is "
         "vertical / up.";
   };
 
+  /// Sample pixel centers when true and include edges otherwise.
   struct CenterRays {
+    /// Value parsed from the input file for this option.
     using type = bool;
+    /// Description displayed by the options parser.
     static constexpr Options::String help =
         "If true, rays are emitted in the center of each pixel. If false, rays "
         "are distributed from one edge of the screen to the other.";
   };
 
+  /// Coordinate time at frame zero.
   struct StartTime {
+    /// Value parsed from the input file for this option.
     using type = double;
+    /// Description displayed by the options parser.
     static constexpr Options::String help = "Time of the first frame.";
   };
 
+  /// Signed coordinate time between frames.
   struct Interval {
+    /// Value parsed from the input file for this option.
     using type = double;
+    /// Description displayed by the options parser.
     static constexpr Options::String help =
         "Time interval between frames. Can be negative to traverse frames "
         "backwards in time.";
   };
 
+  /// Number of camera epochs.
   struct NumFrames {
+    /// Value parsed from the input file for this option.
     using type = size_t;
+    /// Description displayed by the options parser.
     static constexpr Options::String help =
         "Number of frames. Frames are rendered at times StartTime + n * "
         "Interval for n in [0, NumFrames).";
   };
 
+  /// Maximum coordinate duration of a backward trace.
   struct IntegrationTime {
+    /// Value parsed from the input file for this option.
     using type = double;
+    /// Description displayed by the options parser.
     static constexpr Options::String help =
         "Maximum time to integrate the geodesics";
   };
 
+  /// Restrict launches to the upper half of the screen.
   struct OnlyUpperHalf {
+    /// Value parsed from the input file for this option.
     using type = bool;
+    /// Description displayed by the options parser.
     static constexpr Options::String help =
         "Due to symmetry, only emit rays in the upper half of the camera";
   };
 
+  /// Timelike observer velocity in coordinates, held fixed across frames.
   struct Velocity {
+    /// Value parsed from the input file for this option.
     using type = std::array<double, 3>;
+    /// Description displayed by the options parser.
     static constexpr Options::String help =
         "Coordinate velocity dx^i/dt of the camera, so its four-velocity is "
         "proportional to (1, Velocity). Use [0, 0, 0] for a camera that is "
@@ -335,17 +405,25 @@ class Camera : public RaySource {
         "camera position. The camera does not move between frames.";
   };
 
+  /// Constructor inputs in parser order.
   using options = tmpl::list<Position, Focus, Up, Projection, Resolution,
                              CenterRays, StartTime, Interval, NumFrames,
                              IntegrationTime, OnlyUpperHalf, Velocity>;
 
   Camera() = default;
+  /// Copy the camera configuration and frame state.
   Camera(const Camera& /*rhs*/) = default;
+  /// Replace the destination with a copy of the camera configuration and
+  /// frame state.
   Camera& operator=(const Camera& /*rhs*/) = default;
+  /// Move the camera configuration and frame state into a new object.
   Camera(Camera&& /*rhs*/) = default;
+  /// Move the camera configuration and frame state into the destination.
   Camera& operator=(Camera&& /*rhs*/) = default;
   ~Camera() override = default;
 
+  /// Store the camera settings. Initialize each frame in its background
+  /// before borrowing tetrad vectors or launching rays.
   Camera(std::array<double, 3> position, std::array<double, 3> focus,
          std::array<double, 3> up, Projection::type projection,
          std::array<size_t, 2> resolution, bool center_rays, double start_time,
@@ -353,19 +431,33 @@ class Camera : public RaySource {
          bool only_upper_half = false,
          std::array<double, 3> velocity = {{0.0, 0.0, 0.0}});
 
+  /// Borrow the fixed spatial position.
   const auto& position() const { return position_; }
+  /// Borrow the three coordinate velocities dx/dt.
   const auto& velocity() const { return velocity_; }
+  /// Borrow the normalized observer four-velocity for this frame.
   const auto& four_velocity() const { return four_velocity_; }
+  /// Borrow the forward tetrad vector for this frame.
   const auto& direction() const { return direction_; }
+  /// Borrow the upward tetrad vector for this frame.
   const auto& up() const { return up_; }
+  /// Borrow the rightward tetrad vector for this frame.
   const auto& right() const { return right_; }
+  /// Borrow the configured pixel projection.
   const auto& projection() const { return projection_; }
+  /// Borrow the full screen width and height in pixels.
   const auto& resolution() const { return resolution_; }
+  /// Whether integer indices select pixel centers.
   bool center_rays() const { return center_rays_; }
+  /// Coordinate time of frame zero.
   double start_time() const { return start_time_; }
+  /// Signed coordinate interval between successive frames.
   double interval() const { return interval_; }
+  /// Maximum integration duration in coordinate time.
   double integration_time() const { return integration_time_; }
+  /// Whether lower-half launches are omitted.
   bool only_upper_half() const { return only_upper_half_; }
+  /// Coordinate time of the initialized frame.
   double time() const { return time_; }
 
   /// \cond
@@ -399,8 +491,12 @@ class Camera : public RaySource {
   /// `right()` is the cross product of the four-velocity, `direction()` and
   /// `up()`.
   /// @{
+
+  /// Unit vector along increasing horizontal index.
   static constexpr std::array<double, 3> rest_frame_right{{1.0, 0.0, 0.0}};
+  /// Unit vector pointing toward the focus.
   static constexpr std::array<double, 3> rest_frame_forward{{0.0, 1.0, 0.0}};
+  /// Unit vector toward the top of the screen.
   static constexpr std::array<double, 3> rest_frame_up{{0.0, 0.0, 1.0}};
   /// @}
 
@@ -463,9 +559,11 @@ class Camera : public RaySource {
       size_t ray_index,
       const BackgroundSpacetime& background_spacetime) const override;
 
+  /// Serialize or restore the object through Charm++.
   // NOLINTNEXTLINE(google-runtime-references)
   void pup(PUP::er& p) override;
 
+  /// Compare camera configuration and frame state.
   friend bool operator==(const Camera& lhs, const Camera& rhs);
 
  private:
@@ -500,6 +598,7 @@ class Camera : public RaySource {
   double lapse_{};
 };
 
+/// Whether camera configuration or frame state differs.
 bool operator!=(const Camera& lhs, const Camera& rhs);
 
 }  // namespace ray_tracing

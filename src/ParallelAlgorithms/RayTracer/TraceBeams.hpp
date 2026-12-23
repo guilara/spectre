@@ -42,14 +42,18 @@ constexpr uint32_t beam_schema_version = 1;
  */
 struct BeamSample {
   BeamSample() = default;
+  /// Copy a parent index and pixel displacement with optional explicit ID.
   BeamSample(size_t ray_index_in, const std::array<double, 2>& pixel_offset_in,
              std::optional<size_t> sample_id_in = std::nullopt)
       : ray_index(ray_index_in),
         pixel_offset(pixel_offset_in),
         sample_id(sample_id_in) {}
 
+  /// Zero-based row-major parent pixel.
   size_t ray_index = 0;
+  /// Fractional pixel offsets to the right and down.
   std::array<double, 2> pixel_offset{{0.0, 0.0}};
+  /// Identity within the parent, assigned by the tracer if absent.
   std::optional<size_t> sample_id = std::nullopt;
 };
 
@@ -62,10 +66,12 @@ struct BeamSample {
  * meaning of each column.
  */
 struct BeamTable {
+  /// Host view with contiguous trailing index and shared storage on copy.
   template <typename T>
   using View = Kokkos::View<T, Kokkos::LayoutRight, Kokkos::HostSpace>;
 
   BeamTable() = default;
+  /// Allocate storage for this many rank-local samples, including zero.
   explicit BeamTable(size_t num_samples);
 
   /// Number of rows
@@ -114,13 +120,17 @@ struct BeamTable {
  * table.
  */
 struct BeamMetadata {
+  /// Named string attributes including scene identity.
   std::map<std::string, std::string> text{};
+  /// Named numerical configuration and partition attributes.
   std::map<std::string, double> numbers{};
 };
 
 /// Rank-local result of `trace_beams`
 struct BeamFrame {
+  /// Configuration and work partition of this frame.
   BeamMetadata metadata{};
+  /// Owned host views in rank-local request order.
   BeamTable table{};
 };
 
@@ -261,6 +271,15 @@ std::string beam_cache_key(const BeamMetadata& metadata);
  *   `CacheReusable` (1 or 0), `Rank`, `NumRanks`, `NumSamples` (global, in
  *   this batch), `Batch`.
  *
+ * \param background_spacetime_ptr Background initialized for the frame.
+ * \param camera_ptr Camera updated for the selected epoch.
+ * \param frame Zero-based camera epoch.
+ * \param rank Zero-based partition index.
+ * \param num_ranks Number of partitions, including empty partitions.
+ * \param options Central solver and stopping settings.
+ * \param beam_options Sphere, stencil and crossing settings.
+ * \param samples Ordered launches or all parent centers when omitted.
+ * \param output_file_name Optional HDF5 destination.
  * \param background_id Label of an analytic background, or the identifier of
  * any other background, e.g. `"NumericData(BBH_v3/Vol*.h5,VolumeData)"`.
  * \param batch Number of the batch of samples, e.g. the refinement level.

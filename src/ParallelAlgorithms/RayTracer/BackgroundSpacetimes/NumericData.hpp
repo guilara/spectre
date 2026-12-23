@@ -30,27 +30,41 @@ namespace ray_tracing {
 class NumericData : public BackgroundSpacetime {
  public:
   NumericData() = default;
+  /// Copy the volume configuration.
   NumericData(const NumericData& /*rhs*/);
+  /// Replace the destination with a copy of the volume configuration.
   NumericData& operator=(const NumericData& /*rhs*/);
+  /// Move the volume configuration into a new object.
   NumericData(NumericData&& /*rhs*/) = default;
+  /// Move the volume configuration into the destination.
   NumericData& operator=(NumericData&& /*rhs*/) = default;
   ~NumericData() override = default;
 
+  /// Description displayed by the options parser.
   static constexpr Options::String help = "Numeric data from volume data files";
 
+  /// Input pattern matching the volume files.
   struct FileGlob {
+    /// Value parsed from the input file for this option.
     using type = std::string;
+    /// Description displayed by the options parser.
     static constexpr Options::String help =
         "Volume data files. Can be a glob pattern.";
   };
 
+  /// HDF5 volume subfile within each input.
   struct SubfileName {
+    /// Value parsed from the input file for this option.
     using type = std::string;
+    /// Description displayed by the options parser.
     static constexpr Options::String help = "Subfile name in the volume files";
   };
 
+  /// Fixed observation index or Auto for spacetime interpolation.
   struct ObservationStep {
+    /// Value parsed from the input file for this option.
     using type = Options::Auto<int>;
+    /// Description displayed by the options parser.
     static constexpr Options::String help =
         "Either a single observation step to load, or 'Auto' to load the full "
         "spacetime. "
@@ -61,13 +75,19 @@ class NumericData : public BackgroundSpacetime {
         "and time (slow light).";
   };
 
+  /// Amount of loading progress to report.
   struct Verbosity {
+    /// Value parsed from the input file for this option.
     using type = ::Verbosity;
+    /// Description displayed by the options parser.
     static constexpr Options::String help = "Verbosity of output.";
   };
 
+  /// Constructor inputs in parser order.
   using options = tmpl::list<FileGlob, SubfileName, ObservationStep, Verbosity>;
 
+  /// Configure the volume reader. Initialize before querying a copy or a new
+  /// reader. Finish all queries before reloading.
   NumericData(std::string file_glob, std::string subfile_name,
               std::optional<int> observation_step,
               ::Verbosity verbosity = ::Verbosity::Silent);
@@ -82,6 +102,8 @@ class NumericData : public BackgroundSpacetime {
   WRAPPED_PUPable_decl_template(NumericData);
   /// \endcond
 
+  /// Load the requested time range only after all prior queries finish.
+  /// Keep the interpolator fixed until all new queries have joined.
   void initialize(std::array<double, 2> new_time_bounds) override;
 
   std::array<double, 2> time_bounds() const override;
@@ -94,9 +116,11 @@ class NumericData : public BackgroundSpacetime {
       std::optional<gsl::not_null<std::vector<size_t>*>> block_order =
           std::nullopt) const override;
 
+  /// Serialize or restore the object through Charm++.
   // NOLINTNEXTLINE(google-runtime-references)
   void pup(PUP::er& p) override;
 
+  /// Compare input settings independently of the loaded time range.
   friend bool operator==(const NumericData& lhs, const NumericData& rhs);
 
  private:
@@ -114,6 +138,7 @@ class NumericData : public BackgroundSpacetime {
   std::variant<PointwiseInterpolator, SpacetimeInterpolator> interpolator_;
 };
 
+/// Whether the input settings differ.
 bool operator!=(const NumericData& lhs, const NumericData& rhs);
 
 }  // namespace ray_tracing

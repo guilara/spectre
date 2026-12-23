@@ -12,8 +12,11 @@ Nodes session_nodes(const ScreenMesh& mesh, const TraceSession& session,
 /// keys.
 BeamSample camera_sample(const Geometry& geometry, const TraceSession& session,
                          Point pixel, uint64_t key);
+/// Result of resolving a deferred sample.
 struct Answer {
+  /// Outcome of the center, initially unknown.
   Visibility visibility = Visibility::Unknown;
+  /// Unit source vector only for sky visibility.
   Vector direction{};
 };
 /// Trace deferred samples once and scatter. Preserve preexisting results

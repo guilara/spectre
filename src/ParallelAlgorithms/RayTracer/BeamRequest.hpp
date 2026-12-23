@@ -42,12 +42,17 @@ using BeamIdentity = std::array<double, 4>;
  * identities exactly with the baseline files.
  */
 struct BeamRequest {
+  /// Zero-based camera frame of the baseline and new launches.
   size_t frame = 0;
   /// Batch number of the new samples
   size_t batch = 0;
+  /// Canonical propagation configuration of the baseline.
   std::string cache_key{};
+  /// Planner fingerprint retained for identity checks.
   std::string fingerprint{};
+  /// Python digest of the saved baseline.
   std::string baseline_digest{};
+  /// Python digest of the requested refinement.
   std::string request_digest{};
   /// The samples to trace, all with explicit sample IDs
   std::vector<BeamSample> samples{};
@@ -58,11 +63,15 @@ struct BeamRequest {
   /// Parents the refinement rule selected, and how many of their central
   /// samples escaped or were captured (for reports)
   std::vector<size_t> eligible_parents{};
+  /// Selected parents whose centers escaped.
   size_t num_escaped_parents = 0;
+  /// Selected parents whose centers were captured.
   size_t num_captured_parents = 0;
   /// Refinement rule: description, subdivision factor and filter radius
   std::string rule{};
+  /// Child divisions along each parent axis.
   size_t subdivision_factor = 3;
+  /// Filter support radius in pixels.
   double filter_radius = 2.0;
 };
 

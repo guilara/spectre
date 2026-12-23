@@ -11,6 +11,7 @@
 
 namespace ray_tracing {
 
+/// Registered concrete types for factory creation and host dispatch.
 using all_background_spacetimes =
     tmpl::list<WrappedGr<gr::Solutions::KerrSchild>,
                WrappedGr<gr::Solutions::Minkowski<3>>, NumericData>;

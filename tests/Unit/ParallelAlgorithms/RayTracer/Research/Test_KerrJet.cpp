@@ -3,7 +3,7 @@
 
 #include "Framework/TestingFramework.hpp"
 
-#include "../../../../support/BeamVariation/KerrJet.hpp"
+#include "../../../../../support/BeamVariation/KerrJet.hpp"
 
 namespace variation {
 namespace {

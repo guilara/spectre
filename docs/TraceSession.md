@@ -59,9 +59,9 @@ The session mutex does not protect external scene data or runtime shutdown.
 
 Each ordinary integration owns one interpolation search order. A centered
 beam owns one for the center and four for the two signed offsets of each
-column. The const ODE callback updates these private hints during stages and
-retries. Restarting the center creates a fresh ordinary integration. No
-search order survives the invocation or belongs to a worker thread.
+column. The const ODE callback borrows writable orders from the solve
+during stages and retries. Restarting the center creates a fresh ordinary
+integration. No search order survives the solve or belongs to a worker.
 
 Sources and backgrounds can signal a recoverable evaluation failure with
 a plain `std::runtime_error`. Odeint step failures are also local to a row.

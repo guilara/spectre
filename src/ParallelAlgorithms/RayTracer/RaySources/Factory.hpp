@@ -8,6 +8,7 @@
 
 namespace ray_tracing {
 
+/// Registered concrete types for factory creation and host dispatch.
 using all_ray_sources = tmpl::list<Camera>;
 
 }  // namespace ray_tracing

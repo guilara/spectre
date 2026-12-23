@@ -79,6 +79,16 @@ check CacheReusable, the matching ray or beam key and both exact offsets.
 A session retains capacity and performs no cross-call deduplication.
 Do not overlap numerical background reloads and queries.
 
+Each ordinary solve owns one initially empty block search order. An
+augmented solve owns a center order and separate positive and negative
+orders for each angular column. The const Odeint callback borrows writable
+orders for that solve, including rejected steps. A zero spatial and
+momentum variation skips both probes. A missing positive probe skips
+the negative one at that scale. Halving the stencil preserves the orders.
+If a side remains unavailable, the ordinary center starts from the
+original launch with an empty order. Return and stack unwinding release
+all orders. Session buffer capacity and worker reuse do not retain them.
+
 Check row status for recoverable failures. On a propagated worker
 exception discard the entire batch. Workers finish before propagation.
 Python overload mismatches raise TypeError, invalid_argument maps to
@@ -156,3 +166,47 @@ independent of studies.
 A staged copy without the study package and compatibility files can
 exercise production workflows in isolation. This check does not provide
 a separate installation option or remove native runtime requirements.
+
+## Native targets and test ownership
+
+The Kokkos-enabled RayTracer library owns the camera and background
+interfaces, integration, host dispatch and sessions, requests and tables,
+fixed screen, shared sampling and diffuse filtering. ReferenceRays and
+ReferenceBeams are supported validation interfaces. TraceSession uses
+ReferenceRay and the bindings expose both reference tracing functions.
+Keep these interfaces in RayTracer. With Python bindings enabled,
+PyRayTracer links RayTracer and provides spectre.RayTracer._Pybindings.
+
+Put a new production primitive in src/ParallelAlgorithms/RayTracer.
+Register its sources and headers there and add the matching Test_ file
+under tests/Unit/ParallelAlgorithms/RayTracer. The main Test_RayTracer
+driver also prepares the separate Test_TraceSessionRuntime process.
+The source and background suites retain their own executables.
+
+Keep experimental solver fragments in support/BeamVariation. Put tests
+that include them under tests/Unit/ParallelAlgorithms/RayTracer/Research
+and register them in that directory's CMake list. Test_RayTracerResearch
+links RayTracer privately and uses the standard Catch test main. Both
+test drivers participate in unit-tests. The research cases keep their
+existing Unit.ParallelAlgorithms.RayTracer names, so build both drivers
+before running the whole selection. The native library and extension
+do not ship the private generated solver or the test executables.
+The Python study modules and legacy entry points still ship by default.
+
+From a configured Ninja build with Kokkos and Python bindings, use
+
+```sh
+ninja PyInformer PyRayTracer Test_RayTracer Test_RayTracerSources \
+  Test_RayTracerBackgroundSpacetimes -j4
+ctest -j1 --output-on-failure -R '^Unit\.RayTracer\.Python\.NativeDependencies$'
+ninja Test_RayTracerResearch -j4
+ctest -j1 --output-on-failure -R '^Unit\.(ParallelAlgorithms\.)?RayTracer(\.|$)'
+```
+
+NativeDependencies checks configured sources, direct links, explicit
+target dependencies and literal project includes. Keep any new native
+consumer in the target list in the RayTracer test CMake file. For a
+generator-specific check, inspect `ninja -t inputs Test_RayTracer`,
+`ninja -t commands PyRayTracer` and `ninja -t deps` for the relevant
+objects. Check actual compiler inputs as well as search paths. Never
+use study artifacts as prerequisites for production tests.

@@ -21,8 +21,7 @@
 #include "Utilities/TMPL.hpp"
 
 namespace ray_tracing::RayTracer_detail {
-// Preserve specialization for registered scenes. Other implementations of
-// the public virtual interfaces use the base implementation of the kernel.
+/// Dispatch exact registered types and use the virtual base otherwise.
 template <typename Types, typename Base, typename Callable>
 void with_scene(const Base& scene, const Callable& call) {
   bool dispatched = false;
@@ -38,8 +37,8 @@ void with_scene(const Base& scene, const Callable& call) {
   }
 }
 
-// The synchronous host loop joins before the exception is read. Only the
-// first failing worker writes it. No synchronization on successful rows.
+/// Run rows on the host. Only the first failing worker stores an exception.
+/// Rethrow after the synchronous loop joins.
 template <typename Worker>
 void trace_on_host(const char* label, const size_t count,
                    const Worker& worker) {
@@ -63,6 +62,7 @@ void trace_on_host(const char* label, const size_t count,
   }
 }
 
+/// Reject invalid integration tolerances and stopping parameters.
 inline void validate_options(const TraceOptions& options) {
   if (not std::isfinite(options.abs_tol) or options.abs_tol <= 0. or
       not std::isfinite(options.rel_tol) or options.rel_tol <= 0. or
@@ -73,6 +73,7 @@ inline void validate_options(const TraceOptions& options) {
   }
 }
 
+/// Check the frame and crossing settings before launching workers.
 template <typename Options>
 void validate_crossing(const Camera& camera, const size_t frame,
                        const Options& settings) {
@@ -86,8 +87,7 @@ void validate_crossing(const Camera& camera, const size_t frame,
   }
 }
 
-// Parent indices name pixels on the original raster even for displaced
-// launches. Keep the addition in precisely the same order for both solvers.
+/// Convert a parent and right/down offsets to fractional pixel indices.
 inline std::array<double, 2> pixel_index(const BeamSample& sample,
                                          const size_t width) {
   return {
@@ -95,14 +95,14 @@ inline std::array<double, 2> pixel_index(const BeamSample& sample,
        static_cast<double>(sample.ray_index / width) + sample.pixel_offset[1]}};
 }
 
-// Internal kernels. The caller initializes the scene and validates the options
-// before entry. Scratch and output vectors must be exclusive to this call.
+/// Trace an initialized scene in request order with exclusive launch storage.
 std::vector<ReferenceRay> trace_initialized_rays(
     const BackgroundSpacetime& background, const Camera& camera, size_t frame,
     const std::vector<BeamSample>& samples, const TraceOptions& options,
     const LightBeamOptions& beam_options,
     gsl::not_null<std::vector<Vars>*> scratch);
 
+/// Fill exclusive launch and output buffers for a validated scene.
 void trace_initialized_beams(
     const BackgroundSpacetime& background, const Camera& camera,
     const std::vector<std::array<double, 2>>& pixel_indices,
@@ -110,6 +110,7 @@ void trace_initialized_beams(
     gsl::not_null<std::vector<BeamVars>*> scratch,
     gsl::not_null<std::vector<LightBeam>*> output);
 
+/// Copy rank-local results and sample identities to an owned host table.
 BeamTable beam_table(const std::vector<BeamSample>& samples,
                      const std::vector<size_t>& sample_ids,
                      const std::vector<LightBeam>& beams, size_t rank);

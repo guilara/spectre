@@ -235,6 +235,38 @@ class TestVariation(unittest.TestCase):
         provider.run.assert_called_once_with()
         eq(provider.local.call_args.args[1], np.eye(7)[0])
 
+    def test_generated_scratch(self):
+        import os
+        import tempfile
+
+        script = SUPPORT / "generate.py"
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "generated"
+            previous = Path.cwd()
+            try:
+                os.chdir(SUPPORT.parents[1])
+                with patch("sys.argv", [str(script), str(target)]):
+                    runpy.run_path(str(script))
+            finally:
+                os.chdir(previous)
+            code = (target / "IntegrateRay.cpp").read_text()
+            self.assertEqual(code.count('#include "Pair.inc"'), 1)
+            callback = code.index("LightBeamEquation<Kerr> numeric")
+            for name in ("block_order", "side_block_orders"):
+                declaration = code.index(
+                    f" {name}{{}};",
+                    code.index("RayStatus integrate_light_beam("),
+                )
+                self.assertLess(declaration, callback)
+                self.assertIn(
+                    f"make_not_null(&{name})",
+                    code[callback : code.index(";", callback)],
+                )
+            self.assertIn(
+                "RayTracer_detail::set_beam_index(p);",
+                (target / "LightBeams.cpp").read_text(),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

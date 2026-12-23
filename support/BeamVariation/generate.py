@@ -32,7 +32,17 @@ f = f.replace(
     " ray_tracing::RayTracer_detail {",
 )
 i = f.index("  const LightBeamEquation<")
-f = f[:i] + (out / "Dispatch.inc").read_text() + f[i:]
+# Borrow the same solve-local hints as the production numerical callback.
+dispatch = (out / "Dispatch.inc").read_text()
+old = "numeric{&background_spacetime, st}"
+if dispatch.count(old) != 1:
+    raise ValueError("Expected one numerical Kerr callback")
+dispatch = dispatch.replace(
+    old,
+    "numeric{&background_spacetime, st, make_not_null(&block_order), "
+    "make_not_null(&side_block_orders)}",
+)
+f = f[:i] + dispatch + f[i:]
 (out / "IntegrateRay.cpp").write_text(f)
 f = (
     (src / "LightBeams.cpp")

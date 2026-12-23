@@ -111,15 +111,14 @@ std::optional<Vars> numerical_column_rates(
 }
 
 namespace {
-// Each integration constructs a fresh RHS. The stepper borrows it through
-// std::cref, so the const callback updates one private interpolation hint.
-// No hint is shared between active trajectories or retained by a worker.
-// RHS of the geodesic equation, called by ODE integrator
+// RHS of the geodesic equation. The solve owns an initially empty search
+// order. Odeint borrows this const callback through std::cref, so each
+// stage can update the same lookup history until the solve returns.
 template <typename BackgroundSpacetime>
 struct GeodesicEquation {
   void operator()(const Vars& state, Vars& dt_state, const double time) const {
-    const auto rates = geodesic_rhs(*background_spacetime, state, time,
-                                    make_not_null(&block_order));
+    const auto rates =
+        geodesic_rhs(*background_spacetime, state, time, block_order);
     if (not rates.has_value()) {
       throw BackgroundUnavailable{};
     }
@@ -127,9 +126,7 @@ struct GeodesicEquation {
   }
 
   const BackgroundSpacetime* background_spacetime;
-  // Cached block order for speeding up numeric volume data interpolations
-  // NOLINTNEXTLINE(spectre-mutable)
-  mutable std::vector<size_t> block_order{};
+  gsl::not_null<std::vector<size_t>*> block_order;
 };
 
 // Multiply the position blocks X_A of the columns of a light beam state by
@@ -159,8 +156,8 @@ struct LightBeamEquation {
       gsl::at(center, r) = gsl::at(state, r);
     }
     // Compute the center once per stage
-    const auto center_rates = geodesic_rhs(*background_spacetime, center, time,
-                                           make_not_null(&block_order));
+    const auto center_rates =
+        geodesic_rhs(*background_spacetime, center, time, block_order);
     if (not center_rates.has_value()) {
       throw BackgroundUnavailable{};
     }
@@ -177,7 +174,7 @@ struct LightBeamEquation {
       try {
         column_rates = numerical_column_rates(
             *background_spacetime, center, column, time, stencil,
-            make_not_null(&gsl::at(side_block_orders, a)));
+            make_not_null(&gsl::at(*side_block_orders, a)));
       } catch (const std::runtime_error& e) {
         if (not RayTracer_detail::is_recoverable(e)) {
           throw;
@@ -198,11 +195,9 @@ struct LightBeamEquation {
 
   const BackgroundSpacetime* background_spacetime;
   StencilOptions stencil;
-  // Cached block orders of the center and of each side of each column
-  // NOLINTNEXTLINE(spectre-mutable)
-  mutable std::vector<size_t> block_order{};
-  // NOLINTNEXTLINE(spectre-mutable)
-  mutable std::array<std::array<std::vector<size_t>, 2>, 2> side_block_orders{};
+  gsl::not_null<std::vector<size_t>*> block_order;
+  gsl::not_null<std::array<std::array<std::vector<size_t>, 2>, 2>*>
+      side_block_orders;
 };
 
 template <typename State>
@@ -381,8 +376,10 @@ RayStatus integrate_ray(
     const TraceOptions& options, const std::optional<RayTraces>& ray_traces,
     const size_t trace_index,
     const std::optional<gsl::not_null<CrossingSearch*>> crossing_search) {
+  std::vector<size_t> block_order{};
   return integrate(ray, start_time, integration_time,
-                   GeodesicEquation<BackgroundSpacetime>{&background_spacetime},
+                   GeodesicEquation<BackgroundSpacetime>{
+                       &background_spacetime, make_not_null(&block_order)},
                    options, ray_traces, trace_index, crossing_search);
 }
 
@@ -397,8 +394,13 @@ RayStatus integrate_light_beam(
   beam_options.num_output_steps = 0;
   BeamVars scaled_beam =
       scale_column_positions(*beam, 1.0 / stencil.length_scale);
-  const LightBeamEquation<BackgroundSpacetime> rhs{&background_spacetime,
-                                                   stencil};
+  // Preserve the center and each [column][plus, minus] history across
+  // rejected steps. A separate ordinary restart starts empty.
+  std::vector<size_t> block_order{};
+  std::array<std::array<std::vector<size_t>, 2>, 2> side_block_orders{};
+  const LightBeamEquation<BackgroundSpacetime> rhs{
+      &background_spacetime, stencil, make_not_null(&block_order),
+      make_not_null(&side_block_orders)};
   const RayStatus status =
       integrate(make_not_null(&scaled_beam), start_time, integration_time, rhs,
                 beam_options, std::nullopt, 0, std::optional{crossing_search});

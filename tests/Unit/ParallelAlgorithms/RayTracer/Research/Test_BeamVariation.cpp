@@ -18,8 +18,8 @@
 #include <vector>
 #include "Utilities/CleanupRoutine.hpp"
 
-#include "../../../../support/BeamVariation/BlockError.hpp"
-#include "../../../../support/BeamVariation/KerrJet.hpp"
+#include "../../../../../support/BeamVariation/BlockError.hpp"
+#include "../../../../../support/BeamVariation/KerrJet.hpp"
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/WrappedGr.hpp"
 #include "ParallelAlgorithms/RayTracer/IntegrateRay.hpp"
 #include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/KerrSchild.hpp"
@@ -27,11 +27,11 @@
 namespace ray_tracing::RayTracer_detail {
 namespace {
 namespace blocks {
-#include "../../../../support/BeamVariation/BlockController.inc"
+#include "../../../../../support/BeamVariation/BlockController.inc"
 }  // namespace blocks
 
 namespace paired {
-#include "../../../../support/BeamVariation/Pair.inc"
+#include "../../../../../support/BeamVariation/Pair.inc"
 }  // namespace paired
 
 SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.BlockController",

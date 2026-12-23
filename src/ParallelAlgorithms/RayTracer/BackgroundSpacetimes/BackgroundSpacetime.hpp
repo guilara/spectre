@@ -32,16 +32,23 @@ namespace ray_tracing {
  */
 class BackgroundSpacetime : public PUP::able {
  protected:
+  /// Number of spatial coordinates.
   static constexpr size_t Dim = 3;
+  /// Scalar for a single evaluation.
   using DataType = double;
+  /// Inertial coordinates for positions and momenta.
   using Frame = ::Frame::Inertial;
+  /// Spatial gradient of the lapse.
   using DerivLapse =
       ::Tags::deriv<gr::Tags::Lapse<DataType>, tmpl::size_t<Dim>, Frame>;
+  /// Spatial derivatives of the shift, derivative index first.
   using DerivShift =
       ::Tags::deriv<gr::Tags::Shift<DataType, Dim>, tmpl::size_t<Dim>, Frame>;
+  /// Spatial derivatives of the inverse spatial metric.
   using DerivInvSpatialMetric =
       ::Tags::deriv<gr::Tags::InverseSpatialMetric<DataType, Dim, Frame>,
                     tmpl::size_t<Dim>, Frame>;
+  /// Spatial derivatives of the covariant spatial metric.
   using DerivSpatialMetric =
       ::Tags::deriv<gr::Tags::SpatialMetric<DataType, Dim, Frame>,
                     tmpl::size_t<Dim>, Frame>;

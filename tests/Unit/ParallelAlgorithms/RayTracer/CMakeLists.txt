@@ -11,13 +11,9 @@ set(LIBRARY_SOURCES
   Test_BeamReconstruction.cpp
   Test_BeamRegression.cpp
   Test_BeamRequest.cpp
-  Test_BeamVariation.cpp
-  Test_BlockError.cpp
   Test_DiffuseFilter.cpp
   Test_DiffuseSession.cpp
   Test_IntegrateRay.cpp
-  Test_KerrJet.cpp
-  Test_KerrVariation.cpp
   Test_LightBeams.cpp
   Test_RayTracer.cpp
   Test_ReferenceBeams.cpp
@@ -45,6 +41,7 @@ target_link_libraries(
 add_subdirectory(BackgroundSpacetimes)
 add_subdirectory(Python)
 add_subdirectory(RaySources)
+add_subdirectory(Research)
 
 # This process must start before the normal test main initializes Kokkos.
 add_spectre_executable(Test_TraceSessionRuntime EXCLUDE_FROM_ALL
@@ -66,3 +63,30 @@ set_tests_properties(Unit.ParallelAlgorithms.RayTracer.ParallelFailures
   FAIL_REGULAR_EXPRESSION "No tests ran"
   LABELS "unit;parallelalgorithms"
   PROCESSORS 2)
+
+# Inspect the configured targets without depending on a specific generator.
+if (ENABLE_PYTHON)
+  set(dependency_file
+    "${CMAKE_CURRENT_BINARY_DIR}/RayTracerDependencies-$<CONFIG>.txt")
+  set(dependencies "")
+  foreach(target RayTracer PyRayTracer Test_RayTracer
+      Test_RayTracerBackgroundSpacetimes Test_RayTracerSources
+      Test_TraceSessionRuntime)
+    if (TARGET ${target})
+      string(APPEND dependencies
+        "${target}|$<TARGET_PROPERTY:${target},SOURCE_DIR>|"
+        "$<TARGET_PROPERTY:${target},SOURCES>|"
+        "$<TARGET_PROPERTY:${target},LINK_LIBRARIES>|"
+        "$<TARGET_PROPERTY:${target},MANUALLY_ADDED_DEPENDENCIES>\n")
+    endif()
+  endforeach()
+  file(GENERATE OUTPUT "${dependency_file}" CONTENT "${dependencies}")
+  spectre_add_python_test(
+    "Unit.RayTracer.Python.NativeDependencies"
+    Python/Test_NativeDependencies.py
+    "unit;parallelalgorithms;python"
+    None
+    TIMEOUT 30)
+  set_property(TEST Unit.RayTracer.Python.NativeDependencies APPEND PROPERTY
+    ENVIRONMENT "RAY_TRACER_DEPENDENCIES=${dependency_file}")
+endif()
