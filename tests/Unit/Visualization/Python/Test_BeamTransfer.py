@@ -12,6 +12,22 @@ from spectre.Visualization import BeamTransfer as b
 
 
 class TestTransfer(unittest.TestCase):
+    def test_block_covariance(self):
+        # Perfectly anticorrelated neighbors cancel within each draw.
+        design = dict(
+            parents=[0, 1, 2],
+            strata=[dict(Nh=4, nh=2, chosen=[0, 1], code=[0, 0])],
+        )
+        x = np.tile([0.0, 2.0], 4)
+        result, records, units = b.estimate(
+            design, np.stack([x, 2 - x, x * 0]), 8, details=True
+        )
+        self.assertEqual(result["mean"], 0.5)
+        self.assertEqual(result["variance"], 0.125)
+        self.assertEqual(result["conditional"], 0.0)
+        self.assertEqual(records[0]["nonzero"], 1)
+        self.assertEqual([u["pi"] for u in units], [0.5, 0.5])
+
     def test_camera(self):
         with b.c.d.offline():
             pos, direction, up, right = b.camera(60).geometry()

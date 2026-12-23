@@ -13,6 +13,48 @@ from spectre.Visualization import BeamContinuous as c
 
 
 class TestBeamContinuous(unittest.TestCase):
+    def test_paired_pseudovalues(self):
+        # The two methods share each realization. Enumerate ordered pairs
+        # after deleting the same draw for both methods.
+        x = np.array(
+            [
+                [[1.0, 2.0], [1.0, 0.0]],
+                [[0.0, -1.0], [3.0, 1.0]],
+                [[2.0, 1.0], [-2.0, 2.0]],
+                [[0.0, 3.0], [2.0, -3.0]],
+            ]
+        )
+
+        def contrast(y):
+            return c.cross(y)[0] - c.cross(y)[1]
+
+        def oracle(ids):
+            return sum(
+                x[i, 0] @ x[j, 0] - x[i, 1] @ x[j, 1]
+                for i in ids
+                for j in ids
+                if i != j
+            ) / (len(ids) * (len(ids) - 1))
+
+        expected = oracle(range(4))
+        pseudo = [
+            4 * expected - 3 * oracle([j for j in range(4) if j != i])
+            for i in range(4)
+        ]
+        self.assertAlmostEqual(contrast(x), expected)
+        self.assertAlmostEqual(
+            c.jackknife(x, contrast), np.std(pseudo, ddof=1) / 2
+        )
+        self.assertNotEqual(contrast(x), contrast(x[:3]))
+        # Independent banks are asymmetric. Q shares offsets with R.
+        a = np.array([5.0, 1.0]).reshape(1, 1, 2, 1, 1)
+        direct, control, ref = c.gains(
+            a, a + 2, a - 1, np.full((1, 1, 1, 1, 1), 2.0)
+        )
+        self.assertEqual(ref.item(), 5.0)
+        self.assertEqual(direct[0, 0, 1].item(), 24.0)
+        self.assertEqual(control[0, 0, 1].item(), 0.0)
+
     def test_filter(self):
         with c.d.offline():
             u = (np.arange(100000) + 0.5) / 100000

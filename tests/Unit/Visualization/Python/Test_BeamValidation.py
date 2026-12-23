@@ -368,6 +368,50 @@ class TestBeamValidation(unittest.TestCase):
         return load_beams(files), files
 
     # 1. Production nodes, assignments and rendering
+    def test_displaced_identity(self):
+        launches = [
+            [7, -0.25, -0.0],
+            [7, 0.0, 0.0],
+            [7, -0.25, 0.0],
+            [8, -0.25, 0.0],
+        ]
+        unique = bridge.unique_launches(launches)
+        npt.assert_array_equal(unique, [launches[0], launches[1], launches[3]])
+        self.assertFalse(np.signbit(unique[:, 2]).any())
+        lookup = bridge.ReferenceLookup("scene")
+        lookup.rows = {(7, 0.0, 0.0): (0, 0), (7, -0.25, 0.0): (0, 1)}
+        table = {
+            name: np.zeros((2,) + shape, dtype=dtype)
+            for name, (shape, dtype) in bridge.RESULT_ARRAYS.items()
+        }
+        table["Time"][:] = [-2.0, -9.0]
+        lookup.tables.append(table)
+        found, values = lookup.get(launches[::-1])
+        npt.assert_equal(found, [False, True, True, True])
+        npt.assert_equal(values["Time"], [np.nan, -9.0, -2.0, -9.0])
+        shifted = unique.copy()
+        shifted[0, 1] = np.nextafter(-0.25, 0.0)
+        self.assertFalse(lookup.get(shifted)[0][0])
+
+    def test_weighted_endpoints(self):
+        x = np.array([[1.0, 0.0, 0.0]] * 3)
+        eps = 1.0e-13
+        npt.assert_allclose(
+            bridge.angle_between(x, [[1, eps, 0], [0, 1, 0], [-1, 0, 0]]),
+            [eps, np.pi / 2, np.pi],
+            rtol=1.0e-14,
+            atol=0,
+        )
+        stats = bridge.angular_statistics([3.0, 1.0, 2.0], [2, 5, 3])
+        self.assertEqual(stats["Median"], 1.0)
+        self.assertAlmostEqual(stats["RMS"], np.sqrt(3.5))
+        self.assertIsNone(bridge.angular_statistics([1.0], [0.0])["RMS"])
+        self.assertIsNone(bridge.relative_l2([1, 2], [0, 0]))
+        self.assertAlmostEqual(
+            bridge.relative_l2([[3, 0, 0], [0, 4, 0]], [[0, 0, 2], [0, 0, 0]]),
+            2.5,
+        )
+
     def test_renderer_bridge(self):
         arrays, metadata = flat_space_beams((3, 2), extent=(40.0, 20.0))
         self.assertAlmostEqual(

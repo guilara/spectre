@@ -31,6 +31,25 @@ class CountingTracer(fixtures.FakeBeamTracer):
 
 
 class TestBeamRepair(unittest.TestCase):
+    def test_ordered_gains(self):
+        # Unit-spaced candidates on the sixth-pixel lattice. Two equal
+        # end gains precede the middle, then no positive gain remains.
+        candidates = [[12, 0], [0, 0], [6, 0], [0, 0], [30, 0]]
+        points = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]
+        for weights, order, gains in [
+            ([2, 1, 2], [0, 12, 6], [2, 2, 1]),
+            ([2, 3, 2], [6, 0, 12], [3, 2, 2]),
+        ]:
+            result = repair.greedy_placement(
+                candidates, points, weights, [1.0, 1.0, 1.0], 5, chunk_size=1
+            )
+            self.assertTrue(result.saturated)
+            npt.assert_equal(result.gains, gains)
+            npt.assert_equal(result.proxy, [sum(gains[i:]) for i in range(4)])
+            for k in range(6):
+                self.assertEqual(result.achieved(k), min(3, k))
+                npt.assert_equal(result.prefix(k)[:, 0], order[:k])
+
     def test_lattice(self):
         disk = set(map(tuple, repair.disk_offsets()))
         self.assertEqual(

@@ -12,6 +12,15 @@ from spectre.Visualization import BeamHoldout as h
 
 
 class TestBeamHoldout(unittest.TestCase):
+    def test_census_noise(self):
+        # A census removes spatial variance, never integration noise.
+        y = np.array([[1.0, 3.0], [4.0, 8.0]])
+        assert_allclose(h.variance([(2, y)], 2), [4.0, 1.25, 1.25])
+        with self.assertRaisesRegex(ValueError, "Empty domain"):
+            h.variance([], 0)
+        with self.assertRaisesRegex(ValueError, "Invalid stratum"):
+            h.variance([(2, y[:1])], 2)
+
     def test_history(self):
         centers = np.array([[10.0, 20.0], [20.0, 30.0]])
         assert_equal(h.reflect(h.reflect(centers)), centers)

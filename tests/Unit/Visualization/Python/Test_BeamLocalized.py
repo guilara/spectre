@@ -14,6 +14,18 @@ from spectre.Visualization import BeamLocalized as l
 
 
 class TestLocalized(unittest.TestCase):
+    def test_draw_accounting(self):
+        a = l.aggregate(
+            np.array([2, 0, 2, 2]),
+            np.array([3, 7, 3, 4]),
+            np.array([1, -1, 1, -1]),
+        )
+        self.assertEqual(a.shape, (12260, 8))
+        self.assertEqual(a[2, 3], 2)
+        self.assertEqual(a[2, 4], -1)
+        self.assertEqual(a[0, 7], -1)
+        self.assertEqual(np.count_nonzero(a), 3)
+
     def test_identity(self):
         for a, b, r in itertools.product((-1, 0, 1), repeat=3):
             possible = [

@@ -241,6 +241,27 @@ class TestBeamCalibration(unittest.TestCase):
         return os.path.join(self.test_dir, name)
 
     # 1. Scoring arithmetic
+    def test_strict_cuts(self):
+        from spectre.Visualization import BeamCalibration as calibration
+
+        for cut in (0.3, 2 * np.pi):
+            values = [
+                [
+                    np.nextafter(cut, 0),
+                    cut,
+                    np.nextafter(cut, np.inf),
+                    np.nan,
+                    np.inf,
+                ]
+            ]
+            mask = calibration._passes(values, ">", cut)
+            npt.assert_equal(mask, [[False, False, True, False, False]])
+            self.assertAlmostEqual(
+                flagged_weight(mask, np.array([[0.1, 0.1, 0.3, 0.2, 0.3]]))[0],
+                0.3,
+            )
+        self.assertEqual(budget_limit(0.29, 100), 29)
+
     def test_hand_confusion(self):
         """Weights (4, 3, 2, 1), y = (1, 0, 1, 0) and a = (1, 1, 0, 0)."""
         weights = np.array([4.0, 3.0, 2.0, 1.0])

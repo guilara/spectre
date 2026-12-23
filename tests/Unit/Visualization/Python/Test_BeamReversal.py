@@ -10,6 +10,21 @@ from spectre.Visualization import BeamReversal as d
 
 
 class TestBeamReversal(unittest.TestCase):
+    def test_unpaired_mass(self):
+        cases = d.visibility(
+            np.array([1, 0, -1, 1]),
+            np.array([-1, 1, 0, 0]),
+            np.array([0, 0, 0, 0]),
+        )
+        npt.assert_equal(cases["lost"], [1, 0, 0, 0])
+        npt.assert_equal(cases["restored"], [0, 0, 1, 0])
+        npt.assert_equal(cases["corrected"], [0, 0, 0, 1])
+        npt.assert_equal(cases["newWrong"], [0, 1, 0, 0])
+        parts = d.split((0.5, 0.25), (0.25, -0.125))
+        self.assertEqual(parts["weight"], 0)
+        self.assertEqual(parts["rate"], 0.375)
+        self.assertEqual(d.split((0, 0), (0.25, -0.125))["single"], 0.125)
+
     def test_reversal(self):
         weights = np.array([0.75, 0.25])
         gains = []

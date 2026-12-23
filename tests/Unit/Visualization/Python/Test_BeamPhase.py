@@ -14,6 +14,17 @@ from spectre.Visualization import BeamPhase as p
 
 
 class TestBeamPhase(unittest.TestCase):
+    def test_phase_mass(self):
+        weights = p.normalized([np.array([1.0, 3.0]), np.array([90.0, 10.0])])
+        npt.assert_allclose(weights, [0.125, 0.375, 0.45, 0.05])
+        # Repeated nodes remain in the pooled quadrature.
+        pooled = p.pool([np.array([[1.0, 2.0]]), np.array([[1.0, -1.0]])])
+        self.assertAlmostEqual((pooled @ weights)[0], 1.275)
+        nodes, _ = p.rotate(1, 0.5)
+        npt.assert_allclose(
+            nodes, [[-np.sqrt(2), 0], [np.sqrt(2), 0]], atol=1.0e-15
+        )
+
     def test_rotation(self):
         with p.d.offline():
             for n in (8, 16):

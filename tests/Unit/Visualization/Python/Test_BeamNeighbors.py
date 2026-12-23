@@ -447,6 +447,29 @@ class TestBeamNeighbors(unittest.TestCase):
         return os.path.join(self.test_dir, name)
 
     # 1. Owners
+    def test_common_support(self):
+        # The last two nodes are lost and gained respectively.
+        result = neighbors.paired_angles(
+            [1, 3, 2, 4],
+            [[1, 1, 1, 0]],
+            [[1.0, 3.0, 2.0, np.nan]],
+            [[1, 1, 0, 1]],
+            [[2.0, 0.0, np.nan, 3.0]],
+        )
+        self.assertAlmostEqual(result["Production"]["RMS"], np.sqrt(7))
+        self.assertAlmostEqual(result["Nearest"]["RMS"], 1.0)
+        self.assertEqual(result["LostWeightFractionSum"], 0.2)
+        self.assertEqual(result["GainedWeightFractionSum"], 0.4)
+        self.assertEqual(result["WeightFractionSum"], 0.4)
+        edge = 1.0e-5
+        npt.assert_equal(
+            neighbors.bin_codes(
+                [edge, np.nextafter(edge, np.inf), 1.0e-4, np.nan],
+                [0, edge, 1.0e-4, np.inf],
+            ),
+            [0, 1, 1, 3],
+        )
+
     def test_replay_residual(self):
         # Parent 1 averages 1 and 3 with weights 3:1. Parent 0 is masked.
         geometry = SimpleNamespace(
