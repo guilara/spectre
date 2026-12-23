@@ -81,6 +81,17 @@ index plus the dimension. Scale by 2^-32 and add the integer cell corner.
 Only replicate zero is implemented. At most 2^24 cells fit below the
 replicate field. Neither halos nor tile changes restart the sequence.
 
+The seed is a fixed stream identifier inherited from the camera G
+experiment. Its original dimensions do not size the current grid.
+The historical counter added the replicate number times 2^25. Some
+of those bits are already set in the seed, so this was addition with
+carries. Only the low 25 counter bits vary in this implementation.
+The cell count limit keeps them within one replicate. For the same
+linear cell, changing the projection or resolution reuses the same
+fractional sequence. A key alone cannot identify a physical ray.
+Keep the grid and scene identity with it. A new scrambling seed or
+replicate would require a distinct sampling version for cache reuse.
+
 Use C8::positions or grid.positions(first, count, threads) for any
 contiguous key range. C8::position also supports individual keys.
 LaunchEncoder::encode and identity.encode(keys, threads) preserve input

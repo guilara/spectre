@@ -8,7 +8,10 @@
 #include "ParallelAlgorithms/RayTracer/ScreenMesh.hpp"
 
 namespace ray_tracing::screen {
-/// Shared Sobol cells, seed 7562000, replicate zero. Key = 8*cell + slot.
+/// Eight scrambled Sobol points per cell, seed 7562000, replicate zero.
+/// Positive dimensions admit up to 2^24 cells in total. Within a grid,
+/// key = 8 * (y * width + x) + slot. Changing the width changes this map.
+/// All grids reuse the same digital shifts for a given linear cell index.
 struct C8 {
   /// Output columns.
   size_t width;
@@ -41,7 +44,8 @@ struct Launch {
   bool rolled;
 };
 
-/// Calibrated camera-frame transforms for the frozen 4K projections.
+/// Calibrated camera-frame transforms for 4096 by 3072 perspective
+/// (120 degrees horizontally) and 4096 by 2048 full panorama only.
 /// Keys identify the actual ordinary sessions, including camera orientation.
 struct LaunchEncoder {
   /// Output lattice and projection.

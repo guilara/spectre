@@ -2,13 +2,24 @@
 // See LICENSE.txt for details.
 
 #include "ParallelAlgorithms/RayTracer/SharedSampling.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <numbers>
 #include <stdexcept>
+
 namespace ray_tracing::screen {
 namespace {
 constexpr double pi = std::numbers::pi;
+
+// Keep the original stream for all grids so cached C8-r0-v1 keys still
+// select the same positions. The seed recalls camera G (4096 by 3072).
+// It does not specify the dimensions of the current grid.
+constexpr uint64_t legacy_sampling_seed = 0x470010000c000000ULL;
+constexpr uint64_t shared_cell_offset = 1ULL << 39;
+// The historical replicate stride was 2^25, with two counters per cell.
+constexpr size_t max_cells = 1UL << 24;
+
 // SciPy Sobol(2, scramble=True, bits=32, seed=7562000), first eight
 // coordinates multiplied by 2^32 before applying the per-cell digital shift.
 constexpr std::array<std::array<uint32_t, 2>, 8> net{{{3214243545, 2814263388},
@@ -19,20 +30,37 @@ constexpr std::array<std::array<uint32_t, 2>, 8> net{{{3214243545, 2814263388},
                                                       {1017916008, 1642015666},
                                                       {2059843344, 2432336470},
                                                       {2397749844, 210469133}}};
-uint32_t shift(uint64_t index) {
-  auto x = 0x470010000c000000ULL + (1ULL << 39) + index + 0x9e3779b97f4a7c15ULL;
-  x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
-  x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+
+// Take the upper word of SplitMix64 for counter 2 * cell + axis.
+// Add modulo 2^64. Historical nonzero replicate offsets overlap the seed.
+uint32_t shift(const uint64_t index) {
+  constexpr uint64_t splitmix64_increment = 0x9e3779b97f4a7c15ULL;
+  constexpr uint64_t splitmix64_multiplier_1 = 0xbf58476d1ce4e5b9ULL;
+  constexpr uint64_t splitmix64_multiplier_2 = 0x94d049bb133111ebULL;
+  auto x =
+      legacy_sampling_seed + shared_cell_offset + index + splitmix64_increment;
+  x = (x ^ (x >> 30)) * splitmix64_multiplier_1;
+  x = (x ^ (x >> 27)) * splitmix64_multiplier_2;
   return static_cast<uint32_t>((x ^ (x >> 31)) >> 32);
 }
-Point sample(size_t width, uint64_t key) {
-  const auto cell = key / 8;
-  const auto& b = net[key % 8];
+
+Point sample(const size_t width, const uint64_t key) {
+  const auto cell = key / net.size();
+  const auto& b = net[key % net.size()];
   return {
       static_cast<double>(cell % width) + (b[0] ^ shift(2 * cell)) * 0x1p-32,
       static_cast<double>(cell / width) +
           (b[1] ^ shift(2 * cell + 1)) * 0x1p-32};
 }
+
+// Unlike the stream seed, these dimensions constrain the launch geometry.
+// The 120-degree perspective uses a 128 by 96 parent camera. The full
+// panorama uses 256 by 128 parents and a second frame near the poles.
+constexpr size_t output_width = 4096;
+constexpr size_t panorama_height = 2048;
+constexpr size_t perspective_height = 3072;
+constexpr double polar_switch = .96;
+
 // Inner products of the original and launch spatial tetrads, row convention.
 constexpr std::array<Vector, 3> perspective{
     {{0.9999999999999994, -9.612505560728628e-17, -1.7502222680973894e-18},
@@ -42,9 +70,12 @@ constexpr std::array<Vector, 3> roll{
     {{1.1401042698241895e-17, -1.6701962157962402e-16, 1.0000000000000009},
      {-8.22939760789325e-17, 0.9999999999999998, -2.7079556555259573e-16},
      {-1.0000000000000007, 8.229397607893246e-17, -8.802082119226909e-18}}};
-Launch launch(const C8& grid, uint64_t key) {
+
+Launch launch(const C8& grid, const uint64_t key) {
   auto p = sample(grid.width, key);
-  double u = p[0] / 4096 - .5, v = p[1] / 4096 - (grid.panorama ? .25 : .375);
+  const double u = p[0] / output_width - .5;
+  // Subtract half the calibrated height in units of image width.
+  const double v = p[1] / output_width - (grid.panorama ? .25 : .375);
   Vector n{};
   if (grid.panorama) {
     const double l = 2 * pi * u, t = -2 * pi * v;
@@ -54,7 +85,7 @@ Launch launch(const C8& grid, uint64_t key) {
     const double length = std::sqrt(u * u + f * f + v * v);
     n = {u / length, f / length, -v / length};
   }
-  const bool rotated = grid.panorama and std::abs(n[2]) > .96;
+  const bool rotated = grid.panorama and std::abs(n[2]) > polar_switch;
   if (rotated or not grid.panorama) {
     const auto& m = rotated ? roll : perspective;
     const auto a = n;
@@ -84,11 +115,11 @@ Launch launch(const C8& grid, uint64_t key) {
 }
 }  // namespace
 size_t C8::size() const {
-  if (width == 0 or height == 0 or width > (1UL << 24) / height or
+  if (width == 0 or height == 0 or width > max_cells / height or
       (not panorama and (not std::isfinite(focal) or focal <= 0))) {
     throw std::invalid_argument("Invalid C8 grid or replicate field overflow");
   }
-  return 8 * width * height;
+  return net.size() * width * height;
 }
 Point C8::position(uint64_t key) const {
   if (key >= size()) {
@@ -134,8 +165,8 @@ const std::string& LaunchEncoder::identity(bool rolled) const {
 std::vector<Launch> LaunchEncoder::encode(const std::vector<uint64_t>& keys,
                                           int threads) const {
   identity(false);
-  if (threads < 1 or grid.width != 4096 or
-      grid.height != (grid.panorama ? 2048 : 3072) or
+  if (threads < 1 or grid.width != output_width or
+      grid.height != (grid.panorama ? panorama_height : perspective_height) or
       (not grid.panorama and grid.focal != .5 / std::tan(pi / 3))) {
     throw std::invalid_argument("Unsupported calibration");
   }
