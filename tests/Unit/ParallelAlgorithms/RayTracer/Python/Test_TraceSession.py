@@ -1,6 +1,7 @@
 # Distributed under the MIT License.
 # See LICENSE.txt for details.
 
+import gc
 import multiprocessing
 import unittest
 import unittest.mock
@@ -157,6 +158,100 @@ class TestTraceSession(unittest.TestCase):
                 rtol=0,
                 atol=1.0e-7,
             )
+
+    def test_conversion(self):
+        session = rt.TraceSession(rt.Minkowski(), camera(), 20.0)
+        parents = np.array([11, 10], np.uintp)
+        offsets = np.array([[0.25, -0.125], [0.375, 0.0625]])
+        ids = np.array([85, 73], np.uintp)
+        for x in (parents, offsets, ids):
+            x.flags.writeable = False
+        retained = []
+        for call in (session.trace_rays, session.trace_beams):
+            with self.assertRaises(TypeError):
+                call(parents[::-1], offsets, ids)
+            with self.assertRaises(TypeError):
+                call(parents, offsets[:, ::-1], ids)
+            with self.assertRaisesRegex(ValueError, "ray_indices"):
+                call(parents[:, None], offsets, ids)
+            for bad in (32, np.iinfo(np.uintp).max):
+                with self.assertRaises(ValueError):
+                    call(np.array([bad, 0], np.uintp), offsets, ids)
+            with self.assertRaises(ValueError):
+                call(parents, offsets * np.nan, ids)
+            with self.assertRaises(ValueError):
+                call(parents[:1].repeat(2), offsets, ids[:1].repeat(2))
+            batch = call(
+                ray_indices=parents, pixel_offsets=offsets, sample_ids=ids
+            )
+            npt.assert_equal(batch["SampleId"], [85, 73])
+            npt.assert_equal(batch["RayIndex"], [11, 10])
+            npt.assert_equal(batch["PixelOffset"], offsets)
+            self.assertEqual(batch["RayIndex"].dtype, np.uintp)
+            self.assertEqual(batch["State"].strides, (56, 8))
+            self.assertTrue(all(a.flags.owndata for a in batch.values()))
+            self.assertFalse(np.shares_memory(batch["PixelOffset"], offsets))
+            retained.append(batch)
+            call(parents[:0], offsets[:0], ids[:0])
+        self.assertGreaterEqual(min(session.capacities), 2)
+        # One-shot calls accept copies, unlike the strict session interface.
+        loose = rt.trace_reference_rays(
+            rt.Minkowski(),
+            camera(),
+            parents.astype(np.int32)[::-1],
+            offsets.astype(np.float32)[::-1],
+            20.0,
+        )
+        del call, session, parents, offsets, ids
+        gc.collect()
+        lon = np.pi * ((np.array([3.75, 2.875]) / 4) - 1)
+        lat = np.pi * (0.5 - np.array([1.375, 1.5625]) / 4)
+        expected = np.column_stack(
+            (np.cos(lon) * np.cos(lat), -np.sin(lon) * np.cos(lat), np.sin(lat))
+        )
+        for batch in retained:
+            npt.assert_allclose(batch["Time"], -20.0)
+            npt.assert_allclose(batch["SkyDirection"], expected, atol=1.0e-13)
+            npt.assert_allclose(batch["State"][:, :3], 20 * expected)
+        npt.assert_allclose(loose["SkyDirection"], expected[::-1])
+        self.assertEqual(retained[1]["SkyJacobian"].strides, (48, 16, 8))
+        npt.assert_allclose(retained[1]["AngularDeterminant"], 1.0, atol=1.0e-8)
+
+    def test_stopping(self):
+        args = (
+            np.array([11], np.uintp),
+            np.zeros((1, 2)),
+            np.array([7], np.uintp),
+        )
+        for radius, options, status in (
+            (200.0, {}, rt.RayStatus.TimeLimitReached),
+            (20.0, dict(escape_radius=0.01), rt.RayStatus.Escaped),
+            (20.0, dict(max_redshift=-1.0), rt.RayStatus.Captured),
+        ):
+            session = rt.TraceSession(
+                rt.Minkowski(), camera(), radius, **options
+            )
+            ray = session.trace_rays(*args)
+            beam = session.trace_beams(*args)
+            for row in (ray, beam):
+                npt.assert_equal(row["RayStatus"], [int(status)])
+                self.assertTrue(np.isnan(row["Time"]).all())
+                self.assertTrue(np.isnan(row["SkyDirection"]).all())
+            self.assertFalse(ray["Crossed"][0])
+            self.assertFalse(beam["CentralValid"][0])
+            self.assertFalse(beam["BeamValid"][0])
+            self.assertTrue(np.isnan(beam["SkyJacobian"]).all())
+        session = rt.TraceSession(
+            rt.Minkowski(), camera(), 20.0, grazing_tolerance=2.0
+        )
+        ray = session.trace_rays(*args)
+        beam = session.trace_beams(*args)
+        self.assertTrue(ray["Grazing"][0] and ray["Crossed"][0])
+        self.assertTrue(beam["CentralValid"][0])
+        self.assertFalse(beam["BeamValid"][0])
+        self.assertEqual(beam["BeamReason"][0], int(rt.LightBeamStatus.Grazing))
+        self.assertAlmostEqual(beam["Time"][0], -20.0)
+        self.assertTrue(np.isnan(beam["SkyJacobian"]).all())
 
 
 if __name__ == "__main__":

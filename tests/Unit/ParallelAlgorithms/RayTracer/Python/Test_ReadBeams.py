@@ -1,8 +1,11 @@
 # Distributed under the MIT License.
 # See LICENSE.txt for details.
 
+import tempfile
 import unittest
+from pathlib import Path
 
+import h5py
 import numpy as np
 import numpy.testing as npt
 
@@ -26,6 +29,83 @@ class TestReadBeams(unittest.TestCase):
             beams.angular_jacobian(arrays),
             [[[2, 1], [0, 3]], [[2, 1], [0, -3]]],
         )
+
+    def test_corrupt_table(self):
+        metadata = dict(
+            Rank=0,
+            NumRanks=1,
+            NumSamples=1,
+            Batch=3,
+            NumRays=2,
+            SchemaVersion=beams.SCHEMA_VERSION,
+            TargetRadius=10.0,
+            EscapeRadius=30.0,
+        )
+        metadata["CacheKey"] = beams.cache_key(metadata)
+        row = dict(
+            RayIndex=1,
+            SampleId=4,
+            OffsetRight=0.25,
+            OffsetDown=-0.125,
+            RayStatus=1,
+            CentralValid=1,
+            BeamValid=1,
+            Time=-10,
+            Z=10,
+            Nz=1,
+            Sx1=2,
+            Sx2=1,
+            Sy2=-3,
+            AngularDeterminant=-6,
+            C1Right=1,
+            C2Forward=1,
+            NuUp=1,
+            A11=2,
+            A12=3,
+            A21=5,
+            A22=7,
+        )
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "rank.h5"
+            with h5py.File(path, "w") as file:
+                table = file.create_dataset(
+                    "Beams/Frame0.dat",
+                    data=[[float(row.get(k, 0)) for k in beams.LEGEND]],
+                )
+                table.attrs.update(metadata)
+                table.attrs["Legend"] = beams.LEGEND
+            arrays, info = beams.read_beams(path)
+            self.assertEqual(info["Batches"], [3])
+            npt.assert_array_equal(arrays["PixelOffset"], [[0.25, -0.125]])
+            npt.assert_array_equal(arrays["PixelJacobian"], [[[2, 3], [5, 7]]])
+            npt.assert_array_equal(
+                arrays["SkyJacobian"], [[[2, 1], [0, -3], [0, 0]]]
+            )
+            npt.assert_array_equal(arrays["AngularDeterminant"], [-6])
+            before = path.read_bytes()
+            for field, value in dict(
+                Rank=0.5,
+                Batch=3.5,
+                NumRanks=0,
+                RayIndex=1.25,
+                SampleId=-1,
+                BeamValid=2,
+                RayStatus=1.5,
+                OffsetDown=np.inf,
+                Nx=np.nan,
+                NuUp=np.nan,
+            ).items():
+                with self.subTest(field=field):
+                    path.write_bytes(before)
+                    with h5py.File(path, "r+") as file:
+                        table = file["Beams/Frame0.dat"]
+                        if field in metadata:
+                            table.attrs[field] = value
+                        else:
+                            table[0, beams.LEGEND.index(field)] = value
+                    with self.assertRaises(ValueError):
+                        beams.read_beams(path)
 
     def test_cache(self):
         self.assertEqual(

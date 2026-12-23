@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import shutil
+import struct
 import unittest
 from unittest import mock
 
@@ -16,6 +17,7 @@ import numpy.testing as npt
 from click.testing import CliRunner
 
 import spectre.RayTracer as ray_tracer
+import spectre.Visualization.BeamRefinement as ref
 from spectre.Informer import unit_test_build_path
 from spectre.RayTracer.ReadBeams import ARRAYS, LEGEND, cache_key, fingerprint
 from spectre.Visualization.BeamRefinement import (
@@ -321,6 +323,94 @@ class TestBeamRefinement(unittest.TestCase):
         npt.assert_array_equal(
             images[0].subdivision_requests, images[1].subdivision_requests
         )
+
+    def test_identities_and_paths(self):
+        self.assertEqual(ref._decode(np.array(b"scene")), "scene")
+        self.assertEqual(ref.partition_ranks(5, 2, 3), (3, 2))
+        self.assertEqual(ref.partition_ranks(1, 0, 2), (0, 0))
+        self.assertEqual(
+            ref.diff_cache_keys("A=x=y\nB=1\n", "A=x\n"),
+            [
+                "A: expected 'x=y', actual 'x'",
+                "B: expected '1', actual '<missing>'",
+            ],
+        )
+        with self.assertLogs(level="WARNING") as entries:
+            ref.warn_escape_radius(dict(TargetRadius=12, EscapeRadius=10))
+        self.assertIn(
+            "radius 10 is at or inside the target radius 12", entries.output[0]
+        )
+        counts = ref.status_counts(
+            dict(
+                RayStatus=[1, 2, 3, 4, 0, 1, 1], BeamValid=[1, 0, 0, 0, 0, 0, 1]
+            )
+        )
+        self.assertEqual(
+            counts,
+            {
+                "valid escaped": 2,
+                "captured": 1,
+                "escaped without derivatives": 1,
+                "outside background": 1,
+                "failed": 1,
+                "time limit reached": 1,
+            },
+        )
+        _, baseline, files = self.fresh("Known", 1)
+        plan = plan_refinement(baseline)
+        self.assertEqual(baseline.batches, (0, 1))
+        self.assertEqual(baseline.frame, 0)
+        self.assertEqual(
+            ref.RefinementReport(baseline).remaining_requests.shape, (0,)
+        )
+        self.assertEqual(plan.num_candidates, 72)
+        self.assertEqual(plan.num_reused, 8)
+        self.assertEqual(plan.num_requests, 64)
+        self.assertEqual(plan.ray_indices.dtype, np.uint64)
+        self.assertEqual(plan.sample_ids.dtype, np.uint64)
+        npt.assert_array_equal(
+            np.column_stack(
+                (plan.ray_indices, plan.sample_ids, plan.pixel_offsets)
+            ),
+            plan.requests,
+        )
+        self.assertTrue(plan.pixel_offsets.flags.c_contiguous)
+        table = np.array([[7.0, 9.0, -0.25, -0.0]])
+        packed = struct.pack("<4d", 7, 9, -0.25, 0)
+        self.assertEqual(
+            identity_digest(table),
+            hashlib.sha256(b"BeamIdentities v1 1\n" + packed).hexdigest(),
+        )
+        header = (
+            b"BeamRequest v1\nFrame=2\nBatch=5\nSubdivisionFactor=3\n"
+            b"FilterRadius=0.5\nBaselineDigest=base\nCacheKey\nA=b\n"
+        )
+        self.assertEqual(
+            ref.request_digest(2, 5, "A=b\n", "base", table, 3, 0.5),
+            hashlib.sha256(header + packed).hexdigest(),
+        )
+        paths = batch_paths(self.path("A"), 2, 9)
+        staging = self.path("A_beams_batch2.staging")
+        self.assertEqual(paths.marker, os.path.join(staging, "staging.json"))
+        self.assertEqual(paths.staged(8), os.path.join(staging, "rank8.h5"))
+        self.assertEqual(
+            paths.partial(2), os.path.join(staging, "rank2.partial.h5")
+        )
+        self.assertEqual(ref._num_owned(plan, 117, 0, 9), 0)
+        self.assertEqual(
+            ref._staging_marker(plan, 9)["RequestDigest"], plan.request_digest
+        )
+        provenance = ref.read_provenance(files[0])
+        self.assertEqual(
+            (provenance.rank, provenance.batch, provenance.num_rows),
+            (0, 0, 117),
+        )
+        with open(files[0], "rb") as source:
+            self.assertEqual(
+                ref._file_sha256(files[0]),
+                hashlib.sha256(source.read()).hexdigest(),
+            )
+        self.assertEqual(len(ref._read_rows(files[0], 0)), 117)
 
     def test_rounds_of_the_fixture(self):
         tracer, beam_set, _ = self.fresh("Fresh", 3)
@@ -798,6 +888,28 @@ class TestBeamRefinement(unittest.TestCase):
         self.assertEqual(request["Requests"].tobytes(), plan.requests.tobytes())
         self.assertEqual(request["Baseline"].tobytes(), plan.baseline.tobytes())
         copy_file = self.path("Copy.h5")
+        for name, column, value in [
+            ("Baseline", 0, 0.25),
+            ("Requests", 0, 0.25),
+            ("Requests", 1, -1),
+            ("Requests", 0, np.nan),
+            ("Requests", 1, 2**53),
+        ]:
+            altered = request[name].copy()
+            altered[0, column] = value
+            bad = self.path("invalid" + name + ".h5")
+            with self.subTest(name=name, value=value):
+                error = RuntimeError if name == "Baseline" else ValueError
+                with self.assertRaisesRegex(error, "identit"):
+                    ray_tracer.write_beam_request(
+                        bad, {**request, name: altered}
+                    )
+                self.assertFalse(os.path.exists(bad))
+        with self.assertRaisesRegex(ValueError, "shape"):
+            ray_tracer.write_beam_request(
+                copy_file, dict(request, Requests=np.zeros((1, 3)))
+            )
+        self.assertFalse(os.path.exists(copy_file))
         ray_tracer.write_beam_request(copy_file, request)
         copy = read_plan(copy_file)
         self.assertEqual(copy.request_digest, plan.request_digest)
@@ -824,6 +936,7 @@ class TestBeamRefinement(unittest.TestCase):
     def test_offline(self):
         _, _, base_files = self.fresh("Base", 1)
         runner = CliRunner()
+        original_hashes = file_hashes(base_files)
         replay_args = []
         for name in base_files:
             replay_args += ["--replay-beams", name]
@@ -894,12 +1007,28 @@ class TestBeamRefinement(unittest.TestCase):
         )
         self.assertNotEqual(result.exit_code, 0)
         self.assertIn("differs", result.output)
+        self.assertEqual(file_hashes(base_files), original_hashes)
         self.assertFalse(
             any(
                 name.startswith("Mismatch")
                 for name in os.listdir(self.test_dir)
             )
         )
+
+    def test_identity_validation(self):
+        pairs = np.array([[2.0, 5.0, -0.25, 0.0], [2.0, 7.0, 0.25, 0.0]])
+        for column, value, message in [
+            (2, np.nan, "non-finite"),
+            (0, 2**53, "outside"),
+            (1, 6.5, "non-integer"),
+            (1, 4, "sorted"),
+            (1, 5, "repeat the key"),
+        ]:
+            bad = pairs.copy()
+            bad[1, column] = value
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, message):
+                    ref._check_identities(bad, "requests")
 
 
 class TestKerrBeamRefinement(unittest.TestCase):

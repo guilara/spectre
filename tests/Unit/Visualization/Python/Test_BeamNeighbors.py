@@ -9,6 +9,7 @@ import math
 import os
 import shutil
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 import h5py
@@ -17,6 +18,7 @@ import numpy.testing as npt
 from click.testing import CliRunner
 
 import spectre.RayTracer as ray_tracer
+import spectre.Visualization.BeamNeighbors as neighbors
 import spectre.Visualization.BeamValidation as beam_validation
 from spectre.Informer import unit_test_build_path
 from spectre.RayTracer.ReadBeams import ARRAYS, LEGEND, cache_key
@@ -445,6 +447,36 @@ class TestBeamNeighbors(unittest.TestCase):
         return os.path.join(self.test_dir, name)
 
     # 1. Owners
+    def test_replay_residual(self):
+        # Parent 1 averages 1 and 3 with weights 3:1. Parent 0 is masked.
+        geometry = SimpleNamespace(
+            parents=np.array([1, 0]),
+            production=SimpleNamespace(
+                direction=np.array(
+                    [
+                        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                        [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]],
+                    ]
+                )
+            ),
+            weights=np.array([3.0, 1.0]),
+            solid_angle=np.array([2.0, 1.0]),
+        )
+        image = SimpleNamespace(
+            pixel_solid_angle=np.ones((1, 2)),
+            linear=np.array([[[50.0], [4.0]]]),
+            masks={"masked": np.array([[True, False]])},
+        )
+        result = neighbors.production_replay_check(
+            geometry,
+            {"r": image},
+            {"r": lambda directions: directions[:, 0] + 3 * directions[:, 1]},
+        )
+        self.assertEqual(
+            result["r"],
+            dict(Parents=1, MaxAbsDifference=1.0, MaxRelDifference=0.25),
+        )
+
     def test_brute_force_oracle(self):
         rng = np.random.default_rng(7)
         nodes, _ = quadrature_nodes(4, 8, 2.0)

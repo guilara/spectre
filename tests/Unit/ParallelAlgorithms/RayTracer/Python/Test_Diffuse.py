@@ -126,6 +126,124 @@ class TestDiffuse(unittest.TestCase):
                 rt.display_diffuse(np.array([0.0, 0.25, 1.0])), [0, 128, 255]
             )
 
+    def test_physical_fallback(self):
+        sessions = []
+        for up in ([0.0, 0.0, 1.0], [0.0, -1.0, 0.0]):
+            camera = rt.Camera(
+                position=[0.0, 0.0, 0.0],
+                focus=[1.0, 0.0, 0.0],
+                up=up,
+                projection=rt.SphericalProjection(
+                    angular_extent=[360.0, 180.0]
+                ),
+                resolution=[256, 128],
+                center_rays=True,
+                start_time=0.0,
+                interval=0.0,
+                num_frames=1,
+                integration_time=100.0,
+            )
+            sessions.append(rt.TraceSession(rt.Minkowski(), camera, 20.0))
+        primary, polar = sessions
+        self.assertNotEqual(primary.ray_key, polar.ray_key)
+        grid = rt.C8(4096, 2048, True, 0.0)
+        identity = rt.DirectionId(
+            grid, "flat", primary.ray_key, polar.ray_key, False
+        )
+        count = 4096 * 8
+        indices = [8, count - 1]
+        # Each packed row ends in three native doubles after the owner,
+        # decision and origin. The trailing checksum occupies eight bytes.
+        layout = np.dtype(
+            [
+                ("owner", "=u8"),
+                ("decision", "u1"),
+                ("origin", "u1"),
+                ("n", "=f8", (3,)),
+            ]
+        )
+        for row in (0, 1024):
+            decisions = np.full(count, -4, np.int32)
+            origin = np.full(count, 4, np.uint8)
+            decisions[indices] = [-2, -3]
+            origin[3] = 1
+            decisions[3] = 1
+            directions = np.zeros((count, 3))
+            directions[3, 0] = 1.0
+            block = rt.DirectionBlock(
+                identity,
+                row,
+                np.arange(count, dtype=np.uintp),
+                decisions,
+                origin,
+                directions,
+            )
+            before = block.pack()
+            with self.assertRaises(ValueError):
+                rt.resolve_c8(block, primary, True)
+            first = rt.resolve_c8(block, primary, False)
+            self.assertEqual(first.pack() == before, row == 0)
+            resolved = rt.resolve_c8(first, polar, True)
+            data = resolved.pack()
+            self.assertEqual(block.pack(), before)
+            values = np.frombuffer(
+                data[-count * layout.itemsize - 8 : -8], dtype=layout
+            )
+            np.testing.assert_equal(values["origin"][indices], [2, 2])
+            np.testing.assert_equal(values["decision"][indices], [2, 1])
+            np.testing.assert_equal(values["owner"][indices], indices)
+            np.testing.assert_equal(values["n"][3], [1.0, 0.0, 0.0])
+            np.testing.assert_equal(values["origin"][3:5], [1, 4])
+            for index in indices:
+                x, y = grid.positions(row * count + index, 1, 1)[0]
+                lon = np.pi * (x / 2048.0 - 1.0)
+                lat = np.pi * (0.5 - y / 2048.0)
+                expected = [
+                    np.cos(lon) * np.cos(lat),
+                    -np.sin(lon) * np.cos(lat),
+                    np.sin(lat),
+                ]
+                np.testing.assert_allclose(
+                    values["n"][index], expected, rtol=0, atol=2.0e-13
+                )
+
+    def test_mixed_tile(self):
+        grid = rt.C8(1, 1, False, 2.0)
+        identity = rt.DirectionId(grid, "flat", "primary", "", True)
+        owner = np.arange(8, dtype=np.uintp)
+        directions = np.eye(3)[owner % 3]
+        decision = np.array([0, 1, 1, 1, 0, 1, 1, 1], np.int32)
+        origin = decision.astype(np.uint8)
+        with self.assertRaisesRegex(ValueError, "direction arrays"):
+            rt.DirectionBlock(
+                identity, 0, owner, decision, origin[:-1], directions
+            )
+        with self.assertRaises(TypeError):
+            rt.DirectionBlock(
+                identity, 0, owner, decision, origin, directions[::-1]
+            )
+        block = rt.DirectionBlock(
+            identity, 0, owner, decision, origin, directions
+        )
+        pos = grid.positions(0, 8, 1)
+        w = np.exp(-np.sum((pos - 0.5) ** 2, axis=1))
+        expected = (0.5 + 0.4 * directions).T @ (w * decision) / sum(w)
+        decision[0] = -4
+        origin[0] = 4
+        unknown = rt.DirectionBlock(
+            identity, 0, owner, decision, origin, directions
+        )
+        directions[:] = np.nan
+        pixel = identity.gather((0, 0, 1, 1), [block.shade(1)], audit=True)
+        self.assertAlmostEqual(pixel["Z"][0], sum(w))
+        self.assertAlmostEqual(pixel["fractions"][0, 0], (w[0] + w[4]) / sum(w))
+        np.testing.assert_allclose(pixel["intensity"][0, 1:4], expected)
+        np.testing.assert_allclose(pixel["flux"][0, 1:4], expected / 4)
+        missing = identity.gather((0, 0, 1, 1), [unknown.shade(1)])
+        self.assertAlmostEqual(missing["fractions"][0, 4], w[0] / sum(w))
+        self.assertTrue(np.isnan(missing["intensity"]).all())
+        self.assertTrue(np.isnan(missing["flux"]).all())
+
 
 if __name__ == "__main__":
     unittest.main()

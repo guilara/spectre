@@ -10,6 +10,7 @@ import numpy as np
 import numpy.testing as npt
 from click.testing import CliRunner
 
+import spectre.Visualization.RenderBeams as rb
 from spectre.Informer import unit_test_build_path
 from spectre.Visualization.RenderBeams import (
     CAPTURED,
@@ -146,6 +147,42 @@ class TestRenderBeams(unittest.TestCase):
             reader_e1, reader_e2 = reader_source_basis(n)
             npt.assert_allclose(e1, reader_e1, rtol=1e-15, atol=1e-15)
             npt.assert_allclose(e2, reader_e2, rtol=1e-15, atol=1e-15)
+
+    def test_ownership_and_encoding(self):
+        rows = {"PixelOffset": np.array([[-0.25, 0.0], [0.25, 0.0]])}
+        npt.assert_equal(
+            rb._node_owners(
+                rows,
+                np.array([0]),
+                np.array([2]),
+                np.array([[0.0, 0.0], [0.125, 0.0]]),
+            ),
+            [[0, 1]],
+        )
+        npt.assert_equal(
+            rb.subdivision_grid(2),
+            [[-0.25, -0.25], [0.25, -0.25], [-0.25, 0.25], [0.25, 0.25]],
+        )
+        npt.assert_allclose(
+            rb.sky_point([0, 0, 1], [[1, 0, 0], [0, 1, 0]], [0, np.pi / 2]),
+            [0, 1, 0],
+            atol=1.0e-15,
+        )
+        self.assertTrue(rb._same_value(np.nan, np.nan))
+        self.assertFalse(rb._same_value("1", 1))
+        npt.assert_allclose(
+            rb.srgb_to_linear([-1, 0.02, 0.5, 2]),
+            [0, 0.02 / 12.92, 0.21404114048223255, 1],
+        )
+        arrays, meta = flat_space_beams((3, 2), extent=(40.0, 20.0))
+        image = render_beams(arrays, meta, constant_sky([0.25, 0.5, 1.0]))
+        nodes = rb.beam_node_diagnostics(image, [5, 1])
+        npt.assert_equal(nodes.owner_row[:, 0], [5, 1])
+        npt.assert_equal(nodes.sample_id, 0)
+        npt.assert_equal(nodes.ray_status, 1)
+        npt.assert_allclose(
+            nodes.solid_angle, image.pixel_solid_angle.ravel()[[5, 1]]
+        )
 
     def test_constant_sky(self):
         resolution = (6, 4)

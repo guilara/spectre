@@ -1,11 +1,13 @@
 # Distributed under the MIT License.
 # See LICENSE.txt for details.
 
+import gc
 import unittest
 
 import numpy as np
 import numpy.testing as npt
 
+import spectre.RayTracer as rt
 from spectre.RayTracer import (
     BeamStatus,
     Camera,
@@ -343,6 +345,127 @@ class TestRayTracer(unittest.TestCase):
         npt.assert_allclose(camera.projection.extent, [2.0, 2.0])
         _, ray_statuses = trace_frame(background, camera)
         npt.assert_array_equal(ray_statuses, int(RayStatus.Captured))
+
+    def test_public_types(self):
+        for name in (
+            "BackgroundSpacetime RaySource Camera PerspectiveProjection "
+            "SphericalProjection OrthographicProjection Minkowski KerrSchild "
+            "RayStatus BeamStatus LightBeamStatus LightBeam ReferenceBeam "
+            "ScreenDirection TraceSession BeamReconstruction C8 DirectionId "
+            "DirectionBlock LightBlock initialize num_threads is_initialized "
+            "trace_frame trace_beams trace_reference_beams trace_light_beams "
+            "trace_reference_rays beam_metadata beam_cache_key "
+            "read_beam_request write_beam_request execute_beam_request "
+            "resolve_c8 reconstruct_c8 diffuse_skies display_diffuse"
+        ).split():
+            self.assertTrue(callable(getattr(rt, name)), name)
+        for cls in (
+            rt.BackgroundSpacetime,
+            rt.RaySource,
+            rt.LightBeam,
+            rt.ReferenceBeam,
+            rt.LightBlock,
+            rt.ScreenDirection,
+        ):
+            with self.assertRaises(TypeError):
+                cls()
+        for cls, members in (
+            (
+                rt.RayStatus,
+                "TimeLimitReached Escaped Captured OutsideBackground Failed",
+            ),
+            (
+                rt.BeamStatus,
+                "Valid DegeneratePole Missing Ambiguous Grazing NotSmooth",
+            ),
+            (
+                rt.LightBeamStatus,
+                "Valid DegeneratePole Missing Ambiguous Grazing Unavailable",
+            ),
+        ):
+            self.assertEqual(list(cls.__members__), members.split())
+            for code, name in enumerate(members.split()):
+                self.assertEqual(cls(code), getattr(cls, name))
+                self.assertEqual(cls(code).name, name)
+                self.assertEqual(cls(code).value, code)
+
+    def test_frame_contract(self):
+        scene = rt.Camera(
+            position=[0.0, 0.0, 0.0],
+            focus=[1.0, 0.0, 0.0],
+            up=[0.0, 0.0, 1.0],
+            projection=rt.SphericalProjection(angular_extent=[360.0, 180.0]),
+            resolution=[3, 1],
+            center_rays=True,
+            start_time=7.0,
+            interval=0.25,
+            num_frames=2,
+            integration_time=4.0,
+        )
+        self.assertIsInstance(scene, rt.RaySource)
+        self.assertIsInstance(rt.Minkowski(), rt.BackgroundSpacetime)
+        self.assertTrue(scene.center_rays)
+        self.assertFalse(scene.only_upper_half)
+        self.assertEqual(scene.projection.angular_extent, [360.0, 180.0])
+        self.assertEqual(
+            (scene.start_time, scene.interval, scene.integration_time),
+            (7.0, 0.25, 4.0),
+        )
+        with self.assertRaises(AttributeError):
+            scene.interval = 0.0
+        for rank in (-1, 2**80):
+            with self.assertRaises(TypeError):
+                rt.trace_frame(rt.Minkowski(), scene, rank=rank)
+        with self.assertRaisesRegex(ValueError, "rank"):
+            rt.trace_frame(rt.Minkowski(), scene, rank=2, num_ranks=2)
+        rows, status = rt.trace_frame(
+            background_spacetime=rt.Minkowski(),
+            ray_source=scene,
+            frame=1,
+            rank=1,
+            num_ranks=3,
+            num_output_steps=3,
+        )
+        self.assertEqual(scene.time, 7.25)
+        npt.assert_allclose(scene.four_velocity, [1, 0, 0, 0])
+        npt.assert_allclose(scene.direction, [0, 1, 0, 0])
+        npt.assert_allclose(scene.right, [0, 0, -1, 0])
+        npt.assert_allclose(scene.up, [0, 0, 0, 1])
+        self.assertEqual(rows.dtype, np.float64)
+        self.assertEqual(rows.strides, (56, 8))
+        self.assertEqual(status.dtype, np.int32)
+        npt.assert_equal(status, [0])
+        rt.trace_frame(rt.Minkowski(), scene, frame=0)
+        # The middle pixel looks along +x with camera right along -y.
+        (light,) = rt.trace_light_beams(
+            rt.Minkowski(), scene, [[1.0, 0.0]], target_radius=2.0
+        )
+        (ref,) = rt.trace_reference_beams(
+            rt.Minkowski(), scene, [[1.0, 0.0]], target_radius=2.0
+        )
+        for beam in (light, ref):
+            npt.assert_allclose(
+                beam.sky_direction, [1.0, 0.0, 0.0], atol=1.0e-14
+            )
+            npt.assert_allclose(
+                beam.screen.direction, [0.0, 1.0, 0.0], atol=1.0e-14
+            )
+            npt.assert_allclose(
+                beam.screen.pixel_jacobian,
+                [[2 * np.pi / 3, 0.0], [0.0, np.pi]],
+                atol=1.0e-14,
+            )
+        npt.assert_allclose(ref.crossing_times, [5.0] * 5, atol=1.0e-12)
+        self.assertAlmostEqual(light.crossing_time, 5.0)
+        npt.assert_allclose(
+            np.asarray(light.columns)[:, :3],
+            [[0.0, -2.0, 0.0], [0.0, 0.0, -2.0]],
+            atol=1.0e-8,
+        )
+        del scene
+        gc.collect()
+        npt.assert_allclose(rows, [[4, 0, 0, -1, 0, 0, 0]], atol=1.0e-13)
+        self.assertTrue(rows.flags.owndata and status.flags.owndata)
 
 
 if __name__ == "__main__":

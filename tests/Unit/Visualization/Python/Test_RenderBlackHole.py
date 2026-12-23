@@ -6,6 +6,8 @@ import os
 import shutil
 import unittest
 from dataclasses import replace
+from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 import numpy.testing as npt
@@ -13,6 +15,7 @@ from click.testing import CliRunner
 from scipy.integrate import quad
 
 import spectre.RayTracer as ray_tracer
+import spectre.Visualization.RenderBlackHole as bh
 from spectre.Informer import unit_test_build_path
 from spectre.Visualization.RenderBlackHole import (
     CameraSetup,
@@ -490,6 +493,49 @@ class TestRenderBlackHole(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "photon"):
             equatorial_orbit_velocity(1.0, 0.0, (2.9, 0.0, 0.0))
         equatorial_orbit_velocity(1.0, 0.0, (3.1, 0.0, 0.0))
+
+    def test_reporting(self):
+        self.assertEqual(bh._fmt([-0.0, 1.25]), "(0, 1.25)")
+        camera = CameraSetup(distance=50.0, inclination=60.0, resolution=(8, 6))
+        with self.assertLogs(bh.logger, level="INFO") as records:
+            bh._log_scene(1.0, 0.25, camera)
+            bh._log_beam_image(
+                SimpleNamespace(
+                    masks={
+                        "needs_subdivision": [True, False],
+                        "masked": [True, True],
+                    }
+                )
+            )
+        text = "\n".join(records.output)
+        self.assertIn("spin = (0, 0, 0.25)", text)
+        self.assertIn("1 pixels on shadow edges", text)
+        self.assertIn("1 pixels have failed", text)
+        self.assertEqual(
+            bh._replay_command_line(["a.h5"], ["b.json"]),
+            "spectre render-black-hole --replay-beams a.h5 --beam-batch b.json",
+        )
+        with mock.patch.object(bh, "ray_tracer", None):
+            with self.assertRaisesRegex(ImportError, "PyRayTracer"):
+                bh._require_ray_tracer()
+        with mock.patch.object(
+            bh, "sky_colors", return_value=np.array([[0.0, 0.5, 1.0]])
+        ):
+            npt.assert_allclose(
+                bh.linear_sky_colors([[1.0, 0.0, 0.0]]),
+                [[0.0, 0.21404114048223255, 1.0]],
+            )
+        npt.assert_equal(
+            bh.sky_colors_from_angles(np.array([0.0]), np.array([0.0])),
+            [[1.0, 1.0, 1.0]],
+        )
+        for args, message in [
+            (["--velocity", "1", "0", "0"], "speed"),
+            (["--angular-extent", "361", "30"], "LON"),
+        ]:
+            result = CliRunner().invoke(render_black_hole_command, args)
+            self.assertEqual(result.exit_code, 2, msg=result.output)
+            self.assertIn(message, result.output)
 
     def test_sky_and_images(self):
         sky_map = render_sky_map(width=64)

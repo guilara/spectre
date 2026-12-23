@@ -367,6 +367,16 @@ BeamRequest dict_to_beam_request(const py::dict& dict) {
            dict["Requests"]
                .cast<py::array_t<double, py::array::c_style |
                                              py::array::forcecast>>())) {
+    // The native writer checks the converted indices. Reject malformed
+    // doubles before a cast can truncate them or exceed the index range.
+    constexpr double max_exact_index = 9007199254740992.0;
+    for (const double index : {identity[0], identity[1]}) {
+      if (not std::isfinite(index) or index < 0.0 or index >= max_exact_index or
+          index != std::floor(index)) {
+        throw py::value_error(
+            "Request identity indices must be integers in [0, 2^53).");
+      }
+    }
     request.samples.emplace_back(
         static_cast<size_t>(identity[0]),
         std::array<double, 2>{{identity[2], identity[3]}},

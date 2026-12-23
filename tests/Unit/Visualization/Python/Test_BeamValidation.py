@@ -16,6 +16,7 @@ import numpy.testing as npt
 from click.testing import CliRunner
 
 import spectre.RayTracer as ray_tracer
+import spectre.Visualization.BeamValidation as bridge
 from spectre.Informer import unit_test_build_path
 from spectre.RayTracer.ReadBeams import ARRAYS, LEGEND, cache_key
 from spectre.Visualization.BeamRefinement import (
@@ -367,6 +368,23 @@ class TestBeamValidation(unittest.TestCase):
         return load_beams(files), files
 
     # 1. Production nodes, assignments and rendering
+    def test_renderer_bridge(self):
+        arrays, metadata = flat_space_beams((3, 2), extent=(40.0, 20.0))
+        self.assertAlmostEqual(
+            bridge.production_sky_resolution(), 0.025 * np.pi / 8
+        )
+        npt.assert_equal(
+            bridge.texture_sky([[1.0, 0.0, 0.0]]), [[1.0, 1.0, 1.0]]
+        )
+        image = bridge.render_production(
+            BeamSet(arrays, metadata), bridge.white_sky, (3, 5)
+        )
+        self.assertEqual(image.quadrature, (3, 5, 2.0))
+        npt.assert_allclose(
+            image.linear[..., 0],
+            np.abs(np.linalg.det(arrays["PixelJacobian"])).reshape(2, 3),
+        )
+
     def test_production_nodes(self):
         for num_radial, num_azimuthal in [(8, 16), (3, 5)]:
             nodes, weights = quadrature_nodes(num_radial, num_azimuthal, 2.0)
@@ -1580,6 +1598,13 @@ class TestRayCommands(unittest.TestCase):
         }.items():
             self.assertEqual(names.count(name), 1)
             self.assertIs(cli.get_command(None, name), command)
+            help_result = CliRunner().invoke(command, ["--help"])
+            self.assertEqual(help_result.exit_code, 0, help_result.output)
+            self.assertIn("Usage:", help_result.output)
+            for subcommand in getattr(command, "commands", {}):
+                result = CliRunner().invoke(command, [subcommand, "--help"])
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertIn(subcommand, result.output)
 
 
 if __name__ == "__main__":

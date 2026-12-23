@@ -298,9 +298,21 @@ def _rows_to_arrays(rows: np.ndarray) -> Dict[str, np.ndarray]:
         start = LEGEND.index(first_column)
         size = int(np.prod(shape, dtype=int))
         values = rows[:, start : start + size].reshape((len(rows),) + shape)
+        # Check the on-disk representation before lossy casts can merge
+        # sample identities or turn arbitrary flags into valid ones.
         if dtype == np.bool_:
+            if not np.all((values == 0) | (values == 1)):
+                raise ValueError(f"Invalid boolean column {name}.")
             arrays[name] = values != 0.0
         else:
+            if np.issubdtype(dtype, np.integer):
+                if not np.all(
+                    np.isfinite(values)
+                    & (values >= 0)
+                    & (values < int(np.iinfo(dtype).max) + 1)
+                    & (values == np.floor(values))
+                ):
+                    raise ValueError(f"Invalid integer column {name}.")
             arrays[name] = values.astype(dtype)
     return arrays
 
@@ -364,6 +376,8 @@ def validate(
     tolerances scaled by max(1, |S_A|) or max(1, |S_1|^2 |S_2|^2), so they
     stay meaningful near singular maps where det J vanishes.
     """
+    if not np.all(np.isfinite(arrays["PixelOffset"])):
+        raise ValueError("Non-finite pixel offsets.")
     _check_unique_keys(arrays)
     if np.any(arrays["RayIndex"] >= metadata["NumRays"]):
         raise ValueError(
@@ -404,7 +418,7 @@ def validate(
 
     # Unit source directions
     direction_norm = np.linalg.norm(arrays["SkyDirection"][central], axis=-1)
-    if np.any(np.abs(direction_norm - 1.0) > tolerance):
+    if not np.all(np.abs(direction_norm - 1.0) <= tolerance):
         raise ValueError("Source directions are not unit vectors.")
 
     # Launch handedness c_1 x c_2 = nu
@@ -415,7 +429,7 @@ def validate(
         np.cross(axes[has_axes, 0], axes[has_axes, 1]),
         arrays["LaunchDirection"][has_axes],
     )
-    if np.any(np.abs(handedness - 1.0) > tolerance):
+    if not np.all(np.abs(handedness - 1.0) <= tolerance):
         raise ValueError(
             "The launch axes are not right-handed: c_1 x c_2 . nu = "
             f"{handedness[np.abs(handedness - 1.0) > tolerance]}"
@@ -504,6 +518,17 @@ def read_beams(
             raise ValueError(
                 f"The CacheKey in '{h5file_name}' disagrees with its metadata."
             )
+        for key in ("Rank", "Batch", "NumRanks", "NumSamples"):
+            value = file_metadata.get(key)
+            if not (
+                isinstance(value, (int, float))
+                and np.isfinite(value)
+                and value >= 0
+                and value == int(value)
+            ):
+                raise ValueError(f"Invalid {key} in '{h5file_name}'.")
+        if file_metadata["Rank"] >= file_metadata["NumRanks"]:
+            raise ValueError(f"Rank out of range in '{h5file_name}'.")
         rank = int(file_metadata.pop("Rank"))
         batch = int(file_metadata.pop("Batch"))
         if metadata is None:
