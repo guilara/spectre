@@ -1,6 +1,7 @@
 # Distributed under the MIT License.
 # See LICENSE.txt for details.
 
+import importlib
 import logging
 import os
 
@@ -14,6 +15,30 @@ from spectre.support.Logging import configure_logging
 from spectre.support.Machines import UnknownMachineError, this_machine
 
 logger = logging.getLogger(__name__)
+
+
+# Root help must work even when the optional studies are unavailable.
+_BEAM_STUDIES = {
+    "calibrate-beam-refinement": (
+        "BeamCalibration",
+        "Calibrate beam refinement indicators offline (no tracing)",
+    ),
+    "compare-beam-neighbors": (
+        "BeamNeighbors",
+        (
+            "Compare production beam owners with the nearest saved launch"
+            " (offline)"
+        ),
+    ),
+    "study-beam-repair": (
+        "BeamRepair",
+        "Does adding beams repair the image at fixed cost? (opt-in study)",
+    ),
+    "validate-beams": (
+        "BeamValidation",
+        "Validate the beam reconstruction with independently traced rays",
+    ),
+}
 
 
 # Load subcommands lazily, i.e., only import the module when the subcommand is
@@ -52,7 +77,51 @@ class Cli(click.Group):
             "validate-beams",
         ]
 
+    def format_commands(self, ctx, formatter):
+        """List commands without loading ray tracing studies."""
+        names = self.list_commands(ctx)
+        limit = formatter.width - 6 - max(map(len, names))
+        rows = []
+        for name in names:
+            if name in _BEAM_STUDIES:
+                command = click.Command(name, help=_BEAM_STUDIES[name][1])
+            else:
+                try:
+                    command = self.get_command(ctx, name)
+                except ModuleNotFoundError as error:
+                    # Partial builds can lack unrelated native extensions.
+                    # Dispatch still reports the original import error.
+                    if (
+                        error.name
+                        not in {
+                            "spectre.Domain._Pybindings",
+                            "spectre.IO.Exporter._Pybindings",
+                            "spectre.IO.H5._Pybindings",
+                            "spectre.SurfaceFinder._Pybindings",
+                        }
+                        or name == "render-black-hole"
+                    ):
+                        raise
+                    rows.append((name, "Requires " + error.name))
+                    continue
+            if command is not None and not command.hidden:
+                rows.append((name, command.get_short_help_str(limit)))
+        with formatter.section("Commands"):
+            formatter.write_dl(rows)
+
     def get_command(self, ctx, name):
+        if name in _BEAM_STUDIES:
+            package = "spectre.Visualization.Research"
+            module = f"{package}.{_BEAM_STUDIES[name][0]}"
+            try:
+                study = importlib.import_module(module)
+            except ModuleNotFoundError as error:
+                if error.name not in (package, module):
+                    raise
+                raise click.ClickException(
+                    f"Command '{name}' requires {module}."
+                ) from error
+            return getattr(study, name.replace("-", "_") + "_command")
         if name == "bbh":
             from spectre.Pipelines.Bbh import bbh_pipeline
 
@@ -61,18 +130,6 @@ class Cli(click.Group):
             from spectre.Pipelines.Bns import bns_pipeline
 
             return bns_pipeline
-        if name == "study-beam-repair":
-            from spectre.Visualization.BeamRepair import (
-                study_beam_repair_command,
-            )
-
-            return study_beam_repair_command
-        if name == "calibrate-beam-refinement":
-            from spectre.Visualization.BeamCalibration import (
-                calibrate_beam_refinement_command,
-            )
-
-            return calibrate_beam_refinement_command
         if name == "clean-output":
             from spectre.tools.CleanOutput import clean_output_command
 
@@ -81,12 +138,6 @@ class Cli(click.Group):
             from spectre.IO.H5.CombineH5 import combine_h5_command
 
             return combine_h5_command
-        elif name == "compare-beam-neighbors":
-            from spectre.Visualization.BeamNeighbors import (
-                compare_beam_neighbors_command,
-            )
-
-            return compare_beam_neighbors_command
         elif name == "element-id-to-paraview":
             from spectre.Visualization.ElementIdToParaview import (
                 element_id_to_paraview_command,
@@ -199,12 +250,6 @@ class Cli(click.Group):
             )
 
             return validate_input_file_command
-        elif name == "validate-beams":
-            from spectre.Visualization.BeamValidation import (
-                validate_beams_command,
-            )
-
-            return validate_beams_command
         raise RequiredChoiceError(
             f"The command '{name}' is not implemented.",
             choices=self.list_commands(ctx),

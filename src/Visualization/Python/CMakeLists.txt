@@ -7,6 +7,7 @@ spectre_python_add_module(
   Visualization
   PYTHON_FILES
   __init__.py
+  # Legacy study entry points live alongside the production modules.
   BeamCalibration.py
   BeamRepair.py
   BeamReversal.py
@@ -55,3 +56,4 @@ spectre_python_add_module(
 )
 
 add_subdirectory(Render3D)
+add_subdirectory(Research)

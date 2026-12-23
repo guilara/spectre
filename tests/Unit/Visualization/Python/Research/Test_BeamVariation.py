@@ -12,7 +12,7 @@ from numpy.testing import assert_equal as eq
 
 from spectre.Visualization import BeamVariation as v
 
-SUPPORT = Path(__file__).resolve().parents[4] / "support/BeamVariation"
+SUPPORT = Path(__file__).resolve().parents[5] / "support/BeamVariation"
 
 
 class TestVariation(unittest.TestCase):

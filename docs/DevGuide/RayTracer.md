@@ -107,3 +107,52 @@ Keep unresolved samples distinct from capture. See docs/BeamReconstruction.md
 and docs/DiffuseFiltering.md for face ordering, C8 keys, row halos and
 filter outputs. Diffuse acceptance gives no guarantee of parity, point
 source magnification, critical curve completeness or filter convergence.
+
+## Python packages and dependencies
+
+The default installation includes both production and research code.
+
+| Package under `spectre` | Responsibility |
+|---|---|
+| RayTracer | Native bindings, sessions, requests and ReadBeams |
+| Visualization.RenderBlackHole | Public renderer and command |
+| Visualization.RenderBeams | Geometry replay and footprint rendering |
+| Visualization.BeamRefinement | Supported planning, staging and resume |
+| Visualization.Research | Opt-in studies and diagnostic commands |
+
+Production modules may use each other and shared numerical primitives.
+Keep all imports of studies, including local and optional imports, out of
+that code. Research can import production. The adaptive research builder
+remains separate from supported refinement and fixed screen evaluation.
+Shared C8 sampling and diffuse filtering remain opt-in. Direct loading of
+ReadBeams.py requires NumPy and h5py. Normal package imports still require
+the configured native extension.
+
+For new study code, use the canonical import
+
+```python
+from spectre.Visualization.Research import BeamValidation
+```
+
+The old `from spectre.Visualization import BeamValidation` resolves to
+the same module, including private helpers. Existing studies keep their
+original imports for source reproducibility. The canonical module owns
+the implementation, file path and new pickle names. Use its file for
+source provenance. A compatibility entry point has different bytes.
+
+The CLI loads studies on explicit command or command help requests.
+The commands are `validate-beams`, `compare-beam-neighbors`,
+`calibrate-beam-refinement` and `study-beam-repair`. General help lists
+them without importing their implementations.
+
+Add production helpers to their owning module or its Python CMake list.
+Place studies in `src/Visualization/Python/Research` and register them
+in its CMake list. Mirror the module under `tests/Unit/Visualization/Python`
+with a Test_ file in the corresponding directory and register the test.
+Update the study inventory in Test_BeamBoundaryImports.py. Only existing
+legacy imports need compatibility files. Keep production fixtures
+independent of studies.
+
+A staged copy without the study package and compatibility files can
+exercise production workflows in isolation. This check does not provide
+a separate installation option or remove native runtime requirements.
