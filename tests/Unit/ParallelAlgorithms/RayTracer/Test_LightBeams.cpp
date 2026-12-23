@@ -35,6 +35,8 @@
 #include "Utilities/StdArrayHelpers.hpp"
 #include "Utilities/TMPL.hpp"
 
+#include "FailureBackground.hpp"
+
 namespace ray_tracing {
 namespace {
 
@@ -1032,6 +1034,52 @@ void test_flags() {
   CHECK(get_output(LightBeamStatus::Ambiguous) == "Ambiguous");
   CHECK(get_output(LightBeamStatus::Grazing) == "Grazing");
   CHECK(get_output(LightBeamStatus::Unavailable) == "Unavailable");
+}
+
+SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.WorkerFailures.Light",
+                  "[Unit][ParallelAlgorithms]") {
+  test::FailureBackground background{};
+  auto camera =
+      make_camera({{0., 0., 0.}}, {{1., 0., 0.}},
+                  PerspectiveProjection{{{60., 60.}}}, {{3, 3}}, true, 100.);
+  LightBeamOptions options{.target_radius = 20., .length_scale = 1.};
+  const auto run = [&]() {
+    return trace_light_beams(make_not_null(&background), make_not_null(&camera),
+                             0, {{1., 1.}}, {}, options);
+  };
+  for (auto failure :
+       {test::Fault::Constraint, test::Fault::Rates, test::Fault::Side}) {
+    *background.fault = failure;
+    *background.hits = 0;
+    *background.starts = 0;
+    const auto beam = run().at(0);
+    CHECK(background.hits->load() == 1);
+    CHECK(background.starts->load() == (failure == test::Fault::Side ? 6 : 5));
+    CHECK(beam.ray_status == RayStatus::Escaped);
+    CHECK(beam.status == LightBeamStatus::Unavailable);
+    CHECK(beam.crossing_time == approx(-20.));
+    CHECK(beam.crossing_state[0] == approx(20.));
+    CHECK(beam.sky_direction[0] == approx(1.));
+    for (size_t a = 0; a < 2; ++a) {
+      CHECK(std::isnan(beam.columns.at(a)[0]));
+      CHECK(std::isnan(beam.sphere_columns.at(a)[0]));
+      CHECK(std::isnan(beam.sky_jacobian.at(a)[0]));
+      CHECK(std::isnan(beam.null_constraint.at(a)));
+    }
+  }
+  *background.fault = test::Fault::Event;
+  *background.hits = 0;
+  const auto failed = run().at(0);
+  CHECK(background.hits->load() == 1);
+  CHECK(failed.ray_status == RayStatus::Failed);
+  CHECK(failed.status == LightBeamStatus::Missing);
+  CHECK(std::isnan(failed.crossing_time));
+  CHECK(std::isnan(failed.sky_direction[0]));
+  options.grazing_tolerance = -1.;
+  CHECK_THROWS_AS(run(), std::invalid_argument);
+  options.grazing_tolerance = 1.e-3;
+  options.max_stencil_retries = std::numeric_limits<size_t>::max();
+  CHECK_THROWS_AS(run(), std::invalid_argument);
 }
 
 }  // namespace

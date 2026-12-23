@@ -8,6 +8,7 @@
 #include <exception>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <vector>
 
 #include "ParallelAlgorithms/RayTracer/RayTracer.hpp"
@@ -16,6 +17,10 @@
 /// Implementation details of the ray tracer shared by `trace_frame`,
 /// `trace_reference_beams` and `trace_light_beams`
 namespace ray_tracing::RayTracer_detail {
+
+/// Plain evaluation failures and Odeint step failures are local to a ray.
+/// Other derived errors, including SpectreError, must reach the caller.
+bool is_recoverable(const std::runtime_error& error);
 
 /// State of a ray: position (3), momentum (3) and redshift (1)
 // Can switch this to a Variables type by making Variables compatible with Boost

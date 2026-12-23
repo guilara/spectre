@@ -23,6 +23,8 @@
 #include "Utilities/Math.hpp"
 #include "Utilities/StdArrayHelpers.hpp"
 
+#include "FailureBackground.hpp"
+
 namespace ray_tracing {
 namespace {
 
@@ -458,6 +460,32 @@ void test_flags() {
   CHECK(get_output(BeamStatus::Ambiguous) == "Ambiguous");
   CHECK(get_output(BeamStatus::Grazing) == "Grazing");
   CHECK(get_output(BeamStatus::NotSmooth) == "NotSmooth");
+}
+
+SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.WorkerFailures.Offsets",
+                  "[Unit][ParallelAlgorithms]") {
+  test::FailureBackground background{};
+  *background.fault = test::Fault::Offset;
+  auto camera =
+      make_camera({{0., 0., 0.}}, {{1., 0., 0.}},
+                  PerspectiveProjection{{{60., 60.}}}, {{3, 3}}, true, 100.);
+  const auto beams = trace_reference_beams(
+      make_not_null(&background), make_not_null(&camera), 0,
+      {{1., 1.}, {2., 1.}}, {}, BeamOptions{.target_radius = 20.});
+  CHECK(background.hits->load() == 1);
+  CHECK(background.starts->load() == 10);
+  CHECK(beams[0].status == BeamStatus::Missing);
+  CHECK(beams[0].sky_direction[0] == approx(1.));
+  CHECK(std::isnan(beams[0].sky_jacobian[0][0]));
+  for (size_t i = 0; i < 5; ++i) {
+    const bool failed = i == 2;
+    CHECK(beams[0].ray_statuses.at(i) ==
+          (failed ? RayStatus::Failed : RayStatus::Escaped));
+    CHECK(std::isnan(beams[0].crossing_times.at(i)) == failed);
+    CHECK(beams[1].ray_statuses.at(i) == RayStatus::Escaped);
+    CHECK(beams[1].crossing_times.at(i) == approx(-20.));
+  }
+  CHECK(beams[1].status == BeamStatus::Valid);
 }
 
 }  // namespace

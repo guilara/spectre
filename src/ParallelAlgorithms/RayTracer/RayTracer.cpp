@@ -4,10 +4,10 @@
 #include "ParallelAlgorithms/RayTracer/RayTracer.hpp"
 
 #include <array>
-#include <exception>
 #include <limits>
 #include <optional>
 #include <ostream>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -18,7 +18,7 @@
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/Factory.hpp"
 #include "ParallelAlgorithms/RayTracer/IntegrateRay.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/Factory.hpp"
-#include "Utilities/CallWithDynamicType.hpp"
+#include "ParallelAlgorithms/RayTracer/TraceBatch.hpp"
 #include "Utilities/ErrorHandling/Assert.hpp"
 #include "Utilities/ErrorHandling/Error.hpp"
 #include "Utilities/GetOutput.hpp"
@@ -61,49 +61,49 @@ RayTracer<BackgroundSpacetime, RaySource>::RayTracer(
 template <typename BackgroundSpacetime, typename RaySource>
 void RayTracer<BackgroundSpacetime, RaySource>::operator()(
     const size_t i) const {
-  // Initialize ray
   const size_t ray_index = ray_index_start_ + i;
-  const auto initial_state = (*ray_source_)(ray_index, *background_spacetime_);
-  const auto& initial_position =
-      get<Tags::Position<double, Dim, Frame>>(initial_state);
-  const auto& initial_momentum =
-      get<Tags::Momentum<double, Dim, Frame>>(initial_state);
-  RayTracer_detail::Vars ray{
-      {get<0>(initial_position), get<1>(initial_position),
-       get<2>(initial_position), get<0>(initial_momentum),
-       get<1>(initial_momentum), get<2>(initial_momentum), 0.0}};
-  const double start_time = get<::Tags::Time>(initial_state);
-  // Integration time can be negative if tracing backwards in time
-  const double integration_time = get<Tags::IntegrationTime>(initial_state);
-
-  // Fill ray traces with NaNs so steps after the ray stopped are marked
-  if (options_.num_output_steps > 0) {
-    ASSERT(options_.num_output_steps >= 2,
-           "num_output_steps must be at least 2 to record intermediate steps.");
-    ASSERT(ray_traces_.has_value(),
-           "ray_traces must be provided if num_output_steps > 0.");
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const auto clear_history = [&]() {
     for (size_t j = 0; j < options_.num_output_steps; ++j) {
       for (size_t k = 0; k < num_vars; ++k) {
-        ray_traces_.value()(i, j, k) =
-            std::numeric_limits<double>::quiet_NaN();
+        ray_traces_.value()(i, j, k) = nan;
       }
     }
-  }
-
-  // Integrate the geodesic. Exceptions must not escape the parallel loop, so
-  // catch them here and record the status of the ray.
+  };
+  clear_history();
+  RayTracer_detail::Vars ray{};
+  ray.fill(nan);
   RayStatus status = RayStatus::Failed;
+  const char* stage = "Launching";
   try {
+    const auto initial_state =
+        (*ray_source_)(ray_index, *background_spacetime_);
+    const auto& initial_position =
+        get<Tags::Position<double, Dim, Frame>>(initial_state);
+    const auto& initial_momentum =
+        get<Tags::Momentum<double, Dim, Frame>>(initial_state);
+    ray = RayTracer_detail::Vars{
+        {get<0>(initial_position), get<1>(initial_position),
+         get<2>(initial_position), get<0>(initial_momentum),
+         get<1>(initial_momentum), get<2>(initial_momentum), 0.0}};
+    const double start_time = get<::Tags::Time>(initial_state);
+    // Integration time can be negative if tracing backwards in time
+    const double integration_time = get<Tags::IntegrationTime>(initial_state);
+
+    stage = "Integrating";
     status = RayTracer_detail::integrate_ray(
         make_not_null(&ray), start_time, integration_time,
         *background_spacetime_, options_, ray_traces_, i);
   } catch (const RayTracer_detail::BackgroundUnavailable& /*e*/) {
     status = RayStatus::OutsideBackground;
-  } catch (const std::exception& e) {
-    // This is an actual error, so print it unless output is silenced
-    status = RayStatus::Failed;
+  } catch (const std::runtime_error& e) {
+    if (not RayTracer_detail::is_recoverable(e)) {
+      throw;
+    }
+    ray.fill(nan);
+    clear_history();
     if (options_.verbosity >= ::Verbosity::Quiet) {
-      Parallel::printf("Integrating ray %zu failed: %s\n", ray_index, e.what());
+      Parallel::printf("%s ray %zu failed: %s\n", stage, ray_index, e.what());
     }
   }
   if (options_.verbosity >= ::Verbosity::Debug) {
@@ -119,8 +119,9 @@ void RayTracer<BackgroundSpacetime, RaySource>::operator()(
 std::pair<size_t, size_t> partition_ranks(const size_t total_num_rays,
                                           const size_t rank,
                                           const size_t num_ranks) {
-  ASSERT(rank < num_ranks,
-         "Rank " << rank << " is out of range for " << num_ranks << " ranks.");
+  if (rank >= num_ranks) {
+    throw std::invalid_argument("Ray tracer rank out of range");
+  }
   // Partition the rays evenly across ranks
   const size_t ray_index_start = total_num_rays * rank / num_ranks;
   const size_t ray_index_end = total_num_rays * (rank + 1) / num_ranks;
@@ -140,6 +141,10 @@ void trace_frame(
   auto& ray_source = *ray_source_ptr;
   const size_t num_output_steps = options.num_output_steps;
 
+  RayTracer_detail::validate_options(options);
+  if (frame >= ray_source.num_frames() or num_output_steps == 1) {
+    throw std::invalid_argument("Invalid frame or history sample count");
+  }
   // Load data for this frame
   background_spacetime.initialize(ray_source.time_bounds(frame));
 
@@ -151,22 +156,14 @@ void trace_frame(
       partition_ranks(ray_source.num_rays(frame), rank, num_ranks);
 
   // Check size of output arrays
-  ASSERT(ray_results.extent(0) == num_rays_this_rank,
-         "ray_results has incorrect length. Expected "
-             << num_rays_this_rank << " but got " << ray_results.extent(0));
-  ASSERT(ray_statuses.extent(0) == num_rays_this_rank,
-         "ray_statuses has incorrect length. Expected "
-             << num_rays_this_rank << " but got " << ray_statuses.extent(0));
-  if (num_output_steps > 0) {
-    ASSERT(ray_traces.has_value(),
-           "ray_traces must be provided if num_output_steps > 0.");
-    ASSERT(ray_traces->extent(0) == num_rays_this_rank,
-           "ray_traces has incorrect length (first dim). Expected "
-               << num_rays_this_rank << " but got " << ray_traces->extent(0));
-    ASSERT(ray_traces->extent(1) == num_output_steps,
-           "ray_traces has incorrect number of output steps (second dim). "
-           "Expected "
-               << num_output_steps << " but got " << ray_traces->extent(1));
+  if (ray_results.extent(0) != num_rays_this_rank or
+      ray_statuses.extent(0) != num_rays_this_rank) {
+    throw std::invalid_argument("Incorrect ray result or status extent");
+  }
+  if (num_output_steps > 0 and
+      (not ray_traces or ray_traces->extent(0) != num_rays_this_rank or
+       ray_traces->extent(1) != num_output_steps)) {
+    throw std::invalid_argument("Missing or incorrectly sized ray history");
   }
 
   // Integrate geodesics in parallel
@@ -175,24 +172,15 @@ void trace_frame(
                      num_rays_this_rank,
                      Kokkos::DefaultHostExecutionSpace{}.concurrency());
   }
-  // Rays take vastly different amounts of time to trace (e.g. rays that orbit
-  // the black hole near the photon sphere take much longer than rays that
-  // escape), so schedule them dynamically
-  const Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace,
-                            Kokkos::Schedule<Kokkos::Dynamic>,
-                            Kokkos::IndexType<size_t>>
-      policy{0, num_rays_this_rank};
-  // Unwrap dynamic types because Kokkos and generally GPU code is not super
-  // happy with polymorphism
-  call_with_dynamic_type<void, all_background_spacetimes>(
-      &background_spacetime,
-      [&](const auto* const background_spacetime_derived) {
-        call_with_dynamic_type<void, all_ray_sources>(
-            &ray_source, [&](const auto* const ray_source_derived) {
-              const RayTracer ray_tracer(
-                  background_spacetime_derived, ray_source_derived, ray_results,
-                  ray_statuses, ray_traces, ray_index_start, options);
-              Kokkos::parallel_for("Trace geodesics", policy, ray_tracer);
+  RayTracer_detail::with_scene<all_background_spacetimes>(
+      background_spacetime, [&](const auto& background) {
+        RayTracer_detail::with_scene<all_ray_sources>(
+            ray_source, [&](const auto& source) {
+              const RayTracer tracer(&background, &source, ray_results,
+                                     ray_statuses, ray_traces, ray_index_start,
+                                     options);
+              RayTracer_detail::trace_on_host("Trace geodesics",
+                                              num_rays_this_rank, tracer);
             });
       });
 
@@ -246,6 +234,9 @@ void trace_frames(
     const gsl::not_null<RaySource*> ray_source_ptr, const size_t rank,
     const size_t num_ranks, const TraceOptions& options,
     const std::optional<std::string>& output_file_name) {
+  if (options.num_output_steps == 1) {
+    throw std::invalid_argument("History requires at least two samples");
+  }
   // Ray source keeps track of time
   auto& ray_source = *ray_source_ptr;
   // Allocate memory for output (will be resized later)
@@ -263,13 +254,16 @@ void trace_frames(
     // Resize output arrays if needed
     const size_t num_rays_this_rank =
         partition_ranks(ray_source.num_rays(frame), rank, num_ranks).second;
-    if (ray_results.extent(0) != num_rays_this_rank) {
+    if (ray_results.extent(0) != num_rays_this_rank or
+        ray_statuses.extent(0) != num_rays_this_rank) {
       ray_results = RayResults("RayResults", num_rays_this_rank);
       ray_statuses = RayStatuses("RayStatuses", num_rays_this_rank);
-      if (options.num_output_steps > 0) {
-        ray_traces = RayTraces("RayTraces", num_rays_this_rank,
-                               options.num_output_steps);
-      }
+    }
+    if (options.num_output_steps > 0 and
+        (not ray_traces or ray_traces->extent(0) != num_rays_this_rank or
+         ray_traces->extent(1) != options.num_output_steps)) {
+      ray_traces.emplace("RayTraces", num_rays_this_rank,
+                         options.num_output_steps);
     }
     // Trace geodesics for this frame
     trace_frame(ray_results, ray_statuses, ray_traces, background_spacetime_ptr,

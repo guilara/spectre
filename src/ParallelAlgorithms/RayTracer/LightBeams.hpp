@@ -32,9 +32,9 @@ enum class LightBeamStatus : int {
   Ambiguous = 3,
   /// The central ray crossed the target sphere almost tangentially
   Grazing = 4,
-  /// The background spacetime was not available at a side of the centered
-  /// stencil even after shrinking it. The central ray was traced again alone,
-  /// and its crossing is reported without columns.
+  /// A stencil side was unavailable or a derivative evaluation failed.
+  /// The central crossing is reported without columns. A stencil failure
+  /// restarts the center alone. A readout failure retains the solved center.
   Unavailable = 5
 };
 

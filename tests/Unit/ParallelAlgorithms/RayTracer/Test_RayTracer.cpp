@@ -7,9 +7,14 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <unistd.h>
+#include "Utilities/CleanupRoutine.hpp"
 
 #include "DataStructures/Matrix.hpp"
 #include "DataStructures/Tensor/EagerMath/CartesianToSpherical.hpp"
@@ -21,8 +26,217 @@
 #include "Utilities/FileSystem.hpp"
 #include "Utilities/GetOutput.hpp"
 
+#include "FailureBackground.hpp"
+
 namespace ray_tracing {
 namespace {
+class Sequence : public Camera {
+ public:
+  using Camera::Camera;
+  bool fail = false;
+  bool fatal = false;
+
+  size_t num_rays(const size_t frame) const override {
+    constexpr std::array<size_t, 6> counts{{1, 1, 6, 3, 1, 6}};
+    return counts.at(frame);
+  }
+
+  tuples::tagged_tuple_from_typelist<tags> operator()(
+      const size_t i,
+      const BackgroundSpacetime& /*background*/) const override {
+    if (fatal) {
+      throw std::logic_error("source invariant");
+    }
+    if (fail and i == 1) {
+      throw std::runtime_error("source unavailable");
+    }
+    return tuples::tagged_tuple_from_typelist<tags>{
+        time(), tnsr::I<double, 3>{{{10. * i, time(), 0.}}},
+        tnsr::i<double, 3>{{{-1., 0., 0.}}}, -4.};
+  }
+};
+
+SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.Partitions",
+                  "[Unit][ParallelAlgorithms]") {
+  WrappedGr<gr::Solutions::Minkowski<3>> flat{};
+  Sequence source{{0., 0., 0.},
+                  {1., 0., 0.},
+                  {0., 0., 1.},
+                  PerspectiveProjection{{60., 40.}},
+                  {6, 1},
+                  true,
+                  2.,
+                  .5,
+                  6,
+                  4.};
+  TraceOptions options{};
+  for (const size_t steps : std::array<size_t, 3>{{0, 2, 5}}) {
+    options.num_output_steps = steps;
+    const std::string file = "Partitions." + std::to_string(getpid()) + ".h5";
+    REQUIRE_FALSE(file_system::check_if_file_exists(file));
+    const CleanupRoutine cleanup{[&file]() { std::remove(file.c_str()); }};
+    trace_frames(make_not_null(&flat), make_not_null(&source), 0, 2, options,
+                 file);
+    CHECK(source.time() == 4.5);
+    const h5::H5File<h5::AccessType::ReadOnly> output(file);
+    for (size_t frame = 0; frame < 6; ++frame) {
+      const auto label = "Frame" + std::to_string(frame);
+      const auto& data = output.get<h5::Dat>("Camera/" + label);
+      const size_t count = source.num_rays(frame) / 2;
+      CHECK(data.get_dimensions()[0] == count);
+      CHECK(data.get_dimensions()[1] == 9);
+      if (count > 0) {
+        const auto rows = data.get_data();
+        CHECK(rows(0, 0) == 0.);
+        CHECK(rows(0, 1) == static_cast<int>(RayStatus::TimeLimitReached));
+        CHECK(rows(0, 2) == approx(4.));
+        CHECK(rows(0, 3) == approx(2. + .5 * frame));
+      }
+      output.close_current_object();
+      const auto paths = output.all_files<h5::Dat>("/");
+      CHECK(std::count(paths.begin(), paths.end(),
+                       "/RayTraces/" + label + "/Ray0.dat") ==
+            (count > 0 and steps > 0 ? 1 : 0));
+      if (count > 0 and steps > 0) {
+        const auto history =
+            output.get<h5::Dat>("RayTraces/" + label + "/Ray0").get_data();
+        REQUIRE(history.rows() == steps);
+        CHECK(history(0, 0) == 0.);
+        CHECK(history(steps - 1, 0) == approx(4.));
+        output.close_current_object();
+      }
+    }
+  }
+
+  const RayResults control("control", 6);
+  const RayStatuses reasons("reasons", 6);
+  const RayTraces recorded("recorded", 6, 5);
+  trace_frame(control, reasons, recorded, make_not_null(&flat),
+              make_not_null(&source), 2, 0, 1, options);
+  for (size_t rank = 0; rank < 2; ++rank) {
+    const RayResults rows("rows", 3);
+    const RayStatuses status("status", 3);
+    const RayTraces history("history", 3, 5);
+    trace_frame(rows, status, history, make_not_null(&flat),
+                make_not_null(&source), 2, rank, 2, options);
+    for (size_t i = 0; i < 3; ++i) {
+      const size_t index = 3 * rank + i;
+      CHECK(rows(i, 0) == approx(10. * index + 4.));
+      CHECK(status(i) == reasons(index));
+      for (size_t k = 0; k < num_vars; ++k) {
+        CHECK(rows(i, k) == control(index, k));
+        for (size_t j = 0; j < 5; ++j) {
+          CHECK(history(i, j, k) == recorded(index, j, k));
+        }
+      }
+    }
+  }
+  CHECK(control(5, 0) == approx(54.));
+}
+
+SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.WorkerFailures.Frame",
+                  "[Unit][ParallelAlgorithms]") {
+  WrappedGr<gr::Solutions::Minkowski<3>> flat{};
+  Sequence source{{0., 0., 0.},
+                  {1., 0., 0.},
+                  {0., 0., 1.},
+                  PerspectiveProjection{{60., 40.}},
+                  {6, 1},
+                  true,
+                  2.,
+                  .5,
+                  6,
+                  4.};
+  TraceOptions options{};
+  options.num_output_steps = 5;
+#ifdef KOKKOS_ENABLE_OPENMP
+  if (const auto* threads = std::getenv("OMP_NUM_THREADS")) {
+    CHECK(Kokkos::DefaultHostExecutionSpace{}.concurrency() ==
+          std::stoi(threads));
+  }
+#endif
+  const RayResults rows("rows", 3);
+  const RayStatuses status("status", 3);
+  const RayTraces history("history", 3, 5);
+  const auto run = [&]() {
+    trace_frame(rows, status, history, make_not_null(&flat),
+                make_not_null(&source), 3, 0, 1, options);
+  };
+  run();
+  CHECK(history(1, 4, 0) == approx(14.));
+  test::FailureBackground bg{};
+  *bg.fault = test::Fault::All;
+  trace_frame(rows, status, history, make_not_null(&bg), make_not_null(&source),
+              3, 0, 1, options);
+  CHECK(status(0) == RayStatus::Failed);
+  CHECK(std::isnan(rows(0, 0)));
+  CHECK(std::isnan(history(0, 0, 0)));
+  CHECK(std::isnan(history(0, 4, 0)));
+  run();
+  source.fail = true;
+  run();
+  CHECK(status(1) == RayStatus::Failed);
+  for (size_t k = 0; k < num_vars; ++k) {
+    CHECK(std::isnan(rows(1, k)));
+    for (size_t j = 0; j < 5; ++j) {
+      CHECK(std::isnan(history(1, j, k)));
+    }
+  }
+  for (size_t i : std::array<size_t, 2>{{0, 2}}) {
+    CHECK(status(i) == RayStatus::TimeLimitReached);
+    CHECK(rows(i, 0) == approx(10. * i + 4.));
+    CHECK(history(i, 2, 0) == approx(10. * i + 2.));
+  }
+  source.fatal = true;
+  CHECK_THROWS_AS(run(), std::logic_error);
+  source.fatal = false;
+  source.fail = false;
+  options.max_redshift = -1.;
+  run();
+  CHECK(status(1) == RayStatus::Captured);
+  CHECK(history(1, 0, 0) == 10.);
+  CHECK(std::isnan(history(1, 4, 0)));
+  options.max_redshift = 5.;
+  run();
+  CHECK(status(1) == RayStatus::TimeLimitReached);
+  CHECK(history(1, 4, 0) == approx(14.));
+}
+
+SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.EmptyHistory",
+                  "[Unit][ParallelAlgorithms]") {
+  WrappedGr<gr::Solutions::Minkowski<3>> flat{};
+  Camera camera{{0., 0., 0.},
+                {1., 0., 0.},
+                {0., 0., 1.},
+                PerspectiveProjection{{60., 40.}},
+                {3, 1},
+                true,
+                2.,
+                .5,
+                2,
+                4.};
+  TraceOptions options{};
+  options.num_output_steps = 2;
+  const RayResults rows("rows", 0);
+  const RayStatuses status("status", 0);
+  const auto trace = [&](const std::optional<RayTraces>& history) {
+    trace_frame(rows, status, history, make_not_null(&flat),
+                make_not_null(&camera), 0, 0, 4, options);
+  };
+  CHECK_THROWS_AS(trace_frame(RayResults("bad", 1), status, std::nullopt,
+                              make_not_null(&flat), make_not_null(&camera), 0,
+                              0, 4, options),
+                  std::invalid_argument);
+  CHECK_THROWS_AS(partition_ranks(1, 0, 0), std::invalid_argument);
+  CHECK_THROWS_AS(trace(RayTraces("wrong", 1, 2)), std::invalid_argument);
+  CHECK_THROWS_AS(trace(std::nullopt), std::invalid_argument);
+  CHECK_THROWS_AS(trace(RayTraces("wrong", 0, 3)), std::invalid_argument);
+  trace(RayTraces("empty", 0, 2));
+  options.num_output_steps = 1;
+  CHECK_THROWS_AS(
+      trace_frames(make_not_null(&flat), make_not_null(&camera), 0, 4, options),
+      std::invalid_argument);
+}
 
 SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.FrameSequence",
                   "[Unit][ParallelAlgorithms]") {

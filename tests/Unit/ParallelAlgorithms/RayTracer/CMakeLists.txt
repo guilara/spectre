@@ -55,3 +55,14 @@ add_test(NAME Unit.ParallelAlgorithms.RayTracer.TraceSessionRuntime
   COMMAND Test_TraceSessionRuntime)
 set_tests_properties(Unit.ParallelAlgorithms.RayTracer.TraceSessionRuntime
   PROPERTIES LABELS "unit;parallelalgorithms")
+
+# Repeat the worker exception cases in an isolated multi-threaded process.
+add_test(NAME Unit.ParallelAlgorithms.RayTracer.ParallelFailures
+  COMMAND Test_RayTracer "Unit.ParallelAlgorithms.RayTracer.WorkerFailures.*"
+    --warn NoAssertions)
+set_tests_properties(Unit.ParallelAlgorithms.RayTracer.ParallelFailures
+  PROPERTIES
+  ENVIRONMENT "OMP_NUM_THREADS=2;OMP_MAX_ACTIVE_LEVELS=1;OMP_DYNAMIC=FALSE"
+  FAIL_REGULAR_EXPRESSION "No tests ran"
+  LABELS "unit;parallelalgorithms"
+  PROCESSORS 2)

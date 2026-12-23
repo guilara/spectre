@@ -6,10 +6,9 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
-#include <exception>
 #include <limits>
 #include <optional>
-#include <typeinfo>
+#include <stdexcept>
 #include <vector>
 
 #include "DataStructures/Tensor/Tensor.hpp"
@@ -20,39 +19,19 @@
 #include "ParallelAlgorithms/RayTracer/TraceBatch.hpp"
 #include "Utilities/ErrorHandling/Error.hpp"
 #include "Utilities/Gsl.hpp"
-#include "Utilities/Kokkos/KokkosCore.hpp"
 #include "Utilities/StdArrayHelpers.hpp"
-#include "Utilities/TMPL.hpp"
 
 namespace ray_tracing {
-
-namespace {
-// Call `callable` with the background cast to its dynamic type if that type
-// is one of the `all_background_spacetimes`, and with the base class otherwise
-// (as `trace_light_beams` does)
-template <typename Callable>
-void call_with_background(const BackgroundSpacetime& background_spacetime,
-                          const Callable& callable) {
-  bool dispatched = false;
-  tmpl::for_each<all_background_spacetimes>([&](auto background_type_v) {
-    using Derived = tmpl::type_from<decltype(background_type_v)>;
-    if (not dispatched and typeid(background_spacetime) == typeid(Derived)) {
-      dispatched = true;
-      callable(static_cast<const Derived&>(background_spacetime));
-    }
-  });
-  if (not dispatched) {
-    callable(background_spacetime);
-  }
-}
-}  // namespace
 
 std::vector<ReferenceRay> trace_reference_rays(
     const gsl::not_null<BackgroundSpacetime*> background_spacetime_ptr,
     const gsl::not_null<Camera*> camera_ptr, const size_t frame,
     const std::vector<BeamSample>& samples, const TraceOptions& options,
     const LightBeamOptions& beam_options) {
-  if (not(beam_options.target_radius > 0.0)) {
+  RayTracer_detail::validate_options(options);
+  RayTracer_detail::validate_crossing(*camera_ptr, frame, beam_options);
+  if (not(beam_options.target_radius > 0.0) or
+      not std::isfinite(beam_options.target_radius)) {
     ERROR("The target radius of the reference rays must be positive, but is "
           << beam_options.target_radius << ".");
   }
@@ -118,14 +97,10 @@ std::vector<ReferenceRay> RayTracer_detail::trace_initialized_rays(
 
   const double start_time = camera.time();
   const double integration_time = -camera.integration_time();
-  const Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace,
-                            Kokkos::Schedule<Kokkos::Dynamic>,
-                            Kokkos::IndexType<size_t>>
-      policy{0, num_samples};
-  call_with_background(
+  with_scene<all_background_spacetimes>(
       background_spacetime, [&](const auto& derived_background) {
-        Kokkos::parallel_for(
-            "Trace reference rays", policy, [&](const size_t s) {
+        RayTracer_detail::trace_on_host(
+            "Trace reference rays", num_samples, [&](const size_t s) {
               auto& ray = rays[s];
               if (ray.degenerate_pole) {
                 return;
@@ -142,7 +117,10 @@ std::vector<ReferenceRay> RayTracer_detail::trace_initialized_rays(
                     std::optional{make_not_null(&search)});
               } catch (const BackgroundUnavailable& /*e*/) {
                 ray.ray_status = RayStatus::OutsideBackground;
-              } catch (const std::exception& e) {
+              } catch (const std::runtime_error& e) {
+                if (not RayTracer_detail::is_recoverable(e)) {
+                  throw;
+                }
                 ray.ray_status = RayStatus::Failed;
                 if (options.verbosity >= ::Verbosity::Quiet) {
                   Parallel::printf("Integrating reference ray %zu failed: %s\n",

@@ -21,6 +21,8 @@
 #include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/KerrSchild.hpp"
 #include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/Minkowski.hpp"
 
+#include "FailureBackground.hpp"
+
 namespace ray_tracing {
 namespace {
 using Flat = WrappedGr<gr::Solutions::Minkowski<3>>;
@@ -191,5 +193,56 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.TraceSession",
   CHECK(capacities[0] >= 2);
   CHECK(capacities[1] >= 1);
 }
+SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.WorkerFailures.Session",
+                  "[Unit][ParallelAlgorithms]") {
+  test::FailureBackground background{};
+  const LightBeamOptions options{.target_radius = 20., .length_scale = 1.};
+  TraceSession session(background, camera(), 0, {}, options);
+  const std::vector<BeamSample> samples{{3, {}, 3}, {4, {}, 4}, {5, {}, 5}};
+  const auto retained = session.trace_beams(samples);
+  CHECK(background.starts->load() == 15);
+  REQUIRE(retained.beam_status(1) == LightBeamStatus::Valid);
+  *background.fault = test::Fault::Rates;
+  const auto missing = session.trace_beams(samples);
+  CHECK(missing.ray_status(1) == RayStatus::Escaped);
+  CHECK(missing.beam_status(1) == LightBeamStatus::Unavailable);
+  CHECK(missing.time(1) == approx(-20.));
+  CHECK(missing.sky_direction(1, 0) == approx(1.));
+  CHECK(std::isnan(missing.sky_jacobian(1, 1, 0)));
+  CHECK(std::isnan(missing.angular_determinant(1)));
+  *background.fault = test::Fault::Integration;
+  const auto failed = session.trace_beams(samples);
+  CHECK(failed.ray_status(1) == RayStatus::Failed);
+  CHECK(failed.beam_status(1) == LightBeamStatus::Missing);
+  CHECK(std::isnan(failed.state(1, 0)));
+  CHECK(std::isnan(failed.sky_direction(1, 0)));
+  CHECK(std::isnan(failed.time(1)));
+  for (size_t i : std::array<size_t, 2>{{0, 2}}) {
+    CHECK(failed.beam_status(i) == LightBeamStatus::Valid);
+    CHECK(failed.angular_determinant(i) == approx(1.));
+    CHECK(missing.sky_direction(i, 1) == retained.sky_direction(i, 1));
+  }
+  *background.fault = test::Fault::Allocation;
+  CHECK_THROWS_AS(session.trace_beams(samples), std::bad_alloc);
+  *background.fault = test::Fault::None;
+  TraceSession fresh(Flat{}, camera(), 0, {}, options);
+  const auto expected = fresh.trace_beams(samples);
+  const auto recovered = session.trace_beams(samples);
+  CHECK(retained.angular_determinant(1) == approx(1.));
+  CHECK(std::isnan(failed.time(1)));
+  for (size_t i = 0; i < samples.size(); ++i) {
+    CHECK(recovered.beam_status(i) == LightBeamStatus::Valid);
+    CHECK(recovered.time(i) == expected.time(i));
+    CHECK(recovered.angular_determinant(i) == expected.angular_determinant(i));
+    for (size_t k = 0; k < 3; ++k) {
+      CHECK(recovered.sky_direction(i, k) == expected.sky_direction(i, k));
+      for (size_t a = 0; a < 2; ++a) {
+        CHECK(recovered.sky_jacobian(i, k, a) ==
+              expected.sky_jacobian(i, k, a));
+      }
+    }
+  }
+}
+
 }  // namespace
 }  // namespace ray_tracing

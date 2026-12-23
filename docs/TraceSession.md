@@ -49,6 +49,34 @@ Destroy all sessions and Kokkos views before finalizing Kokkos. Use sequential
 calls on the host control thread. A per-session mutex protects the scratch
 vectors. Do not rely on concurrent dispatch from multiple host threads.
 
+### Worker failures and scratch lifetime
+
+A single host submission may trace many rows in parallel. Finish background
+initialization or reload before querying that background, and join all
+queries before its next reload. In particular, overlapping numeric queries
+with changes to time bounds or replacement of a fixed interpolator is unsafe.
+The session mutex does not protect external scene data or runtime shutdown.
+
+Each ordinary integration owns one interpolation search order. A centered
+beam owns one for the center and four for the two signed offsets of each
+column. The const ODE callback updates these private hints during stages and
+retries. Restarting the center creates a fresh ordinary integration. No
+search order survives the invocation or belongs to a worker thread.
+
+Sources and backgrounds can signal a recoverable evaluation failure with
+a plain `std::runtime_error`. Odeint step failures are also local to a row.
+A missing central background value instead
+gives `OutsideBackground`. A failed center has no usable crossing. A failed
+stencil side can still yield a central crossing after restart. A derivative
+readout exception leaves the solved center intact and clears derivative
+data. Use the Jacobian only for `LightBeamStatus::Valid`.
+
+Other exceptions, including system and invariant errors, propagate to the host
+after the synchronous loop completes. The caller must discard that batch.
+When several workers throw, only the first exception captured is reported.
+Aborts, termination in nonthrowing functions and runtime shutdown during a
+submission cannot be recovered this way.
+
 ## Python
 
 ```python

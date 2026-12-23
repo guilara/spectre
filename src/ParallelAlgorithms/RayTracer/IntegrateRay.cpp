@@ -14,6 +14,7 @@
 #include <functional>
 #include <optional>
 #include <type_traits>
+#include <typeinfo>
 #include <vector>
 
 #include "DataStructures/Tensor/Tensor.hpp"
@@ -28,6 +29,11 @@
 #include "Utilities/TMPL.hpp"
 
 namespace ray_tracing::RayTracer_detail {
+bool is_recoverable(const std::runtime_error& error) {
+  return typeid(error) == typeid(std::runtime_error) or
+         dynamic_cast<const boost::numeric::odeint::odeint_error*>(&error) !=
+             nullptr;
+}
 
 template <typename BackgroundSpacetime>
 std::optional<Vars> geodesic_rhs(
@@ -105,6 +111,9 @@ std::optional<Vars> numerical_column_rates(
 }
 
 namespace {
+// Each integration constructs a fresh RHS. The stepper borrows it through
+// std::cref, so the const callback updates one private interpolation hint.
+// No hint is shared between active trajectories or retained by a worker.
 // RHS of the geodesic equation, called by ODE integrator
 template <typename BackgroundSpacetime>
 struct GeodesicEquation {
@@ -137,6 +146,8 @@ BeamVars scale_column_positions(BeamVars state, const double factor) {
 // RHS of the light beam (Y, W_1, W_2), called by ODE integrator. The state is
 // scaled such that the position blocks of the columns are X_A / L_*, which
 // sets componentwise error scales.
+// The center and four stencil sides retain separate search orders through
+// stages and retries. A central restart constructs a new ordinary RHS.
 template <typename BackgroundSpacetime>
 struct LightBeamEquation {
   void operator()(const BeamVars& scaled_state, BeamVars& dt_scaled_state,
@@ -162,9 +173,17 @@ struct LightBeamEquation {
       for (size_t r = 0; r < num_vars; ++r) {
         gsl::at(column, r) = gsl::at(state, (a + 1) * num_vars + r);
       }
-      const auto column_rates = numerical_column_rates(
-          *background_spacetime, center, column, time, stencil,
-          make_not_null(&gsl::at(side_block_orders, a)));
+      std::optional<Vars> column_rates{};
+      try {
+        column_rates = numerical_column_rates(
+            *background_spacetime, center, column, time, stencil,
+            make_not_null(&gsl::at(side_block_orders, a)));
+      } catch (const std::runtime_error& e) {
+        if (not RayTracer_detail::is_recoverable(e)) {
+          throw;
+        }
+        throw BeamSideUnavailable{};
+      }
       if (not column_rates.has_value()) {
         throw BeamSideUnavailable{};
       }

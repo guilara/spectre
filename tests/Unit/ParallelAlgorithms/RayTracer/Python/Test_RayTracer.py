@@ -40,6 +40,21 @@ class TestRayTracer(unittest.TestCase):
             integration_time=500.0,
         )
 
+    def test_empty_history(self):
+        camera = self.make_camera(PerspectiveProjection(opening_angle=[30, 30]))
+        for count in (0, 2, 5):
+            rows, statuses = trace_frame(
+                Minkowski(),
+                camera,
+                rank=0,
+                num_ranks=10,
+                num_output_steps=count,
+            )
+            self.assertEqual(rows.shape, (0, 7))
+            self.assertEqual(statuses.shape, (0,))
+        with self.assertRaisesRegex(ValueError, "history"):
+            trace_frame(Minkowski(), camera, num_ranks=10, num_output_steps=1)
+
     def test_initialize(self):
         initialize()
         self.assertTrue(is_initialized())

@@ -12,6 +12,8 @@
 #include "ParallelAlgorithms/RayTracer/ScreenSession.hpp"
 #include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/Minkowski.hpp"
 
+#include "FailureBackground.hpp"
+
 namespace ray_tracing::screen {
 namespace {
 using namespace detail;
@@ -82,6 +84,25 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.ScreenSession",
   CHECK(answers[0].visibility == Visibility::Sky);
   CHECK(answers[0].direction == answers[2].direction);
   CHECK(answers[1].direction == approved);
+  test::FailureBackground bg{};
+  TraceSession failing(
+      bg, camera, 0, {},
+      LightBeamOptions{.target_radius = 20., .length_scale = 20.});
+  const Geometry synthetic{false, 8, 8, .5, failing.beam_key(), true};
+  const auto repeated = fallback(
+      synthetic.scene, {100, 101, 100}, {{4.5, 3.5}, {3.5, 4.5}, {4.5, 3.5}},
+      {Decision::Missing, Decision::Sky, Decision::Missing});
+  *bg.fault = test::Fault::All;
+  const auto unavailable = resolve(synthetic, failing, repeated, answers, {});
+  CHECK(unavailable[0].visibility == Visibility::Unknown);
+  CHECK(unavailable[2].visibility == Visibility::Unknown);
+  CHECK(unavailable[1].direction == approved);
+  CHECK(bg.starts->load() == 1);
+  *bg.fault = test::Fault::None;
+  const auto restored = resolve(synthetic, failing, repeated, unavailable, {});
+  CHECK(restored[0].visibility == Visibility::Sky);
+  CHECK(restored[0].direction == answers[0].direction);
+  CHECK(restored[2].direction == answers[2].direction);
   auto mismatched = g;
   mismatched.focal = 1.;
   CHECK_THROWS_AS(camera_sample(mismatched, session, {4., 4.}, 100),

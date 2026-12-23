@@ -6,10 +6,10 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
-#include <exception>
 #include <limits>
 #include <optional>
 #include <ostream>
+#include <stdexcept>
 #include <vector>
 
 #include "DataStructures/Tensor/Tensor.hpp"
@@ -17,10 +17,9 @@
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/Factory.hpp"
 #include "ParallelAlgorithms/RayTracer/IntegrateRay.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/Camera.hpp"
-#include "Utilities/CallWithDynamicType.hpp"
+#include "ParallelAlgorithms/RayTracer/TraceBatch.hpp"
 #include "Utilities/ErrorHandling/Error.hpp"
 #include "Utilities/Gsl.hpp"
-#include "Utilities/Kokkos/KokkosCore.hpp"
 #include "Utilities/Math.hpp"
 #include "Utilities/StdArrayHelpers.hpp"
 
@@ -67,11 +66,15 @@ std::vector<ReferenceBeam> trace_reference_beams(
     const gsl::not_null<Camera*> camera_ptr, const size_t frame,
     const std::vector<std::array<double, 2>>& pixel_indices,
     const TraceOptions& options, const BeamOptions& beam_options) {
-  if (not(beam_options.target_radius > 0.0)) {
+  RayTracer_detail::validate_options(options);
+  RayTracer_detail::validate_crossing(*camera_ptr, frame, beam_options);
+  if (not(beam_options.target_radius > 0.0) or
+      not std::isfinite(beam_options.target_radius)) {
     ERROR("The target radius of the reference beams must be positive, but is "
           << beam_options.target_radius << ".");
   }
-  if (not(beam_options.angular_step > 0.0)) {
+  if (not(beam_options.angular_step > 0.0) or
+      not std::isfinite(beam_options.angular_step)) {
     ERROR("The angular step of the reference beams must be positive, but is "
           << beam_options.angular_step << ".");
   }
@@ -97,6 +100,10 @@ std::vector<ReferenceBeam> trace_reference_beams(
   std::vector<std::array<std::array<double, 3>, rays_per_beam>>
       launch_directions(num_beams);
   for (size_t p = 0; p < num_beams; ++p) {
+    if (not std::isfinite(pixel_indices[p][0]) or
+        not std::isfinite(pixel_indices[p][1])) {
+      throw std::invalid_argument("Non-finite beam pixel");
+    }
     auto& beam = beams[p];
     beam.crossing_times = {{nan, nan, nan, nan, nan}};
     beam.crossing_position = {{nan, nan, nan}};
@@ -128,42 +135,42 @@ std::vector<ReferenceBeam> trace_reference_beams(
   std::vector<CrossingSearch> searches(num_rays);
   const double start_time = camera.time();
   const double integration_time = -camera.integration_time();
-  const Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace,
-                            Kokkos::Schedule<Kokkos::Dynamic>,
-                            Kokkos::IndexType<size_t>>
-      policy{0, num_rays};
-  call_with_dynamic_type<void, all_background_spacetimes>(
-      &background_spacetime,
-      [&](const auto* const background_spacetime_derived) {
-        Kokkos::parallel_for(
-            "Trace reference beams", policy, [&](const size_t r) {
+  RayTracer_detail::with_scene<all_background_spacetimes>(
+      background_spacetime, [&](const auto& derived_background) {
+        RayTracer_detail::trace_on_host(
+            "Trace reference beams", num_rays, [&](const size_t r) {
               const size_t p = r / rays_per_beam;
               if (beams[p].status == BeamStatus::DegeneratePole) {
                 return;
               }
-              const auto momentum = camera.launch_momentum(
-                  gsl::at(launch_directions[p], r % rays_per_beam));
-              const auto& position = camera.position();
-              ray_states[r] = {{get<0>(position), get<1>(position),
-                                get<2>(position), get<0>(momentum),
-                                get<1>(momentum), get<2>(momentum), 0.0}};
-              searches[r].radius = beam_options.target_radius;
-              searches[r].grazing_tolerance = beam_options.grazing_tolerance;
-              searches[r].num_samples = beam_options.num_crossing_samples;
+              const char* stage = "Launching";
               try {
+                const auto momentum = camera.launch_momentum(
+                    gsl::at(launch_directions[p], r % rays_per_beam));
+                const auto& position = camera.position();
+                ray_states[r] = {{get<0>(position), get<1>(position),
+                                  get<2>(position), get<0>(momentum),
+                                  get<1>(momentum), get<2>(momentum), 0.0}};
+                searches[r].radius = beam_options.target_radius;
+                searches[r].grazing_tolerance = beam_options.grazing_tolerance;
+                searches[r].num_samples = beam_options.num_crossing_samples;
+                stage = "Integrating";
                 ray_statuses[r] = integrate_ray(
                     make_not_null(&ray_states[r]), start_time, integration_time,
-                    *background_spacetime_derived, ray_options, std::nullopt, 0,
+                    derived_background, ray_options, std::nullopt, 0,
                     std::optional{make_not_null(&searches[r])});
               } catch (const BackgroundUnavailable& /*e*/) {
                 ray_statuses[r] = RayStatus::OutsideBackground;
-              } catch (const std::exception& e) {
+              } catch (const std::runtime_error& e) {
+                if (not RayTracer_detail::is_recoverable(e)) {
+                  throw;
+                }
                 ray_statuses[r] = RayStatus::Failed;
                 if (options.verbosity >= ::Verbosity::Quiet) {
                   Parallel::printf(
-                      "Integrating reference ray %zu of beam %zu "
+                      "%s reference ray %zu of beam %zu "
                       "failed: %s\n",
-                      r % rays_per_beam, p, e.what());
+                      stage, r % rays_per_beam, p, e.what());
                 }
               }
               // A ray that was stopped by another condition did not cross

@@ -21,6 +21,8 @@
 #include "Utilities/Gsl.hpp"
 #include "Utilities/StdArrayHelpers.hpp"
 
+#include "FailureBackground.hpp"
+
 namespace ray_tracing {
 namespace {
 
@@ -161,6 +163,46 @@ void test_capture() {
   CHECK_FALSE(rays[0].crossed);
   CHECK(std::isnan(rays[0].crossing_time));
   CHECK(std::isnan(rays[0].sky_direction[0]));
+}
+
+SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.WorkerFailures.Rays",
+                  "[Unit][ParallelAlgorithms]") {
+  test::FailureBackground background{};
+  Camera camera{{0., 0., 0.},
+                {1., 0., 0.},
+                {0., 0., 1.},
+                PerspectiveProjection{{60., 60.}},
+                {3, 3},
+                true,
+                0.,
+                0.,
+                1,
+                100.};
+  const auto run = [&]() {
+    return trace_reference_rays(
+        make_not_null(&background), make_not_null(&camera), 0,
+        {{3, {}, 0}, {4, {}, 1}, {5, {}, 2}}, {},
+        LightBeamOptions{.target_radius = 20., .length_scale = 1.});
+  };
+  for (auto failure : {test::Fault::Missing, test::Fault::Integration}) {
+    *background.fault = failure;
+    const auto rays = run();
+    CHECK(rays[1].ray_status == (failure == test::Fault::Missing
+                                     ? RayStatus::OutsideBackground
+                                     : RayStatus::Failed));
+    CHECK_FALSE(rays[1].crossed);
+    CHECK_FALSE(rays[1].ambiguous);
+    CHECK_FALSE(rays[1].grazing);
+    CHECK(std::isnan(rays[1].crossing_time));
+    CHECK(std::isnan(rays[1].crossing_state[0]));
+    CHECK(std::isnan(rays[1].sky_direction[0]));
+    CHECK(rays[0].crossed);
+    CHECK(rays[2].crossing_time == approx(-20.));
+  }
+  *background.fault = test::Fault::Allocation;
+  CHECK_THROWS_AS(run(), std::bad_alloc);
+  *background.fault = test::Fault::Invariant;
+  CHECK_THROWS_AS(run(), std::overflow_error);
 }
 
 }  // namespace

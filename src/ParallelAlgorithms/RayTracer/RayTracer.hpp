@@ -158,7 +158,9 @@ std::pair<size_t, size_t> partition_ranks(size_t total_num_rays, size_t rank,
  * correctly on input: (num_rays)
  * \param ray_traces The state of each ray at the output steps. Unused if
  * `options.num_output_steps` is 0. Must be sized correctly on input:
- * (num_rays, num_output_steps, num_vars)
+ * (num_rays, num_output_steps, num_vars). Recording requires an engaged
+ * view even on empty ranks. A failed launch or integration has NaN state
+ * and history. Unreached samples of a stopped ray are NaN.
  * \param background_spacetime_ptr Background that defines the spacetime
  * geometry.
  * \param ray_source_ptr Ray source that emits the rays to be traced.

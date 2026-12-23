@@ -4,6 +4,8 @@
 #include "Framework/TestingFramework.hpp"
 
 #include <array>
+#include <boost/numeric/odeint/util/odeint_error.hpp>
+#include <stdexcept>
 #include <vector>
 
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/WrappedGr.hpp"
@@ -15,6 +17,9 @@ namespace {
 SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.IntegrateRay",
                   "[Unit][ParallelAlgorithms]") {
   const WrappedGr<gr::Solutions::Minkowski<3>> flat{};
+  CHECK(is_recoverable(std::runtime_error("local")));
+  CHECK(is_recoverable(boost::numeric::odeint::step_adjustment_error("step")));
+  CHECK_FALSE(is_recoverable(std::overflow_error("invariant")));
   const Vars state{2., -3., 4., .6, -.8, 0., 17.};
   std::vector<size_t> order{};
   const auto rhs = geodesic_rhs(flat, state, 1., make_not_null(&order));

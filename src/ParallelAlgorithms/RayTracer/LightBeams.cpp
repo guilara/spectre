@@ -10,7 +10,7 @@
 #include <limits>
 #include <optional>
 #include <ostream>
-#include <typeinfo>
+#include <stdexcept>
 #include <vector>
 
 #include "DataStructures/DataBox/Prefixes.hpp"
@@ -23,9 +23,7 @@
 #include "PointwiseFunctions/GeneralRelativity/Tags.hpp"
 #include "Utilities/ErrorHandling/Error.hpp"
 #include "Utilities/Gsl.hpp"
-#include "Utilities/Kokkos/KokkosCore.hpp"
 #include "Utilities/StdArrayHelpers.hpp"
-#include "Utilities/TMPL.hpp"
 
 namespace ray_tracing {
 
@@ -51,24 +49,6 @@ std::ostream& operator<<(std::ostream& os, const LightBeamStatus status) {
 namespace {
 using RayTracer_detail::BeamVars;
 using RayTracer_detail::Vars;
-
-// Call `callable` with the background spacetime cast to its derived type if it
-// is one of the `all_background_spacetimes`, and with the base class otherwise
-template <typename Callable>
-void call_with_background(const BackgroundSpacetime& background_spacetime,
-                          const Callable& callable) {
-  bool dispatched = false;
-  tmpl::for_each<all_background_spacetimes>([&](auto background_type_v) {
-    using Derived = tmpl::type_from<decltype(background_type_v)>;
-    if (not dispatched and typeid(background_spacetime) == typeid(Derived)) {
-      dispatched = true;
-      callable(static_cast<const Derived&>(background_spacetime));
-    }
-  });
-  if (not dispatched) {
-    callable(background_spacetime);
-  }
-}
 
 std::array<double, 3> block(const std::array<double, 7>& entries,
                             const size_t offset) {
@@ -178,15 +158,23 @@ std::vector<LightBeam> trace_light_beams(
     const gsl::not_null<Camera*> camera_ptr, const size_t frame,
     const std::vector<std::array<double, 2>>& pixel_indices,
     const TraceOptions& options, const LightBeamOptions& beam_options) {
-  if (not(beam_options.target_radius > 0.0)) {
+  RayTracer_detail::validate_options(options);
+  RayTracer_detail::validate_crossing(*camera_ptr, frame, beam_options);
+  if (not(beam_options.target_radius > 0.0) or
+      not std::isfinite(beam_options.target_radius)) {
     ERROR("The target radius of the light beams must be positive, but is "
           << beam_options.target_radius << ".");
   }
-  if (not(beam_options.length_scale > 0.0)) {
+  if (beam_options.max_stencil_retries == std::numeric_limits<size_t>::max()) {
+    throw std::invalid_argument("Invalid stencil retry count");
+  }
+  if (not(beam_options.length_scale > 0.0) or
+      not std::isfinite(beam_options.length_scale)) {
     ERROR("The length scale of the light beams must be positive, but is "
           << beam_options.length_scale << ".");
   }
-  if (not(beam_options.stencil_scale > 0.0)) {
+  if (not(beam_options.stencil_scale > 0.0) or
+      not std::isfinite(beam_options.stencil_scale)) {
     ERROR("The stencil scale of the light beams must be positive, but is "
           << beam_options.stencil_scale << ".");
   }
@@ -227,6 +215,10 @@ void RayTracer_detail::trace_initialized_beams(
   launch_states.resize(num_beams);
   const auto& camera_position = camera.position();
   for (size_t p = 0; p < num_beams; ++p) {
+    if (not std::isfinite(pixel_indices[p][0]) or
+        not std::isfinite(pixel_indices[p][1])) {
+      throw std::invalid_argument("Non-finite beam pixel");
+    }
     auto& beam = beams[p];
     beam.crossing_state = nan_7;
     beam.columns = {{nan_7, nan_7}};
@@ -260,78 +252,101 @@ void RayTracer_detail::trace_initialized_beams(
 
   const double start_time = camera.time();
   const double integration_time = -camera.integration_time();
-  const Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace,
-                            Kokkos::Schedule<Kokkos::Dynamic>,
-                            Kokkos::IndexType<size_t>>
-      policy{0, num_beams};
-  call_with_background(
+  with_scene<all_background_spacetimes>(
       background_spacetime, [&](const auto& derived_background) {
-        Kokkos::parallel_for("Trace light beams", policy, [&](const size_t p) {
-          auto& beam = beams[p];
-          if (beam.status == LightBeamStatus::DegeneratePole) {
-            return;
-          }
-          const auto make_search = [&beam_options]() {
-            CrossingSearch search{};
-            search.radius = beam_options.target_radius;
-            search.grazing_tolerance = beam_options.grazing_tolerance;
-            search.num_samples = beam_options.num_crossing_samples;
-            return search;
-          };
-          const auto report_failure = [&options, &p](const std::exception& e) {
-            if (options.verbosity >= ::Verbosity::Quiet) {
-              Parallel::printf("Integrating light beam %zu failed: %s\n", p,
-                               e.what());
-            }
-          };
-          BeamVars state = launch_states[p];
-          auto search = make_search();
-          RayStatus ray_status = RayStatus::Failed;
-          bool side_unavailable = false;
-          try {
-            ray_status = integrate_light_beam(make_not_null(&state), start_time,
-                                              integration_time,
-                                              derived_background, ray_options,
-                                              stencil, make_not_null(&search));
-          } catch (const BackgroundUnavailable& /*e*/) {
-            // The central ray left the background
-            ray_status = RayStatus::OutsideBackground;
-          } catch (const BeamSideUnavailable& /*e*/) {
-            side_unavailable = true;
-          } catch (const std::exception& e) {
-            ray_status = RayStatus::Failed;
-            report_failure(e);
-          }
-          if (side_unavailable) {
-            // Restart the central ray alone, so only the beam is unavailable
-            Vars center{};
-            for (size_t r = 0; r < num_vars; ++r) {
-              gsl::at(center, r) = gsl::at(launch_states[p], r);
-            }
-            search = make_search();
-            try {
-              ray_status = integrate_ray(make_not_null(&center), start_time,
-                                         integration_time, derived_background,
-                                         ray_options, std::nullopt, 0,
-                                         std::optional{make_not_null(&search)});
-            } catch (const BackgroundUnavailable& /*e*/) {
-              ray_status = RayStatus::OutsideBackground;
-            } catch (const std::exception& e) {
-              ray_status = RayStatus::Failed;
-              report_failure(e);
-            }
-            for (size_t r = 0; r < num_vars; ++r) {
-              gsl::at(state, r) = gsl::at(center, r);
-            }
-          }
-          // A ray that was stopped by another condition did not cross
-          if (ray_status != RayStatus::Escaped) {
-            search.time = std::nullopt;
-          }
-          beam.ray_status = ray_status;
-          read_out(make_not_null(&beam), state, search, side_unavailable,
-                   derived_background);
-        });
+        RayTracer_detail::trace_on_host(
+            "Trace light beams", num_beams, [&](const size_t p) {
+              auto& beam = beams[p];
+              if (beam.status == LightBeamStatus::DegeneratePole) {
+                return;
+              }
+              const auto make_search = [&beam_options]() {
+                CrossingSearch search{};
+                search.radius = beam_options.target_radius;
+                search.grazing_tolerance = beam_options.grazing_tolerance;
+                search.num_samples = beam_options.num_crossing_samples;
+                return search;
+              };
+              const auto report_failure = [&options,
+                                           &p](const std::exception& e) {
+                if (options.verbosity >= ::Verbosity::Quiet) {
+                  Parallel::printf("Integrating light beam %zu failed: %s\n", p,
+                                   e.what());
+                }
+              };
+              BeamVars state = launch_states[p];
+              auto search = make_search();
+              RayStatus ray_status = RayStatus::Failed;
+              bool side_unavailable = false;
+              try {
+                ray_status = integrate_light_beam(
+                    make_not_null(&state), start_time, integration_time,
+                    derived_background, ray_options, stencil,
+                    make_not_null(&search));
+              } catch (const BackgroundUnavailable& /*e*/) {
+                // The central ray left the background
+                ray_status = RayStatus::OutsideBackground;
+              } catch (const BeamSideUnavailable& /*e*/) {
+                side_unavailable = true;
+              } catch (const std::runtime_error& e) {
+                if (not RayTracer_detail::is_recoverable(e)) {
+                  throw;
+                }
+                ray_status = RayStatus::Failed;
+                report_failure(e);
+              }
+              if (side_unavailable) {
+                // Restart the central ray alone, so only the beam is
+                // unavailable
+                Vars center{};
+                for (size_t r = 0; r < num_vars; ++r) {
+                  gsl::at(center, r) = gsl::at(launch_states[p], r);
+                }
+                search = make_search();
+                try {
+                  ray_status = integrate_ray(
+                      make_not_null(&center), start_time, integration_time,
+                      derived_background, ray_options, std::nullopt, 0,
+                      std::optional{make_not_null(&search)});
+                } catch (const BackgroundUnavailable& /*e*/) {
+                  ray_status = RayStatus::OutsideBackground;
+                } catch (const std::runtime_error& e) {
+                  if (not RayTracer_detail::is_recoverable(e)) {
+                    throw;
+                  }
+                  ray_status = RayStatus::Failed;
+                  report_failure(e);
+                }
+                for (size_t r = 0; r < num_vars; ++r) {
+                  gsl::at(state, r) = gsl::at(center, r);
+                }
+              }
+              // A ray that was stopped by another condition did not cross
+              if (ray_status != RayStatus::Escaped) {
+                search.time = std::nullopt;
+              }
+              beam.ray_status = ray_status;
+              try {
+                read_out(make_not_null(&beam), state, search, side_unavailable,
+                         derived_background);
+              } catch (const std::runtime_error& e) {
+                if (not RayTracer_detail::is_recoverable(e)) {
+                  throw;
+                }
+                // The center is complete before either derivative query.
+                beam.columns = {{nan_7, nan_7}};
+                beam.sphere_columns = {{nan_7, nan_7}};
+                beam.sky_jacobian = {{nan_3, nan_3}};
+                beam.null_constraint = {{nan, nan}};
+                beam.status = search.ambiguous ? LightBeamStatus::Ambiguous
+                              : search.grazing ? LightBeamStatus::Grazing
+                                               : LightBeamStatus::Unavailable;
+                if (options.verbosity >= ::Verbosity::Quiet) {
+                  Parallel::printf("Reading light beam %zu failed: %s\n", p,
+                                   e.what());
+                }
+              }
+            });
       });
 }
 
