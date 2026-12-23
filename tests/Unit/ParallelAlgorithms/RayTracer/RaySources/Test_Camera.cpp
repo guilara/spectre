@@ -6,6 +6,8 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <variant>
@@ -709,6 +711,28 @@ void test_screen_direction() {
 
 SPECTRE_TEST_CASE("Unit.RayTracer.RaySources.Camera",
                   "[Unit][ParallelAlgorithms]") {
+  const auto count = [](size_t width, size_t height, bool upper) {
+    return Camera{{0., 0., 0.},
+                  {1., 0., 0.},
+                  {0., 0., 1.},
+                  PerspectiveProjection{{60., 60.}},
+                  {width, height},
+                  true,
+                  0.,
+                  0.,
+                  1,
+                  100.,
+                  upper}
+        .num_rays(0);
+  };
+  const size_t maximum = std::numeric_limits<size_t>::max();
+  CHECK(count(1, maximum, true) == maximum / 2 + 1);
+  CHECK(count(1, maximum, false) == maximum);
+  CHECK(count(3, 5, true) == 9);
+  CHECK(count(3, 4, true) == 6);
+  CHECK_THROWS_AS(count(0, 1, false), std::invalid_argument);
+  CHECK_THROWS_AS(count(2, maximum, true), std::overflow_error);
+  CHECK_THROWS_AS(count(1ULL << 32, 1ULL << 32, false), std::overflow_error);
   test_projection_options();
   test_perspective_flat();
   test_orthographic_flat();

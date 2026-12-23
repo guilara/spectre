@@ -56,6 +56,7 @@ Example:
 """
 
 import hashlib
+import re as _re
 from pathlib import Path
 from typing import Dict, Iterable, Optional, Tuple, Union
 
@@ -163,10 +164,86 @@ def cache_key(metadata: Dict) -> str:
     return "".join(f"{key}={entries[key]}\n" for key in sorted(entries))
 
 
+def _indices(values, field, maximum=2**53 - 1):
+    """Check before promotion, including mixed Python integers and floats."""
+    data = np.asarray(
+        values, dtype=None if isinstance(values, np.ndarray) else object
+    )
+    if data.dtype.kind in "iu":
+        valid = (data >= 0) & (data <= maximum)
+    elif data.dtype.kind == "f":
+        valid = (
+            np.isfinite(data)
+            & (data >= 0)
+            & (data < maximum + 1)
+            & (data == np.floor(data))
+        )
+    else:
+        valid = np.array(
+            [
+                isinstance(x, (int, float, np.integer, np.floating))
+                and not isinstance(x, (bool, np.bool_))
+                and (isinstance(x, (int, np.integer)) or np.isfinite(x))
+                and int(x) == x
+                and 0 <= int(x) <= maximum
+                for x in data.flat
+            ],
+            dtype=bool,
+        ).reshape(data.shape)
+    if not np.all(valid):
+        bad = data[~valid].flat[0]
+        raise ValueError(
+            f"{field}={bad!r} must hold integer indices in [0, {maximum + 1})"
+        )
+    return data.astype(np.uint64, copy=False)
+
+
 def cache_reusable(metadata: Dict) -> bool:
-    """Whether the metadata identify the background and configuration
-    specifically enough to reuse cached beams (`CacheReusable` is 1)."""
-    return metadata.get("CacheReusable") == 1
+    """Authorize identified analytic geometry only, with a consistent key."""
+    if metadata.get("CacheReusable") != 1 or (
+        "CacheKey" in metadata and metadata["CacheKey"] != cache_key(metadata)
+    ):
+        return False
+    name = metadata.get("Background")
+    kind = metadata.get("BackgroundType")
+    if not isinstance(name, str):
+        return False
+    if name == "Minkowski":
+        # The in-memory flat-space oracle predates BackgroundType.
+        if kind is None:
+            return (
+                "ResolutionRight" in metadata
+                and "CameraPositionX" not in metadata
+            )
+        return bool(
+            _re.fullmatch(
+                r"ray_tracing::WrappedGr<gr::Solutions::"
+                r"Minkowski<3(?:ul|ull|u)?> ?>",
+                str(kind),
+            )
+        )
+    if kind != "ray_tracing::WrappedGr<gr::Solutions::KerrSchild>":
+        return False
+    number = r"([-+0-9.eE]+)"
+    vector = r"\[" + ",".join([number] * 3) + r"\]"
+    match = _re.fullmatch(
+        rf"KerrSchild\(Mass={number},Spin={vector},Center={vector}\)", name
+    )
+    if not match:
+        return False
+    try:
+        params = np.array(match.groups(), dtype=float)
+        boost = [metadata["BackgroundBoost" + axis] for axis in "XYZ"]
+    except (KeyError, ValueError):
+        return False
+    return bool(
+        np.all(np.isfinite(params))
+        and params[0] > 0
+        and all(
+            isinstance(b, (float, int, np.number)) and abs(b) < 1 for b in boost
+        )
+        and sum(b * b for b in boost) < 1
+    )
 
 
 def fingerprint(metadata: Dict) -> Optional[str]:
@@ -243,15 +320,18 @@ def lookup_samples(
         raise ValueError(
             "Cache reuse is unavailable for these beams: the background "
             f"'{metadata.get('Background')}' isn't identified specifically. "
-            "Trace with a 'background_id' that describes the data."
+            "Regenerate with a verifiable analytic background."
         )
     if (
         expected_fingerprint is not None
         and expected_fingerprint != cached_fingerprint
     ):
         raise ValueError("The cached beams have a different fingerprint.")
-    ray_indices = np.asarray(ray_indices, dtype=np.uint64).reshape(-1)
-    sample_ids = np.asarray(sample_ids, dtype=np.uint64).reshape(-1)
+    for name in ("RayIndex", "SampleId"):
+        _indices(arrays[name], name)
+    _check_unique_keys(arrays)
+    ray_indices = _indices(ray_indices, "RayIndex").reshape(-1)
+    sample_ids = _indices(sample_ids, "SampleId").reshape(-1)
     pixel_offsets = np.asarray(pixel_offsets, dtype=float).reshape(-1, 2)
     if not (len(ray_indices) == len(sample_ids) == len(pixel_offsets)):
         raise ValueError(
@@ -305,7 +385,9 @@ def _rows_to_arrays(rows: np.ndarray) -> Dict[str, np.ndarray]:
                 raise ValueError(f"Invalid boolean column {name}.")
             arrays[name] = values != 0.0
         else:
-            if np.issubdtype(dtype, np.integer):
+            if name in ("RayIndex", "SampleId"):
+                _indices(values, "Invalid integer column " + name)
+            elif np.issubdtype(dtype, np.integer):
                 if not np.all(
                     np.isfinite(values)
                     & (values >= 0)
@@ -340,6 +422,10 @@ def _read_table(h5file: h5py.File, subfile_name: str):
         for key, value in dataset.attrs.items()
         if key != "Legend" and not key.endswith(".ver")
     }
+    if dataset.dtype.kind != "f" or dataset.dtype.itemsize != 8:
+        raise ValueError("Expected float64 beam table")
+    if dataset.ndim != 2 or dataset.shape[1] != len(LEGEND):
+        raise ValueError("Invalid beam table shape")
     rows = np.asarray(dataset[()], dtype=float).reshape(-1, len(LEGEND))
     return rows, metadata
 
@@ -376,6 +462,8 @@ def validate(
     tolerances scaled by max(1, |S_A|) or max(1, |S_1|^2 |S_2|^2), so they
     stay meaningful near singular maps where det J vanishes.
     """
+    for field in ("RayIndex", "SampleId"):
+        _indices(arrays[field], field, int(np.iinfo(np.uintp).max))
     if not np.all(np.isfinite(arrays["PixelOffset"])):
         raise ValueError("Non-finite pixel offsets.")
     _check_unique_keys(arrays)
@@ -518,15 +606,46 @@ def read_beams(
             raise ValueError(
                 f"The CacheKey in '{h5file_name}' disagrees with its metadata."
             )
+        for key in (
+            "Frame",
+            "ResolutionRight",
+            "ResolutionDown",
+            "NumRays",
+            "NumCrossingSamples",
+            "MaxStencilRetries",
+        ):
+            if key in file_metadata:
+                _indices(file_metadata[key], key)
+        if (
+            "ResolutionRight" in file_metadata
+            and "ResolutionDown" in file_metadata
+        ):
+            width, height = (
+                int(file_metadata["Resolution" + axis])
+                for axis in ("Right", "Down")
+            )
+            if file_metadata.get("OnlyUpperHalf", 0) == 1:
+                height = (height + 1) // 2
+            if (
+                not width
+                or not height
+                or width * height != file_metadata.get("NumRays")
+            ):
+                raise ValueError("Inconsistent resolution and NumRays")
+        if file_metadata.get("Frame", frame) != frame:
+            raise ValueError("Inconsistent frame metadata")
         for key in ("Rank", "Batch", "NumRanks", "NumSamples"):
             value = file_metadata.get(key)
             if not (
                 isinstance(value, (int, float))
                 and np.isfinite(value)
-                and value >= 0
+                and 0 <= value < 2**53
                 and value == int(value)
             ):
-                raise ValueError(f"Invalid {key} in '{h5file_name}'.")
+                raise ValueError(
+                    f"Invalid {key}={value}, expected integer in [0, 2^53) in"
+                    f" '{h5file_name}'."
+                )
         if file_metadata["Rank"] >= file_metadata["NumRanks"]:
             raise ValueError(f"Rank out of range in '{h5file_name}'.")
         rank = int(file_metadata.pop("Rank"))
@@ -542,6 +661,10 @@ def read_beams(
     if metadata is None:
         raise ValueError("No beam files given.")
 
+    if len(batches) > 1 and not cache_reusable(metadata):
+        raise ValueError(
+            "Cannot combine batches without verified background identity"
+        )
     all_rows = []
     num_ranks_per_batch = set()
     for batch, tables in sorted(batches.items()):
@@ -562,6 +685,8 @@ def read_beams(
                 f"Ranks repeat across the files of batch {batch}: "
                 f"{sorted(ranks)}."
             )
+        if num_ranks > len(ranks) + 1024:
+            raise ValueError(f"Missing {num_ranks-len(ranks)} ranks")
         missing_ranks = sorted(set(range(num_ranks)) - set(ranks))
         if missing_ranks:
             raise ValueError(
@@ -587,4 +712,6 @@ def read_beams(
     arrays = sort_by_key(_rows_to_arrays(rows))
     if check:
         validate(arrays, metadata, tolerance=tolerance)
+    else:
+        _check_unique_keys(arrays)
     return arrays, metadata

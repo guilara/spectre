@@ -10,6 +10,7 @@
 #include <memory>
 #include <pup.h>
 #include <pup_stl.h>
+#include <stdexcept>
 #include <utility>
 #include <variant>
 
@@ -53,13 +54,15 @@ SphericalProjection::SphericalProjection(
     const std::array<double, 2> angular_extent_in,
     const Options::Context& context)
     : angular_extent(angular_extent_in) {
-  if (angular_extent[0] <= 0.0 or angular_extent[0] > 360.0) {
+  if (not std::isfinite(angular_extent[0]) or angular_extent[0] <= 0.0 or
+      angular_extent[0] > 360.0) {
     PARSE_ERROR(context,
                 "The longitude extent must be in (0, 360] degrees, "
                 "but is "
                     << angular_extent[0] << ".");
   }
-  if (angular_extent[1] <= 0.0 or angular_extent[1] > 180.0) {
+  if (not std::isfinite(angular_extent[1]) or angular_extent[1] <= 0.0 or
+      angular_extent[1] > 180.0) {
     PARSE_ERROR(context,
                 "The latitude extent must be in (0, 180] degrees, "
                 "but is "
@@ -233,8 +236,15 @@ std::unique_ptr<RaySource> Camera::get_clone() const {
 }
 
 size_t Camera::num_rays(const size_t /*frame*/) const {
-  const size_t y_resolution =
-      only_upper_half_ ? (resolution_[1] + 1_st) / 2_st : resolution_[1];
+  const size_t y_resolution = only_upper_half_
+                                  ? resolution_[1] / 2 + resolution_[1] % 2
+                                  : resolution_[1];
+  if (resolution_[0] == 0 or y_resolution == 0) {
+    throw std::invalid_argument("Camera dimensions must be positive");
+  }
+  if (resolution_[0] > std::numeric_limits<size_t>::max() / y_resolution) {
+    throw std::overflow_error("Camera ray count exceeds size_t");
+  }
   return resolution_[0] * y_resolution;
 }
 

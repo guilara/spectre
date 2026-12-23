@@ -4,6 +4,7 @@
 #include "ParallelAlgorithms/RayTracer/RayTracer.hpp"
 
 #include <array>
+#include <boost/multiprecision/cpp_int.hpp>
 #include <limits>
 #include <optional>
 #include <ostream>
@@ -122,9 +123,16 @@ std::pair<size_t, size_t> partition_ranks(const size_t total_num_rays,
   if (rank >= num_ranks) {
     throw std::invalid_argument("Ray tracer rank out of range");
   }
-  // Partition the rays evenly across ranks
-  const size_t ray_index_start = total_num_rays * rank / num_ranks;
-  const size_t ray_index_end = total_num_rays * (rank + 1) / num_ranks;
+  // The historical endpoints are floors. Even the remainder times the
+  // rank can overflow size_t, so form the exact product in twice the width.
+  static_assert(std::numeric_limits<size_t>::digits <= 64);
+  const auto endpoint = [total_num_rays, num_ranks](const size_t boundary) {
+    return static_cast<size_t>(
+        boost::multiprecision::uint128_t{total_num_rays} * boundary /
+        num_ranks);
+  };
+  const size_t ray_index_start = endpoint(rank);
+  const size_t ray_index_end = endpoint(rank + 1);
   return {ray_index_start, ray_index_end - ray_index_start};
 }
 
@@ -155,6 +163,11 @@ void trace_frame(
   const auto [ray_index_start, num_rays_this_rank] =
       partition_ranks(ray_source.num_rays(frame), rank, num_ranks);
 
+  RayTracer_detail::checked_rows(num_rays_this_rank, num_output_steps);
+  if (output_file_name and results_subfile_name and num_rays_this_rank > 0) {
+    RayTracer_detail::table_index(ray_index_start + (num_rays_this_rank - 1),
+                                  "RayIndex");
+  }
   // Check size of output arrays
   if (ray_results.extent(0) != num_rays_this_rank or
       ray_statuses.extent(0) != num_rays_this_rank) {
@@ -252,8 +265,14 @@ void trace_frames(
     }
     timer.reset();
     // Resize output arrays if needed
-    const size_t num_rays_this_rank =
-        partition_ranks(ray_source.num_rays(frame), rank, num_ranks).second;
+    const auto [start, num_rays_this_rank] =
+        partition_ranks(ray_source.num_rays(frame), rank, num_ranks);
+    if (output_file_name and num_rays_this_rank > 0) {
+      RayTracer_detail::table_index(start + (num_rays_this_rank - 1),
+                                    "RayIndex");
+    }
+    RayTracer_detail::checked_rows(num_rays_this_rank,
+                                   options.num_output_steps);
     if (ray_results.extent(0) != num_rays_this_rank or
         ray_statuses.extent(0) != num_rays_this_rank) {
       ray_results = RayResults("RayResults", num_rays_this_rank);

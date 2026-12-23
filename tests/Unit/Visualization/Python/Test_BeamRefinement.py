@@ -743,27 +743,29 @@ class TestBeamRefinement(unittest.TestCase):
                 execute_plan(plan, baseline, lambda: tracer, self.path(entry))
             self.assertEqual(tracer.num_trace_calls, 0, entry)
             self.assertEqual(tracer.num_probes, 1, entry)
-        # Numerical data: the dataset version is part of the identity
+        # A label cannot establish immutable data, even with an unchanged path.
         numeric = {
             "Background": "NumericData(BBH,v3)",
             "BackgroundType": "NumericData",
         }
         _, _, numeric_files = self.fresh(
-            "Numeric", 1, tracer=FakeTracer(overrides=numeric)
+            "Numeric", 0, tracer=FakeTracer(overrides=numeric)
         )
         numeric_baseline = load_beams(numeric_files)
         numeric_plan = plan_refinement(numeric_baseline)
         tracer = FakeTracer(
             overrides=dict(numeric, Background="NumericData(BBH,v4)")
         )
-        with self.assertRaisesRegex(ValueError, "v3"):
+        self.assertIsNone(numeric_plan.fingerprint)
+        self.assertFalse(os.path.exists(self.path("N")))
+        with self.assertRaisesRegex(ValueError, "fingerprint"):
             execute_plan(
                 numeric_plan, numeric_baseline, lambda: tracer, self.path("N")
             )
         self.assertEqual(tracer.num_trace_calls, 0)
         # Not reusable: replay works, plans don't execute
         _, _, opaque_files = self.fresh(
-            "Opaque", 1, tracer=FakeTracer(overrides={"CacheReusable": 0.0})
+            "Opaque", 0, tracer=FakeTracer(overrides={"CacheReusable": 0.0})
         )
         opaque = load_beams(opaque_files)
         render_beams(opaque.arrays, opaque.metadata, lambda x: np.ones(len(x)))
@@ -849,14 +851,28 @@ class TestBeamRefinement(unittest.TestCase):
             plan_refinement(BeamSet(partial, merged.metadata))
 
     def test_panorama_seam(self):
-        for extent, wraps in [((360.0, 90.0), True), ((337.5, 90.0), False)]:
+        for angle in (337.5, 359.0, 359.999, np.nextafter(360.0, 0.0), 360.0):
+            extent = (angle, 90.0)
+            wraps = angle == 360.0
             tracer = FakeTracer(
                 resolution=(16, 8),
                 projection="spherical",
                 extent=extent,
                 blob=(0.5, 4.5, 0.4),
             )
-            plan = plan_refinement(BeamSet(*tracer.trace(0)))
+            _, _, files = self.fresh(str(angle), 0, tracer)
+            plan = plan_refinement(load_beams(files))
+            request = self.path(f"Plan{angle}.h5")
+            write_plan(plan, request)
+            self.assertEqual(
+                read_plan(request).request_digest, plan.request_digest
+            )
+            if not wraps:
+                with h5py.File(request, "r+") as file:
+                    group = file[ref.REQUEST_GROUP]
+                    group.attrs["Rule"] = "legacy"
+                with self.assertRaisesRegex(ValueError, "panorama"):
+                    read_plan(request)
             columns = sorted({int(p) % 16 for p in plan.eligible_parents})
             if wraps:
                 self.assertEqual(columns, [0, 1, 2, 14, 15])
@@ -1016,6 +1032,32 @@ class TestBeamRefinement(unittest.TestCase):
         )
 
     def test_identity_validation(self):
+        self.assertEqual(
+            ref.partition_ranks(np.uint64(2**63), 1, 2), (2**62, 2**62)
+        )
+        for rank, count in ((-1, 2), (1, 1), (0, 0), (0.5, 2)):
+            with self.assertRaises(ValueError):
+                ref.partition_ranks(2, rank, count)
+        _, baseline, _ = self.fresh("Checks", 0)
+        plan = plan_refinement(baseline)
+        for bad in (2**53, 2**53 + 1, -1, 0.5, np.inf, np.nan):
+            with self.assertRaises(ValueError):
+                write_plan(
+                    dataclasses.replace(plan, batch=bad), self.path("Bad.h5")
+                )
+            self.assertFalse(os.path.exists(self.path("Bad.h5")))
+        for field in ("Frame", "Batch"):
+            changed = dict(baseline.metadata, **{field: 0.5})
+            with self.assertRaises(ValueError):
+                plan_refinement(BeamSet(baseline.arrays, changed))
+        prefix = self.path("StaleRank")
+        paths = batch_paths(prefix, plan.batch, 2)
+        execute_plan(plan, baseline, FakeTracer, prefix, 2, ranks=[1])
+        with h5py.File(paths.staged(1), "r+") as file:
+            file["Beams/Frame0.dat"].attrs.modify("Epoch", 1.0)
+        with self.assertRaisesRegex(ValueError, "stale"):
+            execute_plan(plan, baseline, never_called, prefix, 2)
+        self.assertFalse(os.path.exists(paths.staged(0)))
         pairs = np.array([[2.0, 5.0, -0.25, 0.0], [2.0, 7.0, 0.25, 0.0]])
         for column, value, message in [
             (2, np.nan, "non-finite"),

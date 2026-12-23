@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -134,6 +135,14 @@ void test_beam_request() {
   {
     INFO("Round trip of the request file");
     auto malformed = request;
+    malformed.batch = 1ULL << 53;
+    CHECK_THROWS_AS(write_beam_request(request_file, malformed),
+                    std::invalid_argument);
+    malformed = request;
+    malformed.samples.back().sample_id = (1ULL << 53) + 1;
+    CHECK_THROWS_AS(write_beam_request(request_file, malformed),
+                    std::invalid_argument);
+    malformed = request;
     malformed.baseline[0][0] = .5;
     CHECK_THROWS_WITH(write_beam_request(request_file, malformed),
                       Catch::Matchers::ContainsSubstring("RayIndex 0.5"));
@@ -245,6 +254,11 @@ void test_beam_request() {
     };
     CHECK_THROWS_WITH(check(request, {}),
                       Catch::Matchers::ContainsSubstring("No baseline files"));
+    auto panorama = live;
+    panorama.text["Projection"] = "Spherical(AngularExtent)";
+    panorama.numbers["ProjectionParameter0"] = 359.999;
+    CHECK_THROWS_WITH(check_beam_request(request, panorama, {baseline_file}),
+                      Catch::Matchers::ContainsSubstring("ExactLongitude"));
     auto wrong_key = request;
     wrong_key.cache_key += "UnknownSetting=7\n";
     CHECK_THROWS_WITH(check(wrong_key, {baseline_file}),

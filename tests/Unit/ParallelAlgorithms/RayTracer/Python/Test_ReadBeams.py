@@ -122,7 +122,39 @@ class TestReadBeams(unittest.TestCase):
         )
         self.assertFalse(beams.cache_reusable({}))
         self.assertIsNone(beams.fingerprint({}))
-        metadata = dict(CacheReusable=1, Mass=1.0, Spin=0.1)
+        self.assertFalse(beams.cache_reusable(dict(CacheReusable=1)))
+        metadata = dict(
+            CacheReusable=1,
+            Mass=1.0,
+            Spin=0.1,
+            Background="Minkowski",
+            BackgroundType=(
+                "ray_tracing::WrappedGr<gr::Solutions::Minkowski<3ul> >"
+            ),
+        )
+        kerr = dict(
+            metadata,
+            BackgroundType="ray_tracing::WrappedGr<gr::Solutions::KerrSchild>",
+            Background="KerrSchild(Mass=1,Spin=[0,0,0],Center=[0,0,0])",
+        )
+        self.assertIsNone(beams.fingerprint(kerr))
+        kerr.update(
+            BackgroundBoostX=0.0, BackgroundBoostY=0.0, BackgroundBoostZ=0.0
+        )
+        self.assertIsNotNone(beams.fingerprint(kerr))
+        self.assertIsNone(
+            beams.fingerprint(dict(kerr, BackgroundBoostZ=np.nan))
+        )
+        self.assertIsNone(
+            beams.fingerprint(dict(kerr, Background="KerrSchild(Mass=1)"))
+        )
+        for field in ("BackgroundBoostY", "CameraVelocityX", "Epoch"):
+            changed = dict(kerr, **{field: 0.125})
+            self.assertNotEqual(
+                beams.fingerprint(kerr), beams.fingerprint(changed)
+            )
+            changed["CacheKey"] = beams.cache_key(kerr)
+            self.assertIsNone(beams.fingerprint(changed))
         digest = beams.fingerprint(metadata)
         self.assertIsNotNone(digest)
         self.assertEqual(beams.fingerprint(dict(metadata, SkyFile="y")), digest)
@@ -137,6 +169,9 @@ class TestReadBeams(unittest.TestCase):
         npt.assert_equal(
             beams.lookup_samples(rows, metadata, *args, digest), [2, -1, 2]
         )
+        for invalid in (-1, 1.25, np.nan, np.inf, 2**53, 2**53 + 1, 2**64 - 1):
+            with self.assertRaisesRegex(ValueError, "SampleId"):
+                beams.lookup_samples(rows, metadata, [5], [invalid], [[0, 0]])
         with self.assertRaisesRegex(ValueError, "fingerprint"):
             beams.lookup_samples(rows, metadata, *args, "stale")
         with self.assertRaisesRegex(ValueError, "inconsistent offsets"):

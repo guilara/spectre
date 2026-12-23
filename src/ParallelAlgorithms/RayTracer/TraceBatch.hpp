@@ -10,6 +10,7 @@
 #include <exception>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <typeinfo>
 #include <vector>
 
@@ -21,6 +22,28 @@
 #include "Utilities/TMPL.hpp"
 
 namespace ray_tracing::RayTracer_detail {
+/// The beam and request tables share this half-open binary64 contract.
+inline double table_index(const size_t value, const std::string& field) {
+  if (value >= (1ULL << 53)) {
+    throw std::invalid_argument(field + "=" + std::to_string(value) +
+                                " must be in [0, 2^53)");
+  }
+  return static_cast<double>(value);
+}
+
+/// Check both the row stride and the storage of a host view before allocation.
+/// A row of seven doubles also bounds all individual beam views.
+inline size_t checked_rows(const size_t rows, const size_t steps = 1) {
+  constexpr size_t limit =
+      std::numeric_limits<std::ptrdiff_t>::max() / (num_vars * sizeof(double));
+  if (steps > limit or rows > limit / (steps == 0 ? 1 : steps)) {
+    throw std::overflow_error(
+        "Ray view exceeds signed byte range: rows=" + std::to_string(rows) +
+        ", steps=" + std::to_string(steps));
+  }
+  return rows;
+}
+
 /// Dispatch exact registered types and use the virtual base otherwise.
 template <typename Types, typename Base, typename Callable>
 void with_scene(const Base& scene, const Callable& call) {

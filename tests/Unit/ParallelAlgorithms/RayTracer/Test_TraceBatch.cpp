@@ -4,6 +4,8 @@
 #include "Framework/TestingFramework.hpp"
 
 #include <array>
+#include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <type_traits>
 
@@ -13,6 +15,15 @@ namespace ray_tracing::RayTracer_detail {
 namespace {
 SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.TraceBatch",
                   "[Unit][ParallelAlgorithms]") {
+  constexpr size_t limit =
+      std::numeric_limits<std::ptrdiff_t>::max() / (7 * sizeof(double));
+  CHECK(checked_rows(limit, 1) == limit);
+  CHECK(checked_rows(0, limit) == 0);
+  CHECK_THROWS_AS(checked_rows(limit + 1), std::overflow_error);
+  CHECK_THROWS_AS(checked_rows(0, limit + 1), std::overflow_error);
+  CHECK_THROWS_AS(checked_rows(limit, 2), std::overflow_error);
+  CHECK(table_index(0, "Rank") == 0.0);
+  CHECK_THROWS_AS(table_index(1ULL << 53, "Rank"), std::invalid_argument);
   const Camera camera{{0., 0., 0.},
                       {1., 0., 0.},
                       {0., 0., 1.},

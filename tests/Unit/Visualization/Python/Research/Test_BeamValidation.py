@@ -155,6 +155,9 @@ def flat_metadata(overrides=None, batch=0, rank=0, num_ranks=1, samples=0):
         NumRanks=float(num_ranks),
         NumSamples=float(samples),
     )
+    metadata["BackgroundType"] = (
+        "ray_tracing::WrappedGr<gr::Solutions::Minkowski<3ul> >"
+    )
     metadata.update(overrides or {})
     metadata["CacheKey"] = cache_key(metadata)
     return metadata
@@ -1203,15 +1206,27 @@ class TestBeamValidation(unittest.TestCase):
                 Epoch=0.0,
                 AbsTol=1e-6,
             )
+            # The test owns the exact quadratic map. Scope its identity to
+            # this fixture without granting production reuse to "Synthetic".
+            metadata["QuadraticScale"] = scale
             beam_set = BeamSet(complete_rows(arrays, arrays), metadata)
             selection = Selection()
             selection.add(0, "pixel")
-            request = build_request(beam_set, selection, quadratures=[(4, 8)])
-            prefix = self.path(f"Convergence{scale:g}")
-            tracer = FakeReferenceTracer(
-                metadata=dict(metadata), direction=exact(scale)
-            )
-            execute_request(request, lambda: tracer, prefix)
+            with self.assertRaisesRegex(ValueError, "reusable"):
+                build_request(beam_set, selection, quadratures=[(4, 8)])
+            expected = cache_key(metadata)
+            with mock.patch(
+                "spectre.RayTracer.ReadBeams.cache_reusable",
+                side_effect=lambda data: cache_key(data) == expected,
+            ):
+                request = build_request(
+                    beam_set, selection, quadratures=[(4, 8)]
+                )
+                prefix = self.path(f"Convergence{scale:g}")
+                tracer = FakeReferenceTracer(
+                    metadata=dict(metadata), direction=exact(scale)
+                )
+                execute_request(request, lambda: tracer, prefix)
             lookup = read_reference_files([prefix], request.ray_fingerprint)
             analysis = analyze_quadrature(
                 request, 0, beam_set, lookup, {"smooth": smooth_sky}
@@ -1602,7 +1617,7 @@ class TestBeamValidation(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "identified"):
             check_live_configuration(request, unidentified)
         other_dataset = flat_metadata({"Background": "NumericData(BBH_v4)"})
-        with self.assertRaisesRegex(ValueError, "Background"):
+        with self.assertRaisesRegex(ValueError, "identified"):
             check_live_configuration(request, other_dataset)
         unreusable = BeamSet(
             beam_set.arrays, dict(beam_set.metadata, CacheReusable=0.0)

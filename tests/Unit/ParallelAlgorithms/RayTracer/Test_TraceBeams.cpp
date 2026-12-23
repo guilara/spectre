@@ -334,6 +334,15 @@ void test_trace_and_write() {
                   options, beam_options, std::nullopt, "Minkowski", file_name);
   const auto& table = beams.table;
   REQUIRE(table.size() == 6);
+  const auto saved = table.sample_id(5);
+  table.sample_id(5) = 1ULL << 53;
+  CHECK_THROWS_AS(write_beams(file_name, 0, beams), std::invalid_argument);
+  table.sample_id(5) = saved;
+  table.ray_index(5) = table.ray_index(0);
+  CHECK_THROWS_AS(write_beams(file_name, 0, beams), std::invalid_argument);
+  table.ray_index(5) = 5;
+  CHECK_THROWS_AS(BeamTable(std::numeric_limits<size_t>::max()),
+                  std::overflow_error);
   CHECK(beams.metadata.text.at("Background") == "Minkowski");
   CHECK(beams.metadata.text.at("Projection") == "Perspective(OpeningAngle)");
   CHECK(beams.metadata.text.at("BackgroundLabel") == "Minkowski");
@@ -489,6 +498,26 @@ void test_background_identifiers() {
         "KerrSchild(Mass=1,Spin=[0,0,0],Center=[0,0,0])");
   CHECK(light_metadata.text.at("BackgroundLabel") == "BlackHole");
   CHECK(beam_cache_reusable(light_metadata));
+  auto legacy = light_metadata;
+  legacy.numbers.erase("BackgroundBoostY");
+  CHECK_FALSE(beam_cache_reusable(legacy));
+  legacy = light_metadata;
+  legacy.text["Background"] = "KerrSchild(Mass=1)";
+  CHECK_FALSE(beam_cache_reusable(legacy));
+  legacy = light_metadata;
+  legacy.numbers["BackgroundBoostZ"] = infinity;
+  CHECK_FALSE(beam_cache_reusable(legacy));
+  WrappedGr<gr::Solutions::KerrSchild> boosted{
+      gr::Solutions::KerrSchild{1., {}, {}, {{0., .125, 0.}}}};
+  const auto moving =
+      beam_metadata(make_not_null(&boosted), make_not_null(&camera), 0, options,
+                    beam_options, "BlackHole");
+  CHECK(moving.numbers.at("BackgroundBoostY") == .125);
+  CHECK(moving.text.at("Background") == light_metadata.text.at("Background"));
+  CHECK(beam_cache_key(moving) != beam_cache_key(light_metadata));
+  WrappedGr<gr::Solutions::KerrSchild> shifted{
+      gr::Solutions::KerrSchild{1., {}, {{0., 1., 0.}}}};
+  CHECK(background_identifier(shifted) != background_identifier(light));
   CHECK(beam_cache_key(metadata_for(light, "BlackHole")) ==
         beam_cache_key(light_metadata));
   CHECK(beam_cache_key(metadata_for(heavy, "BlackHole")) !=
@@ -510,7 +539,7 @@ void test_background_identifiers() {
           pretty_type::get_runtime_type_name(unknown));
   }
   const auto described = metadata_for(unknown, "TrapMinkowski(box=none,v2)");
-  CHECK(beam_cache_reusable(described));
+  CHECK_FALSE(beam_cache_reusable(described));
   CHECK(described.text.at("Background") == "TrapMinkowski(box=none,v2)");
   CHECK(described.text.at("BackgroundType") ==
         pretty_type::get_runtime_type_name(unknown));

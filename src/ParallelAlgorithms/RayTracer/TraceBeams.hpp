@@ -171,7 +171,7 @@ std::vector<std::string> beam_table_legend();
  * \brief Identifier of the background spacetime including its parameters, or
  * `std::nullopt` if the background can't be identified that specifically.
  *
- * Analytic backgrounds are identified by their parameters, e.g.
+ * The label omits boosts. Use the full metadata key for reuse. Examples are
  * `KerrSchild(Mass=1,Spin=[0,0,0.5],Center=[0,0,0])` and `Minkowski`. Other
  * backgrounds, e.g. `NumericData` whose content depends on the files, give
  * `std::nullopt`.
@@ -180,7 +180,7 @@ std::optional<std::string> background_identifier(
     const BackgroundSpacetime& background_spacetime);
 
 /// Whether the metadata identify the configuration specifically enough to
-/// reuse cached beams, i.e. the `CacheReusable` entry is 1 (see `trace_beams`)
+/// reuse cached beams. A positive flag alone is insufficient.
 bool beam_cache_reusable(const BeamMetadata& metadata);
 
 /*!
@@ -249,11 +249,13 @@ std::string beam_cache_key(const BeamMetadata& metadata);
  *
  * Background and cache reuse: analytic backgrounds are identified
  * automatically with their parameters (`background_identifier`), and a
- * non-empty `background_id` is stored as `BackgroundLabel` alongside. For other
- * backgrounds `background_id` is the identifier; it must describe the data
- * (e.g. files and their version) and not just name the type. If it is empty or
- * just the type name, `Background` is the type name and `CacheReusable` is 0,
- * so the configuration must not be used to reuse cached beams.
+ * non-empty background_id is stored as BackgroundLabel alongside.
+ * Kerr metadata also include BackgroundBoostX, Y and Z. Legacy Kerr
+ * tables without all three fields can only be replayed. Opaque backgrounds
+ * retain a descriptive label with CacheReusable zero.
+ *
+ * Integer table fields must be in [0, 2^53). In-memory sample IDs retain
+ * their native range. Pixel offsets are continuous.
  *
  * Metadata keys:
  * - Text: `SchemaName`, `Background`, `BackgroundType`, `BackgroundLabel`

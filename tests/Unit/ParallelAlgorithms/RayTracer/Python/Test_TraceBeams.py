@@ -19,6 +19,8 @@ from spectre.RayTracer import (
     RayStatus,
     SphericalProjection,
     beam_cache_key,
+    beam_metadata,
+    initialize,
     trace_beams,
     trace_frame,
     trace_light_beams,
@@ -102,6 +104,61 @@ class TestTraceBeams(unittest.TestCase):
                 **kwargs,
             )
         return file_names
+
+    def test_storage_limits(self):
+        camera = make_camera(resolution=(2, 1))
+        path = self.path("ids.h5")
+        fresh = self.path("absent.h5")
+        limit = 2**53
+
+        def trace(ids, output):
+            return trace_beams(
+                Minkowski(),
+                camera,
+                TARGET_RADIUS,
+                ray_indices=[0, 1, 1],
+                sample_ids=ids,
+                output_file_name=output,
+            )
+
+        trace([0, 0, limit - 1], path)
+        rows, meta = read_beams(path)
+        with h5py.File(path) as file:
+            self.assertEqual(int(file[SUBFILE][-1, 1]), limit - 1)
+        self.assertEqual(
+            lookup_samples(rows, meta, [1], [limit - 1], [[0.0, 0.0]])[0], 2
+        )
+        with open(path, "rb") as source:
+            original = source.read()
+        for bad in (-1, 0.25, np.inf, np.nan, limit, limit + 1, 2**64 - 1):
+            for dest in (path, fresh):
+                with self.assertRaisesRegex(ValueError, "SampleId"):
+                    trace([0, 0, bad], dest)
+            self.assertFalse(os.path.exists(fresh))
+            with open(path, "rb") as source:
+                self.assertEqual(source.read(), original)
+        with self.assertRaisesRegex(ValueError, "RayIndex"):
+            trace_beams(Minkowski(), camera, TARGET_RADIUS, ray_indices=[0.75])
+        with self.assertRaisesRegex(ValueError, "Batch"):
+            trace_beams(
+                Minkowski(), camera, TARGET_RADIUS, ray_indices=[], batch=limit
+            )
+        with self.assertRaises(OverflowError):
+            beam_metadata(
+                Minkowski(),
+                make_camera(resolution=(2**32, 2**32)),
+                TARGET_RADIUS,
+            )
+        with self.assertRaises(OverflowError):
+            trace_frame(Minkowski(), camera, num_output_steps=2**62)
+        with self.assertRaisesRegex(ValueError, "INT_MAX"):
+            initialize(num_threads=2**31)
+        for angle in (359.0, 359.999, np.nextafter(360.0, 0.0), 360.0):
+            view = make_camera(projection=SphericalProjection([angle, 90.0]))
+            data = beam_metadata(Minkowski(), view, TARGET_RADIUS)
+            self.assertEqual(data["ProjectionParameter0"], angle)
+        with self.assertRaises(Exception):
+            SphericalProjection([np.nextafter(360.0, 361.0), 90.0])
 
     def test_round_trip(self):
         camera = make_camera()
@@ -503,6 +560,8 @@ class TestTraceBeams(unittest.TestCase):
             "KerrSchild(Mass=1,Spin=[0,0,0],Center=[0,0,0])",
         )
         self.assertTrue(cache_reusable(light))
+        self.assertEqual(cache_key(light), beam_cache_key(light))
+        self.assertEqual(light["BackgroundBoostX"], 0.0)
         self.assertEqual(
             fingerprint(trace(1.0, [0.0, 0.0, 0.0])[1]), fingerprint(light)
         )

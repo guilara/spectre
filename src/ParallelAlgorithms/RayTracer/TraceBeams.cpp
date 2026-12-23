@@ -4,6 +4,8 @@
 #include "ParallelAlgorithms/RayTracer/TraceBeams.hpp"
 
 #include <array>
+#include <boost/core/demangle.hpp>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <hdf5.h>
@@ -11,8 +13,12 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <type_traits>
 #include <typeinfo>
 #include <utility>
@@ -90,7 +96,18 @@ void add_background(const gsl::not_null<BeamMetadata*> metadata,
       pretty_type::get_runtime_type_name(background_spacetime);
   metadata->text["BackgroundType"] = type_name;
   const auto identifier = background_identifier(background_spacetime);
-  bool reusable = true;
+  if (background_id.find_first_of("\r\n\0", 0, 3) != std::string::npos) {
+    throw std::invalid_argument("Invalid background label");
+  }
+  const bool reusable = identifier.has_value();
+  if (const auto* kerr =
+          dynamic_cast<const WrappedGr<gr::Solutions::KerrSchild>*>(
+              &background_spacetime)) {
+    const auto& boost = kerr->wrapped_solution().boost_velocity();
+    metadata->numbers["BackgroundBoostX"] = boost[0];
+    metadata->numbers["BackgroundBoostY"] = boost[1];
+    metadata->numbers["BackgroundBoostZ"] = boost[2];
+  }
   if (identifier.has_value()) {
     metadata->text["Background"] = identifier.value();
     if (not background_id.empty()) {
@@ -100,11 +117,30 @@ void add_background(const gsl::not_null<BeamMetadata*> metadata,
              background_id == bare_type_name(type_name)) {
     // Only the type is known, so cached beams can't be matched to the data
     metadata->text["Background"] = type_name;
-    reusable = false;
   } else {
     metadata->text["Background"] = background_id;
   }
   metadata->numbers["CacheReusable"] = reusable ? 1.0 : 0.0;
+}
+
+// Require the complete analytic identifier emitted by background_identifier.
+bool valid_kerr_name(std::string_view name) {
+  for (const std::string_view prefix :
+       {"KerrSchild(Mass=", ",Spin=[", ",", ",", "],Center=[", ",", ","}) {
+    if (not name.starts_with(prefix)) {
+      return false;
+    }
+    name.remove_prefix(prefix.size());
+    double value = 0.;
+    const auto [end, error] =
+        std::from_chars(name.data(), name.data() + name.size(), value);
+    if (error != std::errc{} or not std::isfinite(value) or
+        (prefix == "KerrSchild(Mass=" and value <= 0.)) {
+      return false;
+    }
+    name.remove_prefix(static_cast<size_t>(end - name.data()));
+  }
+  return name == "])";
 }
 
 bool is_sky_entry(const std::string& key) { return key.rfind("Sky", 0) == 0; }
@@ -176,7 +212,7 @@ BeamMetadata make_metadata(const Camera& camera, const size_t frame,
       camera.projection());
 
   numbers["SchemaVersion"] = static_cast<double>(beam_schema_version);
-  numbers["Frame"] = static_cast<double>(frame);
+  numbers["Frame"] = RayTracer_detail::table_index(frame, "Frame");
   numbers["Epoch"] = camera.time();
   const std::array<std::string, 3> spatial_names{{"X", "Y", "Z"}};
   const std::array<std::string, 4> spacetime_names{{"T", "X", "Y", "Z"}};
@@ -193,11 +229,14 @@ BeamMetadata make_metadata(const Camera& camera, const size_t frame,
     numbers["CameraUp" + name] = camera.up().get(a);
     numbers["CameraRight" + name] = camera.right().get(a);
   }
-  numbers["ResolutionRight"] = static_cast<double>(camera.resolution()[0]);
-  numbers["ResolutionDown"] = static_cast<double>(camera.resolution()[1]);
+  numbers["ResolutionRight"] =
+      RayTracer_detail::table_index(camera.resolution()[0], "ResolutionRight");
+  numbers["ResolutionDown"] =
+      RayTracer_detail::table_index(camera.resolution()[1], "ResolutionDown");
   numbers["CenterRays"] = camera.center_rays() ? 1.0 : 0.0;
   numbers["OnlyUpperHalf"] = camera.only_upper_half() ? 1.0 : 0.0;
-  numbers["NumRays"] = static_cast<double>(camera.num_rays(frame));
+  numbers["NumRays"] =
+      RayTracer_detail::table_index(camera.num_rays(frame), "NumRays");
   numbers["IntegrationTime"] = camera.integration_time();
   numbers["TargetRadius"] = beam_options.target_radius;
   numbers["EscapeRadius"] = options.escape_radius.value_or(nan);
@@ -206,22 +245,23 @@ BeamMetadata make_metadata(const Camera& camera, const size_t frame,
   numbers["MaxRedshift"] = options.max_redshift;
   numbers["LengthScale"] = beam_options.length_scale;
   numbers["StencilScale"] = beam_options.stencil_scale;
-  numbers["MaxStencilRetries"] =
-      static_cast<double>(beam_options.max_stencil_retries);
+  numbers["MaxStencilRetries"] = RayTracer_detail::table_index(
+      beam_options.max_stencil_retries, "MaxStencilRetries");
   numbers["PoleTolerance"] = beam_options.pole_tolerance;
   numbers["GrazingTolerance"] = beam_options.grazing_tolerance;
-  numbers["NumCrossingSamples"] =
-      static_cast<double>(beam_options.num_crossing_samples);
-  numbers["Rank"] = static_cast<double>(rank);
-  numbers["NumRanks"] = static_cast<double>(num_ranks);
-  numbers["NumSamples"] = static_cast<double>(num_samples);
-  numbers["Batch"] = static_cast<double>(batch);
+  numbers["NumCrossingSamples"] = RayTracer_detail::table_index(
+      beam_options.num_crossing_samples, "NumCrossingSamples");
+  numbers["Rank"] = RayTracer_detail::table_index(rank, "Rank");
+  numbers["NumRanks"] = RayTracer_detail::table_index(num_ranks, "NumRanks");
+  numbers["NumSamples"] =
+      RayTracer_detail::table_index(num_samples, "NumSamples");
+  numbers["Batch"] = RayTracer_detail::table_index(batch, "Batch");
   return metadata;
 }
 }  // namespace
 
 BeamTable::BeamTable(const size_t num_samples)
-    : ray_index("RayIndex", num_samples),
+    : ray_index("RayIndex", RayTracer_detail::checked_rows(num_samples)),
       sample_id("SampleId", num_samples),
       pixel_offset("PixelOffset", num_samples),
       ray_status("RayStatus", num_samples),
@@ -334,7 +374,35 @@ std::optional<std::string> background_identifier(
 
 bool beam_cache_reusable(const BeamMetadata& metadata) {
   const auto entry = metadata.numbers.find("CacheReusable");
-  return entry != metadata.numbers.end() and entry->second == 1.0;
+  if (entry == metadata.numbers.end() or entry->second != 1.0 or
+      not metadata.text.contains("Background") or
+      not metadata.text.contains("BackgroundType")) {
+    return false;
+  }
+  const auto& type = metadata.text.at("BackgroundType");
+  const auto& name = metadata.text.at("Background");
+  if (name == "Minkowski") {
+    return type == boost::core::demangle(
+                       typeid(WrappedGr<gr::Solutions::Minkowski<3>>).name());
+  }
+  if (type != boost::core::demangle(
+                  typeid(WrappedGr<gr::Solutions::KerrSchild>).name()) or
+      not valid_kerr_name(name)) {
+    return false;
+  }
+  double speed_squared = 0.0;
+  for (const auto* field :
+       {"BackgroundBoostX", "BackgroundBoostY", "BackgroundBoostZ"}) {
+    const auto it = metadata.numbers.find(field);
+    if (it == metadata.numbers.end()) {
+      return false;
+    }
+    if (not(std::abs(it->second) < 1.)) {
+      return false;
+    }
+    speed_squared += it->second * it->second;
+  }
+  return speed_squared < 1.0;
 }
 
 std::string beam_cache_key(const BeamMetadata& metadata) {
@@ -432,6 +500,17 @@ BeamFrame trace_beams(
   }
   auto& camera = *camera_ptr;
   const size_t num_rays = camera.num_rays(frame);
+  RayTracer_detail::table_index(num_rays, "NumRays");
+  RayTracer_detail::table_index(camera.resolution()[1], "ResolutionDown");
+  RayTracer_detail::table_index(frame, "Frame");
+  RayTracer_detail::table_index(batch, "Batch");
+  RayTracer_detail::table_index(num_ranks, "NumRanks");
+  RayTracer_detail::table_index(beam_options.max_stencil_retries,
+                                "MaxStencilRetries");
+  RayTracer_detail::table_index(beam_options.num_crossing_samples,
+                                "NumCrossingSamples");
+  RayTracer_detail::table_index(samples ? samples->size() : num_rays,
+                                "NumSamples");
   const size_t width = camera.resolution()[0];
   const auto [first_ray, num_rays_this_rank] =
       partition_ranks(num_rays, rank, num_ranks);
@@ -447,7 +526,7 @@ BeamFrame trace_beams(
     const bool explicit_ids =
         not samples->empty() and samples->front().sample_id.has_value();
     std::map<std::pair<size_t, size_t>, std::array<double, 2>> offsets{};
-    std::vector<size_t> counts(num_rays_this_rank, 0);
+    std::map<size_t, size_t> counts{};
     for (size_t s = 0; s < samples->size(); ++s) {
       const auto& sample = (*samples)[s];
       if (sample.ray_index >= num_rays) {
@@ -464,6 +543,9 @@ BeamFrame trace_beams(
         ERROR("Either all samples or none must have a sample ID, but sample 0 "
               << (explicit_ids ? "has" : "has none") << " and sample " << s
               << (explicit_ids ? " has none." : " has one."));
+      }
+      if (output_file_name and explicit_ids) {
+        RayTracer_detail::table_index(*sample.sample_id, "SampleId");
       }
       if (explicit_ids) {
         const auto [entry, inserted] = offsets.emplace(
@@ -484,12 +566,15 @@ BeamFrame trace_beams(
       if (sample.ray_index >= first_ray and
           sample.ray_index < first_ray + num_rays_this_rank) {
         local_samples.push_back(sample);
-        sample_ids.push_back(explicit_ids
-                                 ? sample.sample_id.value()
-                                 : counts[sample.ray_index - first_ray]++);
+        sample_ids.push_back(explicit_ids ? sample.sample_id.value()
+                                          : counts[sample.ray_index]++);
       }
     }
   } else {
+    RayTracer_detail::checked_rows(num_rays_this_rank);
+    if (num_rays_this_rank > std::vector<LightBeam>{}.max_size()) {
+      throw std::overflow_error("Too many light beams");
+    }
     for (size_t i = 0; i < num_rays_this_rank; ++i) {
       local_samples.emplace_back(first_ray + i,
                                  std::array<double, 2>{{0.0, 0.0}});
@@ -527,6 +612,11 @@ BeamMetadata beam_metadata(
     const std::string& background_id) {
   auto& background_spacetime = *background_spacetime_ptr;
   auto& camera = *camera_ptr;
+  if (frame >= camera.num_frames()) {
+    throw std::invalid_argument("Invalid camera frame");
+  }
+  RayTracer_detail::table_index(camera.num_rays(frame), "NumRays");
+  RayTracer_detail::table_index(frame, "Frame");
   // Same initialization as `trace_light_beams`, which sets the camera tetrad
   background_spacetime.initialize(camera.time_bounds(frame));
   camera.initialize(frame, background_spacetime);
@@ -541,6 +631,59 @@ void write_beams(const std::string& file_name, const size_t frame,
   const auto& table = beams.table;
   const std::string subfile_name = "Beams/Frame" + std::to_string(frame);
   const auto legend = beam_table_legend();
+  const auto& numbers = beams.metadata.numbers;
+  for (const auto extent :
+       {table.sample_id.extent(0), table.pixel_offset.extent(0),
+        table.ray_status.extent(0), table.beam_status.extent(0),
+        table.time.extent(0), table.state.extent(0),
+        table.launch_energy.extent(0), table.sky_direction.extent(0),
+        table.sky_jacobian.extent(0), table.pixel_jacobian.extent(0),
+        table.launch_direction.extent(0), table.launch_axes.extent(0),
+        table.angular_determinant.extent(0)}) {
+    if (extent != table.size()) {
+      throw std::invalid_argument("Inconsistent beam view extents");
+    }
+  }
+  for (const auto* name : {"Frame", "ResolutionRight", "ResolutionDown",
+                           "NumRays", "MaxStencilRetries", "NumCrossingSamples",
+                           "Rank", "NumRanks", "NumSamples", "Batch"}) {
+    const double value = numbers.at(name);
+    if (not(value >= 0 and value < 0x1p53 and value == std::floor(value))) {
+      throw std::invalid_argument(std::string{name} + "=" +
+                                  format_number(value) +
+                                  " must be an integer in [0, 2^53)");
+    }
+  }
+  if (numbers.at("Frame") != RayTracer_detail::table_index(frame, "Frame") or
+      numbers.at("Rank") >= numbers.at("NumRanks") or
+      numbers.at("NumSamples") <
+          RayTracer_detail::table_index(table.size(), "NumSamples")) {
+    throw std::invalid_argument("Inconsistent beam frame, rank or count");
+  }
+  const auto width = numbers.at("ResolutionRight");
+  const auto height = numbers.at("ResolutionDown");
+  const double rows =
+      numbers.at("OnlyUpperHalf") == 1.0 ? std::ceil(height / 2.0) : height;
+  if (width == 0.0 or rows == 0.0 or width * rows != numbers.at("NumRays")) {
+    throw std::invalid_argument("Inconsistent beam resolution and NumRays");
+  }
+  std::set<std::pair<size_t, size_t>> keys{};
+  for (size_t i = 0; i < table.size(); ++i) {
+    const auto parent = table.ray_index(i);
+    const auto id = table.sample_id(i);
+    if (not std::isfinite(table.pixel_offset(i, 0)) or
+        not std::isfinite(table.pixel_offset(i, 1))) {
+      throw std::invalid_argument("Non-finite pixel offset");
+    }
+    RayTracer_detail::table_index(id, "SampleId");
+    if (RayTracer_detail::table_index(parent, "RayIndex") >=
+            numbers.at("NumRays") or
+        not keys.emplace(parent, id).second) {
+      throw std::invalid_argument(
+          "Invalid or repeated RayIndex=" + std::to_string(parent) +
+          ", SampleId=" + std::to_string(id));
+    }
+  }
   {
     h5::H5File<h5::AccessType::ReadWrite> h5file(file_name, true);
     auto& datfile =

@@ -93,13 +93,22 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.ScreenSession",
       synthetic.scene, {100, 101, 100}, {{4.5, 3.5}, {3.5, 4.5}, {4.5, 3.5}},
       {Decision::Missing, Decision::Sky, Decision::Missing});
   *bg.fault = test::Fault::All;
-  const auto unavailable = resolve(synthetic, failing, repeated, answers, {});
+  CHECK_THROWS_AS(resolve(synthetic, failing, repeated, answers, {}),
+                  std::invalid_argument);
+  CHECK(bg.starts->load() == 0);
+  // An identified scene that stops before the sky still scatters unknowns.
+  TraceSession short_run(
+      flat, camera, 0, {},
+      LightBeamOptions{.target_radius = 200., .length_scale = 20.});
+  auto distant = g;
+  distant.scene = short_run.beam_key();
+  auto pending = queue;
+  pending.scene = distant.scene;
+  const auto unavailable = resolve(distant, short_run, pending, answers, {});
   CHECK(unavailable[0].visibility == Visibility::Unknown);
   CHECK(unavailable[2].visibility == Visibility::Unknown);
   CHECK(unavailable[1].direction == approved);
-  CHECK(bg.starts->load() == 1);
-  *bg.fault = test::Fault::None;
-  const auto restored = resolve(synthetic, failing, repeated, unavailable, {});
+  const auto restored = resolve(g, session, queue, unavailable, {});
   CHECK(restored[0].visibility == Visibility::Sky);
   CHECK(restored[0].direction == answers[0].direction);
   CHECK(restored[2].direction == answers[2].direction);

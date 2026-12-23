@@ -279,6 +279,14 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.FrameSequence",
 
 void test_partition_ranks() {
   INFO("Partition rays across ranks");
+  const auto maximum = std::numeric_limits<size_t>::max();
+  CHECK_THROWS_AS(partition_ranks(0, 2, 2), std::invalid_argument);
+  CHECK(partition_ranks(maximum, maximum - 1, maximum) ==
+        std::make_pair(maximum - 1, size_t{1}));
+  CHECK(partition_ranks(maximum - 1, maximum / 2, maximum) ==
+        std::make_pair(maximum / 2 - 1, size_t{1}));
+  const size_t half = maximum / 2 + 1;
+  CHECK(partition_ranks(half, 1, 2) == std::make_pair(half / 2, half / 2));
   for (size_t num_ranks = 1; num_ranks <= 8; ++num_ranks) {
     for (size_t total_num_rays = 0; total_num_rays <= 20; ++total_num_rays) {
       CAPTURE(num_ranks);
@@ -289,6 +297,7 @@ void test_partition_ranks() {
         CAPTURE(rank);
         const auto [ray_index_start, num_rays_this_rank] =
             partition_ranks(total_num_rays, rank, num_ranks);
+        CHECK(ray_index_start == total_num_rays * rank / num_ranks);
         CHECK(ray_index_start == expected_start);
         CHECK(num_rays_this_rank >= total_num_rays / num_ranks);
         CHECK(num_rays_this_rank <= total_num_rays / num_ranks + 1);

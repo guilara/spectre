@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <pybind11/numpy.h>
@@ -26,6 +27,7 @@
 #include "ParallelAlgorithms/RayTracer/RayTracer.hpp"
 #include "ParallelAlgorithms/RayTracer/ReferenceBeams.hpp"
 #include "ParallelAlgorithms/RayTracer/ReferenceRays.hpp"
+#include "ParallelAlgorithms/RayTracer/TraceBatch.hpp"
 #include "ParallelAlgorithms/RayTracer/TraceBeams.hpp"
 #include "ParallelAlgorithms/RayTracer/TraceSession.hpp"
 #include "Utilities/ErrorHandling/SegfaultHandler.hpp"
@@ -34,6 +36,30 @@
 #include "Utilities/PrettyType.hpp"
 
 namespace py = pybind11;
+
+namespace {
+// Keep the existing ArrayLike signature, but check values in their original
+// dtype before NumPy can silently truncate them to native unsigned indices.
+using IndexArray =
+    py::array_t<size_t, py::array::c_style | py::array::forcecast>;
+struct CheckedIndices {
+  IndexArray values;
+};
+}  // namespace
+
+namespace pybind11::detail {
+template <>
+struct type_caster<CheckedIndices> {
+  PYBIND11_TYPE_CASTER(CheckedIndices, make_caster<IndexArray>::name);
+  bool load(handle source, bool /*convert*/) {
+    value.values = module_::import("spectre.RayTracer.ReadBeams")
+                       .attr("_indices")(source, "RayIndex or SampleId",
+                                         std::numeric_limits<size_t>::max())
+                       .cast<IndexArray>();
+    return true;
+  }
+};
+}  // namespace pybind11::detail
 
 namespace ray_tracing {
 
@@ -46,6 +72,10 @@ size_t kokkos_num_threads() {
 // number of threads is fixed by the first call. Later calls only check that
 // they don't ask for a different number of threads.
 void initialize_kokkos(const std::optional<size_t> num_threads) {
+  if (num_threads and *num_threads > std::numeric_limits<int>::max()) {
+    throw std::invalid_argument("num_threads=" + std::to_string(*num_threads) +
+                                " exceeds INT_MAX");
+  }
   if (num_threads.has_value() and *num_threads == 0) {
     throw std::invalid_argument(
         "The number of threads must be at least 1, or None to use the default "
@@ -359,6 +389,19 @@ BeamRequest dict_to_beam_request(const py::dict& dict) {
       dict["EligibleParents"].cast<std::vector<size_t>>();
   request.baseline_batches =
       dict["BaselineBatches"].cast<std::vector<size_t>>();
+  const auto validate =
+      py::module_::import("spectre.RayTracer.ReadBeams").attr("_indices");
+  for (const auto* field : {"Baseline", "Requests"}) {
+    if (py::isinstance<py::array_t<double>>(dict[field])) {
+      continue;  // Native validation precedes conversion from binary64.
+    }
+    const auto data =
+        py::module_::import("numpy").attr("asarray")(dict[field], "O");
+    if (data.attr("ndim").cast<int>() == 2) {
+      validate(data[py::make_tuple(py::ellipsis(), py::slice(0, 2, 1))],
+               std::string{field} + " identity");
+    }
+  }
   request.baseline = array_to_identities(
       dict["Baseline"]
           .cast<py::array_t<double,
@@ -489,8 +532,14 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
                                    .num_output_steps = num_output_steps,
                                    .escape_radius = escape_radius,
                                    .max_redshift = max_redshift};
-        const size_t num_rays_this_rank =
-            partition_ranks(ray_source.num_rays(frame), rank, num_ranks).second;
+        const auto [start, num_rays_this_rank] =
+            partition_ranks(ray_source.num_rays(frame), rank, num_ranks);
+        if (output_file_name and results_subfile_name and
+            num_rays_this_rank > 0) {
+          RayTracer_detail::table_index(start + (num_rays_this_rank - 1),
+                                        "RayIndex");
+        }
+        RayTracer_detail::checked_rows(num_rays_this_rank, num_output_steps);
         const RayResults ray_results{"RayResults", num_rays_this_rank};
         const RayStatuses ray_statuses{"RayStatuses", num_rays_this_rank};
         std::optional<RayTraces> ray_traces;
@@ -692,13 +741,11 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
       [](BackgroundSpacetime& background_spacetime, Camera& camera,
          const double target_radius, const size_t frame, const size_t rank,
          const size_t num_ranks,
-         const std::optional<py::array_t<
-             size_t, py::array::c_style | py::array::forcecast>>& ray_indices,
+         const std::optional<CheckedIndices>& ray_indices,
          const std::optional<py::array_t<
              double, py::array::c_style | py::array::forcecast>>& pixel_offsets,
-         const std::optional<py::array_t<
-             size_t, py::array::c_style | py::array::forcecast>>& sample_ids,
-         const size_t batch, const std::string& background_id,
+         const std::optional<CheckedIndices>& sample_ids, const size_t batch,
+         const std::string& background_id,
          const std::optional<std::string>& output_file_name,
          const std::optional<double> length_scale, const double stencil_scale,
          const size_t max_stencil_retries, const double abs_tol,
@@ -718,8 +765,10 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
             .pole_tolerance = pole_tolerance,
             .grazing_tolerance = grazing_tolerance,
             .num_crossing_samples = num_crossing_samples};
-        const auto samples =
-            make_samples(ray_indices, pixel_offsets, sample_ids);
+        const auto samples = make_samples(
+            ray_indices ? std::optional{ray_indices->values} : std::nullopt,
+            pixel_offsets,
+            sample_ids ? std::optional{sample_ids->values} : std::nullopt);
         const auto beams = trace_beams(
             make_not_null(&background_spacetime), make_not_null(&camera), frame,
             rank, num_ranks, options, beam_options, samples, background_id,
@@ -756,7 +805,7 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
       "independently traced refinement batches numbered by 'batch'; by "
       "default they count the samples of each parent pixel. Analytic "
       "backgrounds are identified with their parameters; for others, "
-      "'background_id' must describe the data or cache reuse is marked "
+      "'background_id' is descriptive and cache reuse is "
       "unavailable (CacheReusable = 0). If "
       "'output_file_name' is given, the rows are written to the subfile "
       "'Beams/Frame<frame>' of that file (use one file per rank). Returns "
@@ -905,8 +954,7 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
   m.def(
       "trace_reference_rays",
       [](BackgroundSpacetime& background_spacetime, Camera& camera,
-         const py::array_t<size_t, py::array::c_style | py::array::forcecast>&
-             ray_indices,
+         const CheckedIndices& ray_indices,
          const py::array_t<double, py::array::c_style | py::array::forcecast>&
              pixel_offsets,
          const double target_radius, const size_t frame, const double abs_tol,
@@ -924,7 +972,8 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
         beam_options.grazing_tolerance = grazing_tolerance;
         beam_options.num_crossing_samples = num_crossing_samples;
         const auto samples =
-            make_samples(ray_indices, pixel_offsets, std::nullopt).value();
+            make_samples(ray_indices.values, pixel_offsets, std::nullopt)
+                .value();
         const auto rays = trace_reference_rays(
             make_not_null(&background_spacetime), make_not_null(&camera), frame,
             samples, options, beam_options);

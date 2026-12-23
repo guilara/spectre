@@ -15,14 +15,14 @@ using namespace detail;
 namespace {
 void check_scene(const Geometry& g, const TraceSession& session) {
   const auto& m = session.metadata();
-  require(g.width > 0 and g.height > 0 and g.scene == session.beam_key() and
-          m.numbers.at("CenterRays") == 1);
+  require(g.width > 0 and g.height > 0 and beam_cache_reusable(m) and
+          g.scene == session.beam_key() and m.numbers.at("CenterRays") == 1);
   const auto& type = m.text.at("Projection");
   const double x = m.numbers.at("ProjectionParameter0"),
                y = m.numbers.at("ProjectionParameter1");
   if (g.panorama) {
     require(type == "Spherical(AngularExtent)" and x == 360 and y == 180 and
-            g.height * 2 == g.width);
+            g.width % 2 == 0 and g.height == g.width / 2);
   } else {
     const double rad = std::numbers::pi / 360;
     require(type == "Perspective(OpeningAngle)" and

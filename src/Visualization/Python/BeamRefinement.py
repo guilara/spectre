@@ -131,7 +131,7 @@ SHADOW_EDGE_RULE = (
     "ShadowEdge: single-sample parents whose filter disk contains captured "
     "and escaped samples and no invalid sample (RenderBeams."
     "subdivision_requests), subdivided on the regular grid of "
-    "RenderBeams.subdivision_grid"
+    "RenderBeams.subdivision_grid ExactLongitude/v1"
 )
 
 
@@ -167,6 +167,12 @@ def partition_ranks(num_rays: int, rank: int, num_ranks: int):
     """First parent pixel and number of parent pixels of a rank, as
     `ray_tracing::partition_ranks` (the split of `trace_frame` and
     `trace_beams`)."""
+    values = _reader()._indices(
+        [num_rays, rank, num_ranks], "partition", int(np.iinfo(np.uintp).max)
+    )
+    num_rays, rank, num_ranks = map(int, values)
+    if rank >= num_ranks:
+        raise ValueError(f"Rank {rank} outside [0, {num_ranks})")
     start = num_rays * rank // num_ranks
     end = num_rays * (rank + 1) // num_ranks
     return start, end - start
@@ -175,19 +181,14 @@ def partition_ranks(num_rays: int, rank: int, num_ranks: int):
 def identity_table(arrays: Dict[str, np.ndarray]) -> np.ndarray:
     """(RayIndex, SampleId, OffsetRight, OffsetDown) of each row as float64
     (n, 4), sorted by (RayIndex, SampleId), with -0 replaced by +0."""
-    ray_index = np.asarray(arrays["RayIndex"]).reshape(-1)
-    sample_id = np.asarray(arrays["SampleId"]).reshape(-1)
+    indices = _reader()._indices
+    ray_index = indices(arrays["RayIndex"], "RayIndex").reshape(-1)
+    sample_id = indices(arrays["SampleId"], "SampleId").reshape(-1)
     offsets = np.asarray(
         arrays.get("PixelOffset", np.zeros((len(ray_index), 2))), dtype=float
     ).reshape(-1, 2)
-    for name, values in (("RayIndex", ray_index), ("SampleId", sample_id)):
-        if len(values) > 0 and (
-            np.any(values < 0) or np.any(values >= MAX_EXACT_INDEX)
-        ):
-            raise ValueError(
-                f"{name} values must be in [0, 2^53) to be exact in the "
-                "float64 columns of the tables."
-            )
+    if not np.all(np.isfinite(offsets)):
+        raise ValueError("Non-finite pixel offsets")
     table = np.column_stack(
         [
             ray_index.astype(np.float64),
@@ -308,6 +309,10 @@ def read_provenance(path: str, frame: int = 0) -> FileProvenance:
         raise ValueError(
             f"The beam table in '{path}' lacks the entries {missing}."
         )
+    for field in ("Rank", "NumRanks", "NumSamples", "Batch"):
+        _reader()._indices(attrs[field], field)
+    if attrs["Rank"] >= attrs["NumRanks"]:
+        raise ValueError("Rank outside partition")
     return FileProvenance(
         path=os.path.abspath(path),
         batch=int(attrs["Batch"]),
@@ -331,13 +336,12 @@ class BeamSet:
 
     @property
     def batches(self) -> Tuple[int, ...]:
-        if "Batches" in self.metadata:
-            return tuple(sorted(int(b) for b in self.metadata["Batches"]))
-        return (int(self.metadata.get("Batch", 0)),)
+        values = self.metadata.get("Batches", [self.metadata.get("Batch", 0)])
+        return tuple(sorted(map(int, _reader()._indices(values, "Batches"))))
 
     @property
     def frame(self) -> int:
-        return int(self.metadata.get("Frame", 0))
+        return int(_reader()._indices(self.metadata.get("Frame", 0), "Frame"))
 
     @property
     def num_rows(self) -> int:
@@ -358,6 +362,9 @@ def read_manifest(path: str, frame: Optional[int] = None) -> Tuple[str, ...]:
             f"'{path}' is not a beam batch manifest of version "
             f"{MANIFEST_VERSION}."
         )
+    for field in ("Frame", "NumRanks", "Batch"):
+        _reader()._indices(manifest[field], field)
+    _reader()._indices([entry["Rank"] for entry in manifest["Files"]], "Rank")
     if frame is not None and int(manifest["Frame"]) != int(frame):
         raise ValueError(
             f"The manifest '{path}' describes frame {manifest['Frame']}, not "
@@ -366,7 +373,7 @@ def read_manifest(path: str, frame: Optional[int] = None) -> Tuple[str, ...]:
     directory = os.path.dirname(os.path.abspath(path))
     files = []
     ranks = sorted(int(entry["Rank"]) for entry in manifest["Files"])
-    if ranks != list(range(int(manifest["NumRanks"]))):
+    if len(ranks) != manifest["NumRanks"] or ranks != list(range(len(ranks))):
         raise ValueError(
             f"The manifest '{path}' lists ranks {ranks} but the batch has "
             f"{manifest['NumRanks']} ranks."
@@ -441,7 +448,7 @@ def check_refinement_patterns(
     `ValueError`.
     """
     grid = subdivision_grid(factor)
-    ray_index = np.asarray(arrays["RayIndex"]).astype(np.int64)
+    ray_index = _reader()._indices(arrays["RayIndex"], "RayIndex")
     offsets = np.asarray(arrays["PixelOffset"], dtype=float).reshape(-1, 2)
     order = np.lexsort((np.asarray(arrays["SampleId"]), ray_index))
     ray_index = ray_index[order]
@@ -536,11 +543,11 @@ class RefinementPlan:
 
     @property
     def ray_indices(self) -> np.ndarray:
-        return self.requests[:, 0].astype(np.uint64)
+        return _reader()._indices(self.requests[:, 0], "RayIndex")
 
     @property
     def sample_ids(self) -> np.ndarray:
-        return self.requests[:, 1].astype(np.uint64)
+        return _reader()._indices(self.requests[:, 1], "SampleId")
 
     @property
     def pixel_offsets(self) -> np.ndarray:
@@ -582,6 +589,9 @@ def plan_refinement(
     reader = _reader()
     arrays = beam_set.arrays
     metadata = beam_set.metadata
+    baseline = identity_table(arrays)
+    _check_identities(baseline, "baseline identities")
+    _reader()._indices([beam_set.frame, factor], "Frame or SubdivisionFactor")
     check_baseline(beam_set, factor)
     eligible = np.asarray(
         subdivision_requests(arrays, metadata, filter_radius=filter_radius),
@@ -603,11 +613,14 @@ def plan_refinement(
         np.isin(np.asarray(arrays["RayIndex"]).astype(np.int64), eligible)
     ]
     cache_key = reader.cache_key(metadata)
-    baseline = identity_table(arrays)
     batches = beam_set.batches
+    _reader()._indices(batches, "BaselineBatches")
+    if batch is None:
+        batch = int(max(batches)) + 1
+    _reader()._indices(batch, "Batch")
     return RefinementPlan(
         frame=beam_set.frame,
-        batch=(max(batches) + 1) if batch is None else int(batch),
+        batch=int(batch),
         cache_key=cache_key,
         fingerprint=reader.fingerprint(metadata),
         baseline_batches=tuple(batches),
@@ -672,6 +685,49 @@ def _write_text(group, name: str, value: str):
     group.attrs.create(name, data=value, dtype=h5py.string_dtype("ascii"))
 
 
+def _validate_plan(plan):
+    fields = dict(line.split("=", 1) for line in plan.cache_key.splitlines())
+    for key in (
+        "CacheReusable",
+        "BackgroundBoostX",
+        "BackgroundBoostY",
+        "BackgroundBoostZ",
+    ):
+        if key in fields:
+            fields[key] = float(fields[key])
+    if not _reader().cache_reusable(fields):
+        raise ValueError(
+            "Plan background is not reusable. Regenerate the plan."
+        )
+    for field, values in (
+        ("Frame", plan.frame),
+        ("Batch", plan.batch),
+        ("BaselineBatches", plan.baseline_batches),
+        ("EligibleParents", plan.eligible_parents),
+        ("SubdivisionFactor", plan.factor),
+        ("NumEscapedParents", plan.num_escaped_parents),
+        ("NumCapturedParents", plan.num_captured_parents),
+        ("NumRequests", len(plan.requests)),
+        ("NumBaselineRows", len(plan.baseline)),
+    ):
+        _reader()._indices(values, field)
+    _check_identities(plan.requests, "requests")
+    _check_identities(plan.baseline, "baseline identities")
+    saved = {tuple(row[:2]): row[2:] for row in plan.baseline}
+    for row in plan.requests:
+        previous = saved.get(tuple(row[:2]))
+        if previous is not None:
+            if not np.array_equal(previous, row[2:]):
+                raise ValueError("Requested key has conflicting offsets")
+            raise ValueError("Requested sample already in baseline")
+    if plan.batch in plan.baseline_batches:
+        raise ValueError("Plan reuses a baseline batch")
+    if plan.fingerprint != hashlib.sha256(
+        plan.cache_key.encode()
+    ).hexdigest() or plan.baseline_digest != identity_digest(plan.baseline):
+        raise ValueError("Stale plan fingerprint or baseline digest")
+
+
 def write_plan(plan: RefinementPlan, file_name: str):
     """Write the request file of a plan (see the module documentation).
 
@@ -686,6 +742,7 @@ def write_plan(plan: RefinementPlan, file_name: str):
         )
     if os.path.exists(file_name):
         raise ValueError(f"The request file '{file_name}' already exists.")
+    _validate_plan(plan)
     with h5py.File(file_name, "w-") as h5file:
         group = h5file.create_group(REQUEST_GROUP)
         for name, value in (
@@ -733,6 +790,8 @@ def write_plan(plan: RefinementPlan, file_name: str):
 
 
 def _check_identities(table: np.ndarray, name: str):
+    if table.ndim != 2 or table.shape[1] != 4:
+        raise ValueError(f"Invalid {name} shape, expected (n, 4)")
     if not np.all(np.isfinite(table)):
         raise ValueError(f"The {name} hold non-finite values.")
     indices = table[:, :2]
@@ -770,6 +829,21 @@ def read_plan(file_name: str) -> RefinementPlan:
                 f"{REQUEST_VERSION}."
             )
 
+        for name, rank in (
+            ("Requests", 2),
+            ("Baseline", 2),
+            ("EligibleParents", 1),
+            ("BaselineBatches", 1),
+        ):
+            dataset = group[name]
+            if (
+                dataset.ndim != rank
+                or (rank == 2 and dataset.shape[1] != 4)
+                or dataset.dtype.kind != "f"
+                or dataset.dtype.itemsize != 8
+            ):
+                raise ValueError(f"Invalid request layout for {name}")
+
         def table(name):
             return np.asarray(group[name][()], dtype=np.float64).reshape(-1, 4)
 
@@ -777,7 +851,27 @@ def read_plan(file_name: str) -> RefinementPlan:
         baseline = table("Baseline")
         eligible = np.asarray(group["EligibleParents"][()], dtype=np.float64)
         batches = np.asarray(group["BaselineBatches"][()], dtype=np.float64)
+    for field in (
+        "Frame",
+        "Batch",
+        "NumRequests",
+        "NumBaselineRows",
+        "NumEligibleParents",
+        "NumEscapedParents",
+        "NumCapturedParents",
+        "SubdivisionFactor",
+    ):
+        _reader()._indices(attrs[field], field)
+    _reader()._indices(eligible, "EligibleParents")
+    _reader()._indices(batches, "BaselineBatches")
     cache_key = str(attrs["CacheKey"])
+    entries = dict(line.split("=", 1) for line in cache_key.splitlines())
+    if (
+        entries.get("Projection") == "Spherical(AngularExtent)"
+        and entries.get("ProjectionParameter0") != "360"
+        and attrs.get("Rule") != SHADOW_EDGE_RULE
+    ):
+        raise ValueError("Regenerate the partial panorama request")
     plan = RefinementPlan(
         frame=int(attrs["Frame"]),
         batch=int(attrs["Batch"]),
@@ -825,6 +919,7 @@ def read_plan(file_name: str) -> RefinementPlan:
             f"The request file '{file_name}' reuses the baseline batch "
             f"number {plan.batch}."
         )
+    _validate_plan(plan)
     return plan
 
 
@@ -921,11 +1016,13 @@ def check_live_identity(
     """
     reader = _reader()
     if not reader.cache_reusable(live_metadata):
+        differences = diff_cache_keys(
+            cache_key, reader.cache_key(live_metadata)
+        )
         raise ValueError(
-            "The live background isn't identified specifically "
-            f"('{live_metadata.get('Background')}', CacheReusable 0), so it "
-            "can't be matched to the saved beams. Trace with a "
-            "'background_id' that names the dataset and its version."
+            "The live background cannot be identified for reuse. "
+            "Regenerate with a verified analytic background. "
+            + ", ".join(differences)
         )
     live_key = reader.cache_key(live_metadata)
     if live_key != cache_key:
@@ -946,6 +1043,9 @@ def _check_plan_against_baseline(
     reader = _reader()
     if plan.fingerprint is None:
         raise ValueError("The plan has no fingerprint, so it can't execute.")
+    _validate_plan(plan)
+    if not reader.cache_reusable(baseline.metadata):
+        raise ValueError("Baseline background is not reusable")
     key = reader.cache_key(baseline.metadata)
     if key != plan.cache_key:
         raise ValueError(
@@ -978,6 +1078,16 @@ def _check_plan_against_baseline(
     if identity_digest(table) == plan.baseline_digest:
         if num_present > 0:
             raise ValueError("The plan requests samples of its own baseline.")
+        if baseline.metadata.get("Projection") == "Spherical(AngularExtent)":
+            eligible = subdivision_requests(
+                baseline.arrays,
+                baseline.metadata,
+                filter_radius=plan.filter_radius,
+            )
+            if not np.array_equal(eligible, plan.eligible_parents):
+                raise ValueError(
+                    "Stale panorama subdivision. Regenerate the plan."
+                )
         return "fresh"
     if num_present == plan.num_requests:
         return "completed"
@@ -1022,6 +1132,13 @@ def _read_rows(path: str, frame: int) -> np.ndarray:
     reader = _reader()
     with h5py.File(path, "r") as h5file:
         dataset = h5file[f"Beams/Frame{frame}.dat"]
+        if (
+            dataset.ndim != 2
+            or dataset.shape[1] != len(reader.LEGEND)
+            or dataset.dtype.kind != "f"
+            or dataset.dtype.itemsize != 8
+        ):
+            raise ValueError(f"Invalid beam table layout in {path}")
         legend = [_decode(column) for column in dataset.attrs["Legend"]]
         if legend != reader.LEGEND:
             raise ValueError(f"The beam table in '{path}' has other columns.")
@@ -1037,6 +1154,15 @@ def validate_rank_file(
     and exactly the samples of the plan that the rank owns, with identical
     offsets. Raises `ValueError`."""
     provenance = read_provenance(path, plan.frame)
+    with h5py.File(path, "r") as file:
+        dataset = file[f"Beams/Frame{plan.frame}.dat"]
+        attrs = {
+            k: _decode(v)
+            for k, v in dataset.attrs.items()
+            if k != "Legend" and not k.endswith(".ver")
+        }
+    if not _reader().cache_reusable(attrs):
+        raise ValueError(f"Unverified or stale rank metadata in {path}")
     expected = {
         "batch": plan.batch,
         "rank": rank,
@@ -1236,9 +1362,11 @@ def execute_plan(
         staged by other processes, including C++ workers. With 'ranks' the
         batch is only staged; execute again without it to publish.
     """
+    _reader()._indices(num_ranks, "NumRanks")
     if num_ranks < 1:
         raise ValueError(f"Need at least one rank, got {num_ranks}.")
     if plan.num_requests == 0:
+        _check_plan_against_baseline(plan, baseline)
         log.info("The plan requests no samples: nothing to trace.")
         return ExecutionResult("empty")
     state = _check_plan_against_baseline(plan, baseline)
@@ -1261,6 +1389,15 @@ def execute_plan(
             existing = json.load(open_file)
         if existing.get("RequestDigest") == plan.request_digest:
             files = read_manifest(paths.manifest, frame=plan.frame)
+            for file in files:
+                info = read_provenance(file, plan.frame)
+                validate_rank_file(
+                    file,
+                    plan,
+                    info.rank,
+                    len(files),
+                    int(baseline.metadata["NumRays"]),
+                )
             log.info(
                 f"The batch {plan.batch} of this plan was already published"
                 f" ({paths.manifest}): nothing to trace."
@@ -1281,6 +1418,7 @@ def execute_plan(
     num_rays = int(baseline.metadata["NumRays"])
     selected = range(num_ranks) if ranks is None else sorted(set(ranks))
     for rank in selected:
+        _reader()._indices(rank, "Rank")
         if not 0 <= rank < num_ranks:
             raise ValueError(f"Rank {rank} is out of range for {num_ranks}.")
     # Read-only checks of existing staged output first, then the live
@@ -1313,6 +1451,17 @@ def execute_plan(
                 f"The staging directory '{paths.staging}' holds {unknown}. "
                 "Move it away and execute again."
             )
+    # Validate all prior work before dispatching even the first missing rank.
+    for rank in range(num_ranks):
+        for path in (paths.ranks[rank], paths.staged(rank)):
+            if os.path.exists(path):
+                try:
+                    validate_rank_file(path, plan, rank, num_ranks, num_rays)
+                except (ValueError, OSError, KeyError) as error:
+                    raise ValueError(
+                        f"{error} It is not merged. If incomplete, delete it "
+                        "and execute again."
+                    ) from error
     tracer = None
     if any(
         not os.path.exists(paths.ranks[rank])
@@ -1329,14 +1478,6 @@ def execute_plan(
     for rank in selected:
         for path in (paths.ranks[rank], paths.staged(rank)):
             if os.path.exists(path):
-                try:
-                    validate_rank_file(path, plan, rank, num_ranks, num_rays)
-                except (ValueError, OSError, KeyError) as error:
-                    raise ValueError(
-                        f"{error} It is not merged. If it is incomplete "
-                        "output of this plan, delete it and execute again to "
-                        "trace the rank anew."
-                    ) from error
                 reused.append(rank)
                 log.info(f"Reusing the validated rank {rank}: {path}")
                 break
@@ -1563,6 +1704,8 @@ def trace_and_refine(
     current = BeamSet(*trace(0))
     for batch in range(1, refinements + 1):
         plan = plan_refinement(current, factor, filter_radius, batch=batch)
+        if plan.fingerprint is None:
+            raise ValueError("Cannot extend an unidentified background")
         if plan.num_requests == 0:
             break
         log.info(

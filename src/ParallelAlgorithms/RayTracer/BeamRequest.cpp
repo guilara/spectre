@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <hdf5.h>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -20,6 +21,7 @@
 #include "IO/H5/Helpers.hpp"
 #include "IO/H5/Type.hpp"
 #include "IO/H5/Wrappers.hpp"
+#include "ParallelAlgorithms/RayTracer/TraceBatch.hpp"
 #include "ParallelAlgorithms/RayTracer/TraceBeams.hpp"
 #include "Utilities/ErrorHandling/Error.hpp"
 #include "Utilities/FileSystem.hpp"
@@ -31,7 +33,7 @@ namespace {
 const std::string request_schema = "SpECTRE RayTracer beam request";
 const std::string request_group = "BeamRequest";
 const std::string identity_columns = "RayIndex,SampleId,OffsetRight,OffsetDown";
-// Integers at or above 2^53 aren't exact in the float64 columns
+// The portable request interval excludes the endpoint itself.
 constexpr double max_exact_index = 9007199254740992.0;
 
 bool key_less(const BeamIdentity& lhs, const BeamIdentity& rhs) {
@@ -44,6 +46,7 @@ bool same_key(const BeamIdentity& lhs, const BeamIdentity& rhs) {
 
 bool is_index(const double value) {
   return std::isfinite(value) and value >= 0.0 and value < max_exact_index and
+         value <= static_cast<double>(std::numeric_limits<size_t>::max()) and
          std::floor(value) == value;
 }
 
@@ -110,6 +113,14 @@ std::vector<double> read_dataset(const hid_t location_id,
   const hid_t dataset_id =
       H5Dopen2(location_id, name.c_str(), h5::h5p_default());
   CHECK_H5(dataset_id, "Failed to open dataset '" << name << "'");
+  const hid_t datatype = H5Dget_type(dataset_id);
+  CHECK_H5(datatype, "Cannot inspect " << name);
+  const bool binary64 = H5Tget_class(datatype) == H5T_FLOAT and
+                        H5Tget_size(datatype) == sizeof(double);
+  CHECK_H5(H5Tclose(datatype), "Cannot close datatype");
+  if (not binary64) {
+    ERROR("Expected float64 dataset " << name);
+  }
   const hid_t space_id = H5Dget_space(dataset_id);
   CHECK_H5(space_id, "Failed to get the dataspace of '" << name << "'");
   const int rank = H5Sget_simple_extent_ndims(space_id);
@@ -127,6 +138,9 @@ std::vector<double> read_dataset(const hid_t location_id,
                           << " columns, expected " << num_columns << ".");
   }
   const size_t num_columns_read = num_columns == 0 ? 1 : num_columns;
+  if (dims[0] > std::vector<double>{}.max_size() / num_columns_read) {
+    ERROR("Dataset " << name << " exceeds the host allocation range.");
+  }
   std::vector<double> data(static_cast<size_t>(dims[0]) * num_columns_read);
   if (not data.empty()) {
     CHECK_H5(H5Dread(dataset_id, h5::h5_type<double>(), h5::h5s_all(),
@@ -140,6 +154,8 @@ std::vector<double> read_dataset(const hid_t location_id,
 
 void write_dataset(const hid_t location_id, const std::string& name,
                    const std::vector<double>& data, const size_t num_columns) {
+  static_assert(std::numeric_limits<hsize_t>::digits >=
+                std::numeric_limits<size_t>::digits);
   const size_t num_columns_written = num_columns == 0 ? 1 : num_columns;
   const std::array<hsize_t, 2> dims{
       {static_cast<hsize_t>(data.size() / num_columns_written),
@@ -205,20 +221,45 @@ void write_beam_request(const std::string& file_name,
   if (file_system::check_if_file_exists(file_name)) {
     ERROR("The request file '" << file_name << "' already exists.");
   }
+  using RayTracer_detail::table_index;
+  table_index(request.frame, "Frame");
+  table_index(request.batch, "Batch");
+  table_index(request.samples.size(), "NumRequests");
+  table_index(request.baseline.size(), "NumBaselineRows");
+  table_index(request.eligible_parents.size(), "NumEligibleParents");
+  table_index(request.num_escaped_parents, "NumEscapedParents");
+  table_index(request.num_captured_parents, "NumCapturedParents");
+  table_index(request.subdivision_factor, "SubdivisionFactor");
+  for (const auto parent : request.eligible_parents) {
+    table_index(parent, "EligibleParents");
+  }
+  for (const auto batch : request.baseline_batches) {
+    table_index(batch, "BaselineBatches");
+    if (batch == request.batch) {
+      ERROR("The request reuses baseline batch " << batch);
+    }
+  }
   std::vector<BeamIdentity> requests{};
   requests.reserve(request.samples.size());
   for (const auto& sample : request.samples) {
     if (not sample.sample_id.has_value()) {
       ERROR("Every requested sample needs a sample ID.");
     }
-    requests.push_back({{static_cast<double>(sample.ray_index),
-                         static_cast<double>(sample.sample_id.value()),
-                         sample.pixel_offset[0], sample.pixel_offset[1]}});
+    requests.push_back(
+        {{RayTracer_detail::table_index(sample.ray_index, "RayIndex"),
+          RayTracer_detail::table_index(sample.sample_id.value(), "SampleId"),
+          sample.pixel_offset[0], sample.pixel_offset[1]}});
   }
   std::sort(requests.begin(), requests.end(), key_less);
   check_identities(requests, "requests", file_name);
   check_identities(request.baseline, "baseline identities", file_name);
 
+  for (const auto& row : requests) {
+    if (std::binary_search(request.baseline.begin(), request.baseline.end(),
+                           row, key_less)) {
+      ERROR("Request already in baseline: " << identity_text(row));
+    }
+  }
   const hid_t file_id = H5Fcreate(file_name.c_str(), h5::h5f_acc_trunc(),
                                   h5::h5p_default(), h5::h5p_default());
   CHECK_H5(file_id, "Failed to create file '" << file_name << "'");
@@ -331,6 +372,9 @@ BeamRequest read_beam_request(const std::string& file_name) {
   }
   for (const double batch :
        read_dataset(group_id, "BaselineBatches", 0, make_not_null(&num_rows))) {
+    if (batch == static_cast<double>(request.batch)) {
+      ERROR("Request reuses a baseline batch");
+    }
     request.baseline_batches.push_back(
         to_index(batch, "BaselineBatches", file_name));
   }
@@ -392,10 +436,51 @@ std::vector<BeamIdentity> read_beam_identities(
                                   << "' belongs to a different configuration "
                                      "than the request.");
     }
+    // Rebuild from the attributes. A copied CacheKey alone is insufficient.
+    BeamMetadata stored{};
+    std::vector<std::string> names{};
+    CHECK_H5(
+        H5Aiterate2(
+            dataset_id, H5_INDEX_NAME, H5_ITER_INC, nullptr,
+            [](hid_t, const char* name, const H5A_info_t*,
+               void* data) -> herr_t {
+              static_cast<std::vector<std::string>*>(data)->emplace_back(name);
+              return 0;
+            },
+            &names),
+        "Cannot enumerate beam metadata");
+    for (const auto& name : names) {
+      if (name == "Legend" or name == "CacheKey" or name.ends_with(".ver")) {
+        continue;
+      }
+      const hid_t attr = H5Aopen(dataset_id, name.c_str(), h5::h5p_default());
+      CHECK_H5(attr, "Cannot open " << name);
+      const hid_t type = H5Aget_type(attr);
+      CHECK_H5(type, "Cannot read type of " << name);
+      const bool text = H5Tget_class(type) == H5T_STRING;
+      CHECK_H5(H5Tclose(type), "Cannot close type");
+      CHECK_H5(H5Aclose(attr), "Cannot close attribute");
+      if (text) {
+        stored.text[name] =
+            h5::read_value_attribute<std::string>(dataset_id, name);
+      } else {
+        stored.numbers[name] =
+            h5::read_value_attribute<double>(dataset_id, name);
+      }
+    }
+    if (not beam_cache_reusable(stored) or
+        beam_cache_key(stored) != cache_key) {
+      ERROR("Unverified or stale beam metadata in "
+            << file_name << ". Regenerate the baseline.");
+    }
     const auto entry = [&dataset_id, &file_name](const std::string& name) {
       return to_index(h5::read_value_attribute<double>(dataset_id, name), name,
                       file_name);
     };
+    if (entry("Frame") != frame) {
+      ERROR("Wrong frame in " << file_name);
+    }
+    const size_t num_rays = entry("NumRays");
     const size_t batch = entry("Batch");
     const size_t rank = entry("Rank");
     const size_t num_ranks = entry("NumRanks");
@@ -406,6 +491,14 @@ std::vector<BeamIdentity> read_beam_identities(
                                    make_not_null(&num_rows));
     CHECK_H5(H5Fclose(file_id), "Failed to close file '" << file_name << "'");
     for (size_t row = 0; row < num_rows; ++row) {
+      const size_t parent =
+          to_index(rows[row * legend.size()], "RayIndex", file_name);
+      to_index(rows[row * legend.size() + 1], "SampleId", file_name);
+      if (parent >= num_rays or
+          not std::isfinite(rows[row * legend.size() + 2]) or
+          not std::isfinite(rows[row * legend.size() + 3])) {
+        ERROR("Invalid parent or offset in " << file_name);
+      }
       identities.push_back(
           {{rows[row * legend.size()], rows[row * legend.size() + 1],
             rows[row * legend.size() + 2], rows[row * legend.size() + 3]}});
@@ -454,7 +547,12 @@ void check_beam_request(const BeamRequest& request,
     ERROR("The live background isn't identified specifically ('"
           << live_metadata.text.at("Background")
           << "', CacheReusable 0), so it can't be matched to the saved beams. "
-             "Pass a 'background_id' that names the dataset and its version.");
+             "Regenerate with a verifiable analytic background.");
+  }
+  if (live_metadata.text.at("Projection") == "Spherical(AngularExtent)" and
+      live_metadata.numbers.at("ProjectionParameter0") != 360.0 and
+      not request.rule.ends_with("ExactLongitude/v1")) {
+    ERROR("Regenerate the partial panorama request using ExactLongitude/v1.");
   }
   const std::string live_key = beam_cache_key(live_metadata);
   if (live_key != request.cache_key) {
@@ -483,10 +581,10 @@ void check_beam_request(const BeamRequest& request,
     if (not sample.sample_id.has_value()) {
       ERROR("Every requested sample needs a sample ID.");
     }
-    const BeamIdentity identity{{static_cast<double>(sample.ray_index),
-                                 static_cast<double>(sample.sample_id.value()),
-                                 sample.pixel_offset[0],
-                                 sample.pixel_offset[1]}};
+    const BeamIdentity identity{
+        {RayTracer_detail::table_index(sample.ray_index, "RayIndex"),
+         RayTracer_detail::table_index(sample.sample_id.value(), "SampleId"),
+         sample.pixel_offset[0], sample.pixel_offset[1]}};
     if (not(is_index(identity[0]) and is_index(identity[1]) and
             identity[0] < num_rays and std::isfinite(identity[2]) and
             std::isfinite(identity[3]))) {
@@ -518,6 +616,9 @@ BeamFrame execute_beam_request(
     const std::vector<std::string>& baseline_files,
     const std::string& background_id,
     const std::optional<std::string>& output_file_name) {
+  if (rank >= num_ranks) {
+    ERROR("Invalid request rank " << rank << " of " << num_ranks);
+  }
   const auto live_metadata =
       beam_metadata(background_spacetime_ptr, camera_ptr, request.frame,
                     options, beam_options, background_id);

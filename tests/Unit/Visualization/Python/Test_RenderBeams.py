@@ -411,6 +411,33 @@ class TestRenderBeams(unittest.TestCase):
             self.assertEqual(image.masks["unresolved"][0, 0], unresolved)
 
     def test_panorama_seam(self):
+        for angle in (359.0, 359.999, np.nextafter(360.0, 0.0), 360.0):
+            meta = dict(
+                Projection="Spherical(AngularExtent)",
+                ProjectionParameter0=angle,
+            )
+            self.assertEqual(rb.wraps_horizontally(meta), angle == 360.0)
+            self.assertFalse(
+                rb.wraps_horizontally(
+                    dict(meta, Projection="Perspective(OpeningAngle)")
+                )
+            )
+        for angle in (np.nextafter(360.0, 361.0), np.nan, 0):
+            with self.assertRaises(ValueError):
+                rb.wraps_horizontally(dict(meta, ProjectionParameter0=angle))
+        status = np.full(128, ESCAPED)
+        status[0] = CAPTURED
+        samples, info = flat_space_beams(
+            (16, 8), "spherical", (360.0, 90.0), ray_status=status
+        )
+        parents = rb.subdivision_requests(samples, info)
+        self.assertIn(15, parents)
+        self.assertNotIn(112, parents)
+        samples["SampleId"][0] = 2**53 - 1
+        with self.assertRaisesRegex(ValueError, "SampleId"):
+            subdivision_samples(samples, [0])
+        with self.assertRaisesRegex(ValueError, "verified"):
+            merge_beams((samples, dict(info, CacheReusable=0)))
         resolution = (16, 4)
         nx, ny = resolution
 

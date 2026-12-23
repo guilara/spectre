@@ -113,9 +113,38 @@ Pass contiguous global parent indices and sample IDs (uintp vectors)
 with float64 offsets (N, 2) in pixels from the parent center, positive
 right and down. Partition and join on the caller side. Keep each
 (parent, ID) unique per batch. Empty batches are valid. For cache reuse
-check CacheReusable, the matching ray or beam key and both exact offsets.
+check beam_cache_reusable (Python cache_reusable), the matching ray or
+beam key and both exact offsets.
 A session retains capacity and performs no cross-call deduplication.
 Do not overlap numerical background reloads and queries.
+
+### Storage limits and reuse
+
+Camera dimensions are positive. The effective height of an upper-half
+frame is the ceiling of half its height. The product must fit size_t.
+Rank r of P starts at floor(N r / P) and ends just before the next
+boundary. A host view also needs representable signed byte counts and
+strides, including all seven doubles per history sample. Available memory
+can impose a smaller limit. Kokkos thread counts must fit a positive int.
+
+Beam and request indices and counts stored as doubles must be integers
+in [0, 2^53). This includes rank and batch attributes. Native sample IDs
+can be wider until serialization. Offsets are finite distances in pixels.
+Inspect damaged files read-only with h5py and regenerate them from the
+original sample list. Rounding can erase the distinction between keys.
+
+A full horizontal revolution means exactly 360 degrees in spherical
+projection. Vertical edges stay open. Recompute partial panorama plans
+and masks made before ExactLongitude/v1. The traced rays remain valid.
+
+Legacy Minkowski data with consistent keys remain reusable. Kerr tables
+require all three background boost fields in addition to mass, spin and
+center. Observer velocity is independent. A missing boost is unknown.
+Replay a complete legacy frame on its own or regenerate it before adding
+new batches. A path or caller label cannot verify numerical content.
+Opaque data permit replay only. Sky and exposure changes can reuse
+trusted geometry. Always verify the live configuration before extending
+a frame and use fresh output paths for regenerated data.
 
 Each ordinary solve owns one initially empty block search order. An
 augmented solve owns a center order and separate positive and negative

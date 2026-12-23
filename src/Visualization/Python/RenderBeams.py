@@ -411,9 +411,13 @@ def check_beam_metadata(
 def wraps_horizontally(metadata: Dict) -> bool:
     """Whether the left and right edges of the image meet: a spherical
     projection over 360 degrees of longitude."""
-    return str(metadata.get("Projection", "")).startswith(
-        "Spherical"
-    ) and np.isclose(metadata.get("ProjectionParameter0", np.nan), 360.0)
+    if metadata.get("Projection") != "Spherical(AngularExtent)":
+        return False
+    longitude = metadata.get("ProjectionParameter0", np.nan)
+    if not 0 < longitude <= 360:
+        raise ValueError(f"Longitude {longitude} outside (0, 360] degrees")
+    # Camera::screen_direction compares the original degrees before conversion.
+    return longitude == 360.0
 
 
 def check_beam_arrays(
@@ -978,14 +982,16 @@ def subdivision_samples(
     Returns: ray_indices (m,), pixel_offsets (m, 2) and sample_ids (m,).
     """
     offsets = subdivision_grid(factor)
-    existing_rays = np.asarray(arrays["RayIndex"]).astype(np.int64)
-    existing_ids = np.asarray(arrays["SampleId"]).astype(np.int64)
+    from spectre.RayTracer.ReadBeams import _indices
+
+    existing_rays = _indices(arrays["RayIndex"], "RayIndex")
+    existing_ids = _indices(arrays["SampleId"], "SampleId")
     existing_offsets = np.asarray(
         arrays.get("PixelOffset", np.zeros((len(existing_rays), 2))),
         dtype=float,
     )
     new_rays, new_offsets, new_ids = [], [], []
-    for ray in np.unique(np.asarray(list(ray_indices), dtype=np.int64)):
+    for ray in np.unique(_indices(list(ray_indices), "RayIndex")):
         own = existing_rays == ray
         next_id = int(existing_ids[own].max()) + 1 if np.any(own) else 0
         for offset in offsets:
@@ -993,6 +999,8 @@ def subdivision_samples(
                 np.all(np.abs(existing_offsets[own] - offset) <= 1e-12, axis=1)
             ):
                 continue
+            if next_id >= 2**53:
+                raise ValueError(f"SampleId={next_id} outside [0, 2^53)")
             new_rays.append(ray)
             new_offsets.append(offset)
             new_ids.append(next_id)
@@ -1023,9 +1031,11 @@ def merge_beams(*tables: Tuple[Dict, Dict]) -> Tuple[Dict, Dict]:
     """
     if not tables:
         raise ValueError("No beam tables to merge.")
+    from spectre.RayTracer.ReadBeams import _indices, cache_reusable
+
     reference = _configuration(tables[0][1])
     batches = set()
-    for _, metadata in tables:
+    for arrays, metadata in tables:
         configuration = _configuration(metadata)
         differing = sorted(
             key
@@ -1039,6 +1049,14 @@ def merge_beams(*tables: Tuple[Dict, Dict]) -> Tuple[Dict, Dict]:
                 "The beam tables belong to different configurations: they "
                 f"differ in {differing}."
             )
+        if not cache_reusable(metadata):
+            raise ValueError(
+                "Cannot merge without verified background identity"
+            )
+        for field in ("RayIndex", "SampleId"):
+            _indices(arrays[field], field)
+        _indices(metadata.get("Batches", []), "Batches")
+        _indices(metadata.get("Batch", 0), "Batch")
         batches.update(int(batch) for batch in metadata.get("Batches", []))
         if "Batch" in metadata:
             batches.add(int(metadata["Batch"]))

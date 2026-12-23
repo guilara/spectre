@@ -10,9 +10,7 @@
 #include <utility>
 #include <variant>
 
-#include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/WrappedGr.hpp"
 #include "ParallelAlgorithms/RayTracer/TraceBatch.hpp"
-#include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/KerrSchild.hpp"
 #include "Utilities/Gsl.hpp"
 #include "Utilities/Kokkos/KokkosCore.hpp"
 
@@ -65,16 +63,6 @@ TraceSession::TraceSession(const BackgroundSpacetime& background, Camera camera,
   metadata_ =
       beam_metadata(make_not_null(background_.get()), make_not_null(&camera_),
                     frame_, options_, beam_options_);
-  // The legacy identifier predates support for boosts. Extend only the
-  // session metadata so existing beam files retain their original keys.
-  if (const auto* kerr =
-          dynamic_cast<const WrappedGr<gr::Solutions::KerrSchild>*>(
-              background_.get())) {
-    const auto& boost = kerr->wrapped_solution().boost_velocity();
-    metadata_.numbers["BackgroundBoostX"] = boost[0];
-    metadata_.numbers["BackgroundBoostY"] = boost[1];
-    metadata_.numbers["BackgroundBoostZ"] = boost[2];
-  }
 }
 
 std::string TraceSession::ray_key() const {
