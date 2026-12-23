@@ -12,6 +12,388 @@ from spectre.Visualization import BeamTransfer as b
 
 
 class TestTransfer(unittest.TestCase):
+    def test_reconstruction(self):
+        import json
+        from unittest.mock import Mock, patch
+
+        import pandas as pd
+
+        plan = dict(
+            costs=[1],
+            keys=[[600, 0]],
+            identities=[[100, 2, 0, 0]],
+            arms={arm: dict(order=[[600, 0]]) for arm in "EMU"},
+        )
+        sample = dict(parents=[1], chunks=list(range(8)), digest="synthetic")
+        pop = dict(
+            mask=np.array([0, 0]), area=np.array([2.0]), parent=np.array([1])
+        )
+        fake = Mock()
+
+        def evaluate(parent, x):
+            z = np.zeros(len(x))
+            return dict(
+                values=np.ones((len(x), 4, 3)),
+                ray=z + parent,
+                sid=z,
+                code=z.astype(int),
+                direction=np.tile([1.0, 0, 0], (len(x), 1)),
+                extent=z,
+                dist=z,
+            )
+
+        fake.evaluate.side_effect = evaluate
+        from Test_BeamValidation import FakeReferenceTracer
+
+        result = FakeReferenceTracer(overrides={1: (1, True)}).trace(
+            np.array([1]), np.zeros((1, 2))
+        )
+        result["Launches"] = np.array([[1.0, 0, 0]])
+        with (
+            TemporaryDirectory() as tmp,
+            patch.object(b, "ROOT", Path(tmp)),
+            patch.object(b, "checked", return_value=(plan, sample)),
+            patch.object(b, "pop", return_value=pop),
+            patch.object(b, "load_base"),
+            patch.object(b, "study"),
+            patch.object(b.r, "union_frame"),
+            patch.object(b.c, "Search", return_value=fake),
+            patch.object(b, "valid_reference", return_value=result),
+            patch.object(b, "points", return_value=np.zeros((2, 2))),
+            patch.object(b, "summarize") as summary,
+            patch.object(b, "figures") as draw,
+        ):
+            b.analyze()
+            out = Path(tmp) / "results"
+            summary.assert_called_once_with(out, pop, plan, sample)
+            draw.assert_called_once_with(out, plan)
+            with np.load(out / "flux.npz") as data:
+                assert_equal(data["Q"], 2)
+                assert_equal(data["cv"], 0)
+                assert_equal(data["R"][:, :, :, 0], 2)
+            self.assertEqual(fake.evaluate.call_count, 24)
+            self.assertEqual(
+                json.loads((out / "incomplete.json").read_text()), []
+            )
+            frame = pd.read_csv(out / "nodes.csv")
+            self.assertEqual(frame.query("method=='E1'").gain.tolist(), [0] * 8)
+        with (
+            TemporaryDirectory() as tmp,
+            patch.object(b, "TANGENT", Path(tmp) / "tangents.h5"),
+        ):
+            b.TANGENT.write_bytes(b"sample")
+            b.reserve(b.TANGENT, 1, 1, "synthetic")
+            b.publish(b.TANGENT, 1, b.time.monotonic())
+            with (
+                patch.object(
+                    b.r, "read_chunk", return_value=({"Seal": "stale"}, {}, {})
+                ),
+                self.assertRaises(AssertionError),
+            ):
+                b.study(plan, sample)
+        with (
+            patch.object(
+                b, "load_base", return_value=SimpleNamespace(arrays={})
+            ),
+            patch.object(
+                b.r,
+                "render_production",
+                return_value=SimpleNamespace(
+                    footprints={"AngularJacobian": np.full((1, 2, 2), np.nan)},
+                    rows={"BeamValid": np.array([True])},
+                ),
+            ),
+            patch.object(
+                b.r,
+                "frame_index",
+                return_value=SimpleNamespace(mask_code=np.zeros(12288)),
+            ),
+            patch.object(b.r, "trusted_classes"),
+            patch.object(b.h.cal, "parent_footprints"),
+            self.assertRaises(AssertionError),
+        ):
+            b.population()
+
+    def test_scene_and_cost_guards(self):
+        import json
+        from unittest.mock import Mock, patch
+
+        self.assertEqual(b.key(dict(Mass=1, SkyColor="ignored")), "Mass=1\n")
+        position = [np.hypot(50, 0.5) * np.sqrt(3) / 2, 0, 25]
+        metadata = {"CameraPosition" + k: x for k, x in zip("XYZ", position)}
+        for axis in ("FourVelocity", "Forward", "Up", "Right"):
+            for k in "TXYZ":
+                metadata["Camera" + axis + k] = 0.0
+        with self.assertRaises(AssertionError):
+            b.orientation(metadata, 60)
+        del metadata["CameraPositionY"]
+        with self.assertRaisesRegex(KeyError, "CameraPositionY"):
+            b.orientation(metadata, 60)
+        ref = Mock(options={}, stencil={})
+        ref.metadata.return_value = {"Mass": 1}
+        beam = Mock()
+        beam.metadata.return_value = {"Mass": 1}
+        with (
+            patch.object(b, "rt") as rt,
+            patch.object(b, "camera") as camera,
+            patch.object(b.v, "ReferenceRayTracer", return_value=ref),
+            patch.object(b.f, "AnalyticBeamTracer", return_value=beam),
+            patch.object(
+                b, "scene", return_value=dict(cacheKey="Mass=1\n", metadata={})
+            ),
+        ):
+            rt.num_threads.return_value = 6
+            self.assertEqual(b.acquire(), (beam, ref))
+            camera.assert_called_once_with(60)
+            camera.return_value.make_camera.assert_called_once_with(
+                integration_time=500.0
+            )
+            rt.KerrSchild.assert_called_once_with(
+                mass=1.0, spin=[0.0, 0.0, 0.5]
+            )
+            beam.metadata.return_value = {"Mass": 2}
+            with self.assertRaises(AssertionError):
+                b.acquire()
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "protocol.json").write_text(
+                json.dumps(dict(settings=dict(CacheKey="one")))
+            )
+            (root / "C_plan.json").write_text(
+                json.dumps(dict(Inputs=dict(CacheKey="two")))
+            )
+            with (
+                patch.object(b.c, "ROOT", root),
+                patch.object(b.c.d, "ROOT", root),
+                self.assertRaises(AssertionError),
+            ):
+                b.main("scene")
+            center = root / "center.h5"
+            center.write_bytes(b"existing")
+            with (
+                patch.object(b, "CENTERS", center),
+                patch.object(b, "scene", return_value=dict(digest="sealed")),
+                patch.object(b, "acquire", return_value=(beam, ref)),
+            ):
+                with self.assertRaisesRegex(ValueError, "No overwrite"):
+                    b.main("centers")
+                self.assertEqual(center.read_bytes(), b"existing")
+                with self.assertRaises(AssertionError):
+                    center.with_suffix(".reserved").write_text('[1,"stale"]')
+                    b.load_base(False)
+            duplicate = dict(
+                identities=[[0, 1, 0, 0], [0, 1, 0.25, 0]],
+                keys=[[0, 0], [1, 0]],
+            )
+            with (
+                patch.object(b, "checked", return_value=(duplicate, {})),
+                patch.object(b, "load_base"),
+                patch.object(b, "acquire") as acquire,
+                self.assertRaises(AssertionError),
+            ):
+                b.tangents()
+            acquire.assert_not_called()
+            with (
+                patch.object(
+                    b,
+                    "pop",
+                    return_value=dict(
+                        parent=np.array([0]), E=np.array([False])
+                    ),
+                ),
+                patch.object(
+                    b, "load_base", return_value=SimpleNamespace(arrays={})
+                ),
+                patch.object(
+                    b.r, "existing_lattice_keys", return_value=([], 0)
+                ),
+                self.assertRaisesRegex(ValueError, "No eligible E"),
+            ):
+                b.plan()
+
+    def test_population_tables(self):
+        from unittest.mock import patch
+
+        import pandas as pd
+        from matplotlib.figure import Figure
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            plan = dict(
+                keys=[[0, 0]],
+                costs=[1],
+                arms={k: dict(order=[[0, 0]]) for k in "EMU"},
+            )
+            p = dict(
+                parent=np.array([0, 2]),
+                E=np.array([True, False]),
+                M=np.array([False, True]),
+                near=np.zeros(3, bool),
+            )
+            s = dict(
+                parents=[0, 2],
+                strata=[dict(Nh=2, nh=2, chosen=[0, 1], pi=1.0, code=[0, 0])],
+            )
+            methods = ["B", "E1", "M1", "U1"]
+            rows = []
+            for tag in methods:
+                for parent in (0, 2):
+                    for j in range(8):
+                        gain = float(tag == "E1" and parent == 0)
+                        rows.append(
+                            dict(
+                                method=tag,
+                                parent=parent,
+                                j=j,
+                                H=1 - gain,
+                                gain=gain,
+                                corrected=gain,
+                                newWrong=0,
+                                unknown=0,
+                                persistent=1 - gain,
+                                fixedSky=gain,
+                                fixedCapture=0,
+                                wrongSky=0,
+                                wrongCapture=0,
+                                gainLow=gain,
+                                gainHigh=gain,
+                                ownSky=0.25,
+                                ownSq=1,
+                                pairSky=1,
+                                pairSq=1,
+                                pairOldSq=1,
+                                skyGained=0,
+                                skyLost=0,
+                                closer=1,
+                                worse=0,
+                                high=1,
+                                highBetter=1,
+                                changed=gain,
+                                changedVisibility=gain,
+                                predictionUnknown=0,
+                                joint1=1,
+                                jointSq1=1,
+                            )
+                        )
+            pd.DataFrame(rows[::-1]).to_csv(out / "nodes.csv", index=False)
+            pd.DataFrame(dict(parent=[0], j=[0], changed=[128])).to_csv(
+                out / "localization.csv", index=False
+            )
+            flux = np.zeros((8, 2, 4, 4))
+            flux[:, 0, 1, :] = 0.5
+            np.savez(
+                out / "flux.npz", methods=methods, cv=flux, direct=flux * 2
+            )
+            b.summarize(out, p, plan, s)
+            vis = (
+                pd.read_csv(out / "visibility.csv")
+                .query("method=='E1'")
+                .set_index("domain")
+            )
+            self.assertEqual(vis.loc["all", "mean"], 0.5)
+            self.assertEqual(vis.loc["E", "mean"], 1.0)
+            self.assertEqual(vis.loc["M", "mean"], 0.0)
+            self.assertNotIn("neither", vis.index)
+            photo = pd.read_csv(out / "photometry.csv").query(
+                "method=='E1' and domain=='all'"
+            )
+            assert_equal(photo["mean"].to_numpy(), 0.25)
+            assert_equal(photo.direct.to_numpy(), 0.5)
+            assert_equal(pd.read_csv(out / "geometry.csv").ownRMS.to_numpy(), 2)
+            self.assertEqual(
+                pd.read_csv(out / "savings.csv").fraction.item(), 0.25
+            )
+            with patch.object(Figure, "savefig", autospec=True) as save:
+                b.figures(out, plan)
+                fig, file = save.call_args.args
+                self.assertEqual(file, out / "cost.png")
+                assert_equal(fig.axes[0].lines[1].get_ydata(), [0, 500000])
+                assert_equal(fig.axes[1].lines[1].get_ydata(), [0, 2.5e14])
+
+    def test_sealed_sample(self):
+        import json
+        import time
+        from unittest.mock import patch
+
+        from Test_BeamValidation import FakeReferenceTracer
+
+        with TemporaryDirectory() as tmp, patch.object(b, "ROOT", Path(tmp)):
+            root = Path(tmp)
+            scene = b.seal(root / "scene.json", dict(cacheKey="key"))
+            self.assertEqual(b.scene()["cacheKey"], "key")
+            with self.assertRaises(FileExistsError):
+                b.seal(root / "scene.json", {})
+            centers = root / "center.h5"
+            other = root / "round.h5"
+            for file in (centers, other):
+                b.reserve(file, 2, 2, scene["digest"])
+                file.write_bytes(b"ab")
+                b.publish(file, 2, time.monotonic())
+                self.assertEqual(
+                    b.read(file.with_suffix(".receipt"))["count"], 2
+                )
+                b.receipt(file, 2, scene["digest"])
+            archive = root / "population.npz"
+            np.savez(archive, parent=[7])
+            pop = b.seal(
+                root / "population.json",
+                dict(
+                    scene=scene["digest"],
+                    baseline=[b.sha(centers), b.sha(other)],
+                    archive=b.sha(archive),
+                ),
+            )
+            m = b.seal(
+                root / "plan.json",
+                dict(
+                    population=pop["digest"],
+                    keys=[[0, 0]],
+                    identities=[[7, 1, 0, 0]],
+                ),
+            )
+            beams = SimpleNamespace(
+                arrays={
+                    "RayIndex": np.array([7]),
+                    "PixelOffset": np.zeros((1, 2)),
+                }
+            )
+            with (
+                patch.object(b, "CENTERS", centers),
+                patch.object(b, "ROUND", other),
+                patch.object(b, "load_base", return_value=beams),
+                patch.object(b, "design", return_value=([], [7])),
+                patch.object(b, "study"),
+            ):
+                assert_equal(b.pop()["parent"], [7])
+                b.main("sample")
+                plan, s = b.checked()
+                self.assertEqual(plan, m)
+                self.assertEqual(
+                    [(ch["j"], ch["count"]) for ch in s["chunks"]],
+                    [(i, 512) for i in range(8)],
+                )
+                fake = FakeReferenceTracer()
+                with patch.object(
+                    b, "acquire", return_value=(None, fake)
+                ) as get:
+                    b.main("references")
+                    b.main("resume")
+                    self.assertEqual(fake.num_rays, 4096)
+                    get.assert_called_once_with()
+                path = b.c.phase.path(root, s["chunks"][0])
+                path.with_suffix(".reserved").write_text("stale")
+                with self.assertRaises(AssertionError):
+                    b.main("resume")
+                archive.write_bytes(b"stale")
+                with self.assertRaises(AssertionError):
+                    b.pop()
+            stale = dict(scene, cacheKey="other")
+            (root / "scene.json").write_text(json.dumps(stale))
+            with self.assertRaises(AssertionError):
+                b.scene()
+            with self.assertRaisesRegex(ValueError, "foreign"):
+                b.dispatch("foreign")
+
     def test_block_covariance(self):
         # Perfectly anticorrelated neighbors cancel within each draw.
         design = dict(

@@ -22,6 +22,18 @@ def field(d, values):
 
 
 class TestSpatial(unittest.TestCase):
+    def test_probe_geometry(self):
+        t = np.tile(np.eye(3, 2), (3, 1, 1))
+        f = s.features(X, np.c_[X, np.ones(3)], t)
+        close(
+            [f[k] for k in ("longest", "a", "R", "D", "s", "W")],
+            [np.sqrt(2), np.sqrt(2), 0, 0, 1, 0],
+        )
+        t[2, :, 1] = 0
+        self.assertTrue(np.isnan(s.features(X, np.c_[X, np.ones(3)], t)["W"]))
+        eq(s.vertices("3"), (1 - np.eye(3)) / 2)
+        eq(s.vertices("00"), [[1, 0, 0], [0.75, 0.25, 0], [0.75, 0, 0.25]])
+
     def test_representable_and_fold(self):
         # The polynomial before normalization has linear y, cubic x.
         pt = np.array([0.31, 0.33])

@@ -19,6 +19,251 @@ class TestMissedSky(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.stack.enter_context(m.c.d.offline())
 
+    def test_archive_boundaries(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        root = Path(self.stack.enter_context(TemporaryDirectory()))
+        for module in (m.b, m.c, m.loc):
+            self.stack.enter_context(patch.object(module, "ROOT", root))
+        (root / "SHA256SUMS").write_text("fixture")
+        with (
+            patch.object(
+                m.c.phase,
+                "load",
+                return_value=(
+                    {"Cohort": {"MaskedRequestParents": []}},
+                    None,
+                    None,
+                    None,
+                ),
+            ),
+            patch.object(m.c, "checked", return_value={}),
+        ):
+            with self.assertRaises(AssertionError):
+                m.freeze(root / "geometry")
+        assert_equal(
+            m.b.read(root / "geometry/protocol.json")["primary"],
+            "60_16 E66 residual Z0",
+        )
+        m.b.seal(
+            root / "protocol.json",
+            dict(parents=list(range(27)), fingerprint="new"),
+        )
+        with self.assertRaises(AssertionError):
+            m.references("90_8", dict(fingerprint=np.array("old")))
+        (root / "results").mkdir()
+        truth = np.array([m.v.SKY, m.v.CAPTURED_OUTCOME])
+        np.save(root / "results/outcomes.npy", truth)
+        for file in ("sample", "manifest"):
+            m.b.seal(root / (file + ".json"), dict(fingerprint="a"))
+        codes = np.tile(truth[::-1, None], (1, 8))
+        codes[:, 7] = truth
+        np.savez(root / "stage1.npz", codes=codes)
+        with (
+            patch.object(m.loc, "reference", return_value=(truth, [])),
+            patch.object(m.loc, "STAGES", [1]),
+        ):
+            assert_equal(m.localized()[0]["net"], 2)
+
+    def test_study_tables(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        import pandas as pd
+
+        ids = np.array([0, 1, 2])
+        a, b, r = np.indices((2, 2, 2)).reshape(3, 8)
+        labels = np.tile(
+            np.stack([a, b, b, b, b])[:, None, None, :], (1, 3, 8, 1)
+        )
+        truth = np.broadcast_to(r, (3, 8, 8))
+        g = dict(
+            ids=ids,
+            pop=ids,
+            weight=np.ones((3, 8)),
+            labels=labels,
+            owners=labels[..., None],
+            scores=np.zeros((3, 3, 8, 8)),
+            cuts=np.ones((3, 20, 3, 5)),
+            sets=np.broadcast_to(r == 1, (9, 3, 8, 8)),
+            stratum=ids,
+            region=ids + 1,
+            domain=ids + 1,
+        )
+        with (
+            TemporaryDirectory() as tmp,
+            patch.multiple(m, ROOT=Path(tmp), STAGES=("90_8",)),
+            patch.object(m, "references", return_value=(truth, [])),
+            patch.object(m, "localized", return_value=[]),
+        ):
+            root = Path(tmp)
+            folder = root / "geometry"
+            folder.mkdir()
+            protocol = m.b.seal(folder / "protocol.json", dict(archives={}))
+            m.b.seal(
+                folder / "lock.json",
+                dict(protocol=protocol["digest"], seals={"90_8": m.digest(g)}),
+            )
+            np.savez(folder / "90_8.npz", **g)
+            out = root / "results"
+            m.analyze(out)
+            stats = pd.read_csv(out / "statistics.csv")
+            q = stats.query("region=='all' and method=='E66'").set_index(
+                "metric"
+            )
+            assert_allclose(
+                q.loc[["gain", "Z0", "original", "final"], "mean"],
+                [0, 1 / 8, 0.5, 0.5],
+            )
+            assert_equal(np.load(out / "90_8.npy"), truth)
+            import matplotlib.pyplot as plt
+            from matplotlib.figure import Figure
+
+            with patch.object(
+                Figure,
+                "savefig",
+                autospec=True,
+                side_effect=OSError("disk full"),
+            ) as save:
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    m.figures(out)
+                fig = save.call_args.args[0]
+                plt.close(fig)
+                self.assertEqual(fig.axes[0].get_title(), "90°   8 × 16")
+                assert_allclose(fig.axes[0].lines[-1].get_ydata(), [0, 10])
+            m.b.seal(root / "sample.json", dict(parents=[]))
+            old = root / "old/results"
+            old.mkdir(parents=True)
+            m.b.seal(root / "old/sample.json", dict(parents=[]))
+            (old / "ledger.csv").write_text(
+                "id,parent,j,sha,count\n9,3,0,x,2\n"
+            )
+            (out / "ledger.csv").write_text(
+                "stage,chunk,parent,draw,sha,count\n60_16,8,3,0,x,2\n"
+            )
+            result = m.b.read(out / "results.json")
+            result.pop("digest")
+            result["files"]["ledger.csv"] = m.b.sha(out / "ledger.csv")
+            (out / "results.json").unlink()
+            m.b.seal(out / "results.json", result)
+            with (
+                patch.object(m.b, "ROOT", root / "old"),
+                self.assertRaises(AssertionError),
+            ):
+                m.audit(out)
+            (out / "ranking.csv").write_text("stale")
+            with self.assertRaises(AssertionError):
+                m.audit(out)
+
+    def test_class_support(self):
+        from types import SimpleNamespace
+
+        index = SimpleNamespace(
+            resolution=(128, 96),
+            wrap=False,
+            column=np.array([0, 1]),
+            line=np.zeros(2, int),
+            rows=dict(
+                RayIndex=np.array([0, 1]),
+                SampleId=np.zeros(2, int),
+                PixelOffset=np.zeros((2, 2)),
+            ),
+        )
+        xy = np.array([[0.0, 0.0], [0.5, 0.0], [1.0, 0.0]])
+        assert_allclose(m.distances(index, 0, xy, [True, False]), [0, 0.5, 1])
+        assert_allclose(m.distances(index, 0, xy, [True, True]), [0, 0.5, 0])
+        index.first = np.arange(128 * 96)
+        index.count = np.zeros(128 * 96, int)
+        index.count[:2] = 1
+        index.max_offset = 0.0
+        index.rows.update(
+            RayStatus=np.array([m.v.CAPTURED, m.v.ESCAPED]),
+            SkyDirection=np.tile([0.0, 0.0, 1.0], (2, 1)),
+        )
+        index.classes = np.array([m.v.CAPTURED_OUTCOME, m.v.SKY])
+        frame = SimpleNamespace(index=index)
+        trust = SimpleNamespace(captured=[True, False], escaped=[False, True])
+        data = dict(ids=np.array([0]), weight=np.ones((1, 8)))
+        with patch.object(m.c, "sample", return_value=xy[[0, 2]]):
+            g = m.geometry(90, 1, (dict(chunks=[]), [frame] * 5, trust, data))
+        assert_equal(g["owners"][0, 0, 0, :, 0], [0, 1])
+        assert_equal(g["dist"][:, 0, 0], [[0, 1], [1, 0]])
+
+    def test_sealed_geometry(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as tmp, patch.object(m, "ROOT", Path(tmp)):
+            folder = Path(tmp) / "geometry"
+            folder.mkdir()
+            stage = m.STAGES[0]
+            protocol = m.b.seal(folder / "protocol.json", dict(archives={}))
+            data = dict(ids=np.array([1, 5]))
+            m.b.seal(
+                folder / "lock.json",
+                dict(
+                    protocol=protocol["digest"], seals={stage: m.digest(data)}
+                ),
+            )
+            path = folder / (stage + ".npz")
+            np.savez(path, **data)
+            assert_equal(m.load_geometry(stage)["ids"], [1, 5])
+            np.savez(path, ids=[5, 1])
+            with self.assertRaises(AssertionError):
+                m.load_geometry(stage)
+
+    def test_conditional_rates(self):
+        d = {
+            k + i: m.Estimate(x, 0.0)
+            for i in "01"
+            for k, x in zip(
+                ("A", "p", "J", "C", "G"), (4.0, 10.0, 1.0, 2.0, 1.0)
+            )
+        }
+        d.update(
+            Z0=m.Estimate(2.0, 0.0),
+            finalCapture=m.Estimate(4.0, 0.0),
+            finalSky=m.Estimate(1.0, 0.0),
+        )
+        result = m.metrics(d)
+        assert_allclose(
+            [
+                result[k].value
+                for k in ("error0", "rate0", "regression1", "help1")
+            ],
+            [0.4, 0.5, 1 / 6, 2 / 3],
+        )
+
+    def test_deleted_draw(self):
+        g = dict(
+            ids=np.array([0, 1, 2]),
+            weight=np.ones((3, 8)),
+            labels=np.zeros((1, 3, 8, 2)),
+            scores=np.zeros((1, 3, 8, 2)),
+            cuts=np.ones((1, 20, len(m.BUDGETS), 3)),
+            stratum=np.array([0, 1, 0]),
+        )
+        g["cuts"][..., 2] = 2
+        with patch.object(
+            m.b,
+            "read",
+            return_value=dict(strata=[dict(Nh=6, nh=2), dict(Nh=10, nh=2)]),
+        ):
+            assert_equal(m.design_weight(g).ravel(), [3, 5, 3])
+        z = np.zeros((3, 8, 2))
+        z[0, 0, 0] = 1
+        d = {
+            name: z
+            for name in ("A0", "A1", "Z0", "J1", "gain", "inc14", "inc26")
+        }
+        tables = dict(delete=[], sensitivity=[])
+        m.sensitivity(g, d, "90_8", tables)
+        assert_allclose(
+            [r["gain"] for r in tables["delete"][:3]], [1 / 48, 0, 1 / 42]
+        )
+        assert_equal(tables["sensitivity"][0]["excess"], 0.5)
+
     def test_cells(self):
         a, b, r = np.indices((2, 2, 2)).reshape(3, 8)
         code = m.cells(a, b, r)
@@ -163,6 +408,17 @@ class TestMissedSky(unittest.TestCase):
             )
             self.assertEqual(result.errors + result.failures, [])
             self.assertEqual(result.testsRun, len(names))
+
+    def test_cutoff_mass(self):
+        g = dict(
+            ids=np.arange(3),
+            weight=np.ones((3, 8)),
+            labels=np.zeros((5, 3, 8, 20)),
+            scores=np.arange(1440),
+        )
+        cuts = m.cutoffs(g)
+        assert_equal(cuts[:, 0, :, 2], 480)
+        assert_equal(cuts[:, 1:9, :, 2], 420)
 
 
 if __name__ == "__main__":

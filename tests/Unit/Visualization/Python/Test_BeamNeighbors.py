@@ -447,6 +447,59 @@ class TestBeamNeighbors(unittest.TestCase):
         return os.path.join(self.test_dir, name)
 
     # 1. Owners
+    def test_summary_fields(self):
+        import hashlib
+        from types import SimpleNamespace
+
+        self.assertEqual(
+            neighbors.mask_names(21),
+            ["failed", "unavailable", "needs_subdivision"],
+        )
+        x = [1.0, 3.0, np.nan]
+        self.assertEqual(neighbors._finite_mean(x), 2.0)
+        self.assertEqual(neighbors._finite_max(x), 3.0)
+        self.assertEqual(
+            neighbors._weighted_summary(x, [1, 4, 20]),
+            dict(Count=2, Median=3, P95=3, Max=3),
+        )
+        npt.assert_equal(
+            neighbors._equal_directions([x, x], [x, [1.0, 3.0, 0.0]]),
+            [True, False],
+        )
+        self.assertEqual(
+            neighbors._digest({"x": np.array([7])}),
+            hashlib.sha256(
+                b"BeamNeighborGeometry v1\nx (1,)\n" + (7).to_bytes(8, "little")
+            ).hexdigest(),
+        )
+        own = SimpleNamespace(
+            visibility_conflict=[True, False], outcome=np.array([1, 0])
+        )
+        npt.assert_equal(
+            neighbors.variant_outcomes(own, neighbors.INCLUSIVE), [1, 0]
+        )
+        npt.assert_equal(
+            neighbors.variant_outcomes(own, neighbors.CONSERVATIVE),
+            [neighbors.UNCERTAIN_OUTCOME, 0],
+        )
+        e = dict(Error=[2], Relative=[np.nan])
+        row = neighbors._worst_entry(
+            0, [11], 4, e, dict(Error=[1], Relative=[0.5]), "white"
+        )
+        self.assertEqual(
+            row,
+            dict(
+                RayIndex=11,
+                X=3,
+                Y=2,
+                Sky="white",
+                ErrorProduction=2,
+                ErrorNearest=1,
+                RelativeErrorProduction=None,
+                RelativeErrorNearest=0.5,
+            ),
+        )
+
     def test_common_support(self):
         # The last two nodes are lost and gained respectively.
         result = neighbors.paired_angles(
@@ -846,6 +899,17 @@ class TestBeamNeighbors(unittest.TestCase):
         self.assertTrue(
             np.all(geometry.nearest.distance2 <= geometry.production.distance2)
         )
+        snap = neighbors._nearest_snapshot(
+            geometry.nearest, geometry.weights, np.ones(63)
+        )
+        other_snap = dict(snap, white_flux=snap["white_flux"] + 1)
+        self.assertFalse(neighbors._same_snapshot(snap, other_snap))
+        coverage = (
+            np.isfinite(geometry.nearest.direction[:, :, 0])
+            @ geometry.weights
+            / sum(geometry.weights)
+        )
+        npt.assert_allclose(snap["white_flux"][:, 0], coverage, atol=1e-14)
         self.assertGreater(checks["UnchangedOwners"]["Nodes"], 0)
         self.assertLessEqual(
             checks["UnchangedOwners"]["MaxAngleToProduction"], ROUNDOFF
@@ -946,6 +1010,9 @@ class TestBeamNeighbors(unittest.TestCase):
         s_t = np.array([[c * np.cos(b), 0.0], [0.0, c], [-c * np.sin(b), 0.0]])
         _, index = tangent_frame([n_s, n_t], [scaled_identity_jacobian(a), s_t])
         consistency = local_consistency(index, [0, 1], radius=1.0)
+        npt.assert_equal(consistency.position([1, 0, 1]), [1, 0, 1])
+        with self.assertRaisesRegex(ValueError, "without a consistency"):
+            consistency.position([2])
         npt.assert_array_equal(
             consistency.status, CONSISTENCY_STATUS.index("ok")
         )
@@ -1408,6 +1475,34 @@ class TestBeamNeighbors(unittest.TestCase):
         self.assertEqual(file_hashes(files), before)
         self.assertEqual(summary["Integrations"], 0)
         checks = summary["Quadratures"]["4x8"]["Checks"]
+        lines = neighbors.comparison_table(summary, studies)
+        self.assertEqual(lines[3], "Quadrature 4x8")
+        self.assertEqual(lines[5].split()[9:11], ["-", "-"])
+        study = studies[0]
+        geom = study.geometry
+        counts = []
+        for row in study.parent_rows:
+            donors = row["Geometry"]["Donors"]
+            fractions = [d["WeightFraction"] for d in donors]
+            self.assertEqual(fractions, sorted(fractions, reverse=True))
+            self.assertAlmostEqual(
+                sum(fractions), row["Geometry"]["DonorParentWeight"]
+            )
+            counts.append(len(donors))
+        self.assertGreater(max(counts), 1)
+        npt.assert_equal(
+            neighbors._relative_errors([[3.0, 4.0]], [[0.0, 2.0]]), [2.5]
+        )
+        npt.assert_equal(neighbors._error_norm([[3.0, 4.0]]), [5.0])
+        first = neighbors._group_geometry(
+            geom, np.arange(len(geom.parents)) == 0
+        )
+        changed = geom.nearest.owner_row[0] != geom.production.owner_row[0]
+        self.assertAlmostEqual(
+            first["OwnerChangeWeightFractionSum"],
+            sum(w for flag, w in zip(changed, geom.weights) if flag)
+            / sum(geom.weights),
+        )
         for replay in checks["ProductionReplayCheck"].values():
             self.assertLessEqual(replay["MaxRelDifference"], CONTROL_TOLERANCE)
         self.assertEqual(checks["ProductionOwnerCheck"]["Mismatches"], 0)
@@ -1457,6 +1552,12 @@ class TestBeamNeighbors(unittest.TestCase):
             for term in ("Flux", "ReferenceFlux"):
                 self.assertIn(term, row[NEAREST]["Flux"]["smooth"])
         flux = group["Flux"]["white"]
+        classes = {
+            (row["X"], min(row["Y"], 8 - row["Y"]))
+            for row in studies[0].parent_rows
+            if row[PRODUCTION]["Complete"] and row[NEAREST]["Complete"]
+        }
+        self.assertEqual(flux["MirrorClasses"]["Classes"], len(classes))
         for method in (PRODUCTION, NEAREST):
             residual = flux["DecompositionResidual"][method]
             if residual is not None:
@@ -1571,6 +1672,24 @@ class TestBeamNeighbors(unittest.TestCase):
         )
         with no_tracing():
             summary = frame_geometry_summary(image, frame_index(image))
+        g = study_geometry(image, frame_index(image), np.arange(117))
+        good = g.target_mask == 0
+        w = g.weights / sum(g.weights)
+        a, b = g.production, g.nearest
+        fraction = (a.owner_row[good] != b.owner_row[good]) @ w
+        self.assertAlmostEqual(
+            summary["OwnerChange"]["WeightFraction"]["Mean"],
+            sum(fraction) / len(fraction),
+        )
+        sky = a.node_class[good] == ESCAPED_CLASS
+        self.assertEqual(
+            summary["Extent"][PRODUCTION]["ParentsAnyAbove2Pi"],
+            sum(any(row) for row in sky & (a.extent[good] > 2 * np.pi)),
+        )
+        delta = abs(sky @ w - (b.node_class[good] == ESCAPED_CLASS) @ w)
+        self.assertAlmostEqual(
+            summary["PredictedCoverageChange"]["Max"], max(delta)
+        )
         self.assertEqual(summary["Parents"], 13 * 9)
         self.assertEqual(
             summary["Checks"]["DistanceInvariant"]["Violations"], 0

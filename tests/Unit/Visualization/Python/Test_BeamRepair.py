@@ -31,6 +31,202 @@ class CountingTracer(fixtures.FakeBeamTracer):
 
 
 class TestBeamRepair(unittest.TestCase):
+    def test_command_pipeline(self):
+        import csv
+        import json
+
+        from click.testing import CliRunner
+
+        from spectre.Visualization import BeamValidation as v
+
+        original = fixtures.flat_metadata
+
+        def settings(*args, **kwargs):
+            data = original(*args, **kwargs)
+            data.update(
+                RelTol=1e-6,
+                MaxRedshift=10.0,
+                PoleTolerance=1e-8,
+                GrazingTolerance=1e-8,
+                NumCrossingSamples=8,
+                LengthScale=1.0,
+                StencilScale=1.0,
+                MaxStencilRetries=2,
+            )
+            data["CacheKey"] = fixtures.cache_key(data)
+            return data
+
+        config_patch = patch.object(fixtures, "flat_metadata", settings)
+        config_patch.start()
+        self.addCleanup(config_patch.stop)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.path = lambda name: os.path.join(tmp, name)
+            fixture = calibration.TestBeamCalibration
+            beams, files, request = fixture.request_and_rays(self)
+            req = self.path("request.h5")
+            v.write_request(request, req)
+            prefix = self.path("case")
+            args = ["--request", req]
+            for file in files:
+                args.extend(["--replay-beams", file])
+            runner = CliRunner()
+            cmd = repair.study_beam_repair_command
+            result = runner.invoke(
+                cmd,
+                ["plan", *args, "--budget", "1", "--arm", "U", "-o", prefix],
+                catch_exceptions=False,
+            )
+            self.assertEqual(result.exit_code, 0, result.output)
+            path = prefix + "_plan.json"
+            plan = repair.read_plan(path)
+            self.assertEqual(plan["CommonCounts"], {"0": 0, "1": 1})
+            fake = CountingTracer()
+            with (
+                patch(
+                    "spectre.Visualization.BeamRefinement.AnalyticBeamTracer",
+                    return_value=fake,
+                ),
+                patch("spectre.RayTracer.initialize"),
+                patch("spectre.RayTracer.KerrSchild"),
+                patch("spectre.Visualization.BeamRepair.replace") as camera,
+            ):
+                result = runner.invoke(
+                    cmd,
+                    ["trace", path, *args[2:], "-o", prefix],
+                    catch_exceptions=False,
+                )
+                self.assertEqual(result.exit_code, 0, result.output)
+                camera.return_value.make_camera.assert_called_once()
+                self.assertEqual(len(fake.positions), 1)
+            fixture.rays(self, request, self.path("refs"))
+            result = runner.invoke(
+                cmd,
+                [
+                    "score",
+                    path,
+                    *args,
+                    "--rows",
+                    prefix,
+                    "--reference",
+                    self.path("refs"),
+                    "--sky",
+                    "white",
+                    "-o",
+                    prefix,
+                ],
+                catch_exceptions=False,
+            )
+            self.assertEqual(result.exit_code, 0, result.output)
+            with open(prefix + "_summary.json") as file:
+                data = json.load(file)
+            levels = data["Quadratures"]["4x8"]["Variants"][
+                repair.CONSERVATIVE
+            ]["Arms"]["U"]
+            self.assertEqual(
+                levels["nominal:0"]["Groups"]["All"]["Visibility"]["Net"], 0
+            )
+            self.assertEqual(levels["nominal:1"]["Count"], 1)
+            self.assertEqual(
+                levels["nominal:0"]["Donors"]["ExtentNewOwners"], {"Nodes": 0}
+            )
+            with open(prefix + "_arms.csv") as file:
+                rows = list(csv.DictReader(file))
+            base = next(
+                row for row in rows if row["Arm"] == "U" and row["Count"] == "0"
+            )
+            self.assertEqual(float(base["All.Net"]), 0.0)
+            self.assertEqual(int(base["DonorLaunches"]), 0)
+            s = repair.screen(beams, request.parents)
+            s.decision_digest = "stale"
+            with self.assertRaisesRegex(ValueError, "DecisionDigest"):
+                repair.check_screening(plan, s)
+            self.assertEqual(repair._g(None, 3), "  -")
+            self.assertEqual(repair._g(0.123456, 5, 2), " 0.12")
+            table = repair.summary_table(data, plan)
+            self.assertTrue(
+                any(
+                    line.split()[:3] == ["U", "nominal:1", "1"]
+                    for line in table
+                )
+            )
+
+    def test_plan_controls(self):
+        import hashlib
+        import struct
+
+        self.assertEqual(
+            repair.plan_digest(dict(b=2, a=1, PlanDigest="old")),
+            hashlib.sha256(b'{"a":1,"b":2}').hexdigest(),
+        )
+        self.assertEqual(
+            repair._keys_digest("U", [[9, -3]]),
+            hashlib.sha256(
+                b"BeamRepairKeys v1 U 1\n" + struct.pack("<qq", 9, -3)
+            ).hexdigest(),
+        )
+        empty = hashlib.sha256(b"BeamIdentities v1 0\n").hexdigest()
+        self.assertEqual(
+            repair.chunk_digest("cfg", []),
+            hashlib.sha256(
+                b"BeamRepairChunk v1\ncfg" + empty.encode()
+            ).hexdigest(),
+        )
+        plan = dict(
+            Arms={
+                "U": dict(
+                    Launches=[[1, 0], [2, 0]],
+                    Prefixes={
+                        "first": dict(Achieved=1),
+                        "full": dict(Achieved=2),
+                    },
+                )
+            }
+        )
+        self.assertEqual(
+            repair._arm_costs(plan, {(2, 0)})["U"],
+            {
+                "first": dict(Achieved=1, Traced=0),
+                "full": dict(Achieved=2, Traced=1),
+            },
+        )
+        self.assertEqual(repair._loss(2, 3, 4)["FractionalReduction"], -0.5)
+        npt.assert_equal(
+            repair._per_parent(
+                np.array([[1.0, 2.0], [3.0, 4.0]]),
+                [[True, False], [True, True]],
+            ),
+            [1.0, 7.0],
+        )
+        npt.assert_equal(
+            repair.node_positions([7], [[0.25, -0.125]], (4, 2)),
+            [[[3.25, 0.875]]],
+        )
+        self.assertEqual(repair._check_budgets([3, 1, 3]), (0, 1, 3))
+        with self.assertRaisesRegex(ValueError, "nonnegative"):
+            repair._check_budgets([-1])
+        with self.assertRaisesRegex(ValueError, "Unknown arms"):
+            repair._check_arms(["foreign"], False)
+        g = SimpleNamespace(
+            checks=dict(
+                ProductionOwnerCheck=dict(Mismatches=0),
+                DistanceInvariant=dict(Violations=1),
+            )
+        )
+        with self.assertRaisesRegex(ValueError, "DistanceInvariant"):
+            repair.check_controls(g, "fine")
+        q = SimpleNamespace(quadratures=[(1, 2), (2, 4)])
+        self.assertEqual(
+            repair._quadrature_indices(q, [(2, 4), (1, 2)]), [1, 0]
+        )
+        with self.assertRaisesRegex(ValueError, "no quadratures"):
+            repair._quadrature_indices(q, [(3, 6)])
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = os.path.join(tmp, "test")
+            with open(prefix + "_trace_run0.json", "x"):
+                self.assertEqual(
+                    repair._next_report(prefix), prefix + "_trace_run1.json"
+                )
+
     def test_ordered_gains(self):
         # Unit-spaced candidates on the sixth-pixel lattice. Two equal
         # end gains precede the middle, then no positive gain remains.
@@ -136,9 +332,19 @@ class TestBeamRepair(unittest.TestCase):
                 plan = repair.plan_repair(
                     request, beams, (0, 1, 3), ("U", "M-area"), chunk_size=1
                 )
+                with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                    repair.check_baseline(dict(plan, PlanDigest="old"), beams)
                 path = self.path("plan.json")
                 repair.write_plan(plan, path)
                 plan = repair.read_plan(path)
+                self.assertIn(
+                    "K=3: 3",
+                    next(
+                        line
+                        for line in repair.summarize_plan(plan)
+                        if line.startswith("U:")
+                    ),
+                )
                 self.assertEqual(repair.write_plan(plan, path), "identical")
                 self.assertEqual(len(plan["Launches"]), 3)
                 self.assertFalse(
@@ -158,7 +364,11 @@ class TestBeamRepair(unittest.TestCase):
                     plan, beams, lambda: tracer, prefix, **kwargs
                 )
 
-            self.assertEqual(run(max_budget=1)["Integrated"], 1)
+            self.assertEqual(plan["Integrations"]["Default"]["3"], 3)
+            first = run(max_budget=1)
+            self.assertEqual(first["Integrated"], 1)
+            self.assertEqual(sum(first["StatusesIntegrated"].values()), 1)
+            self.assertEqual(first["StatusesCached"], {})
             pilot = repair.read_study_rows(plan, [prefix])
             self.assertEqual(run(max_launches=1)["Integrated"], 1)
             self.assertEqual(run()["Integrated"], 1)
@@ -244,6 +454,18 @@ class TestBeamRepair(unittest.TestCase):
                         variant["Arms"]["U"]["nominal:1"]["Groups"],
                         variant["Arms"]["M-area"]["nominal:1"]["Groups"],
                     )
+                self.assertAlmostEqual(
+                    q["Variants"][repair.CONSERVATIVE]["Arms"]["U"][
+                        "nominal:0"
+                    ]["Groups"]["All"]["Flux"]["white"]["Terms"][
+                        "FluxDifference"
+                    ],
+                    np.linalg.norm(
+                        data["nominal:0"]["SignedFlux"]["white"][
+                            "FluxDifference"
+                        ]
+                    ),
+                )
                 repair.write_scores(self.path("scores"), *late, plan)
                 with self.assertRaises(ValueError):
                     repair.write_scores(self.path("scores"), *late, plan)
@@ -302,6 +524,7 @@ class TestBeamRepair(unittest.TestCase):
         self.assertEqual(group["Visibility"]["NewlyUnknown"], 1)
         self.assertEqual(group["Visibility"]["CompletedBounds"], [1, 2])
         self.assertEqual(group["Angles"]["LostWeight"], 2)
+        self.assertAlmostEqual(group["Angles"]["Paired"]["SquaredMass"], 0.01)
         self.assertEqual(
             metrics["Groups"]["Unselected"]["Visibility"]["Net"], 1
         )

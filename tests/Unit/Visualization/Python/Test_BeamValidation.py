@@ -368,6 +368,111 @@ class TestBeamValidation(unittest.TestCase):
         return load_beams(files), files
 
     # 1. Production nodes, assignments and rendering
+    def test_footprint_images(self):
+        from types import SimpleNamespace
+
+        rows = dict(
+            RayIndex=np.array([0, 0, 1]),
+            SampleId=np.array([0, 1, 0]),
+            PixelOffset=np.array([[0.25, 0], [-0.25, 0], [0, 0]]),
+            RayStatus=np.array([1, 1, 2]),
+            BeamValid=np.array([True, True, False]),
+        )
+        footprints = dict(
+            AngularJacobian=np.tile([[2.0, 1.0], [0.0, -3.0]], (3, 1, 1)),
+            SingularValues=np.tile([4.0, 1.0], (3, 1)),
+            SkyMap=np.zeros((3, 3, 2)),
+            Parity=np.ones(3),
+        )
+        img = SimpleNamespace(
+            pixel_solid_angle=np.array([[1.0, 2.0]]),
+            linear=np.array([1.0, 3.0]),
+            masks={"masked": np.array([[False, True]])},
+            quadrature=(1, 2, 2),
+            footprints=footprints,
+            rows=rows,
+        )
+        result = bridge.central_footprints(img)
+        npt.assert_equal(result["Row"], [[0, 2]])
+        npt.assert_equal(result["RSigmaMax"], [[8, np.nan]])
+        npt.assert_allclose(result["DetJ"], [[-6, np.nan]])
+        neighbors = bridge.neighbor_footprint_differences(img, [0])
+        self.assertEqual(
+            [(r["Neighbor"], r["Flag"]) for r in neighbors],
+            [([1, 0], "missing")],
+        )
+        path = self.path("archive.npz")
+        np.savez(
+            path,
+            mask_masked=[[False, False]],
+            linear=[2.0, np.nan],
+            pixel_solid_angle=[1.0],
+        )
+        record = bridge.compare_archived_image(img, path)
+        self.assertEqual(record["MaskDifferences"], {"masked": 1})
+        self.assertEqual(
+            record["linear"],
+            dict(
+                NaNPatternDifferences=1,
+                MaxAbsDifference=1.0,
+                MaxRelDifference=0.5,
+            ),
+        )
+        self.assertEqual(
+            record["pixel_solid_angle"]["ShapeMismatch"], [(1,), (1, 2)]
+        )
+        npt.assert_equal(
+            bridge._edge_parents([0, 12, 24], (5, 5), 2), [True, False, True]
+        )
+        bins = bridge._histogram_statistics(
+            np.array([1.0, 1.5]), np.array([0.25, 0.5]), np.ones(2), [0, 1, 2]
+        )
+        self.assertEqual([b["RMS"] for b in bins], [0.25, 0.5])
+        entry = bridge._flux_by_extent(
+            [np.nan, 0], [[0.25, 0.5], [0.75, 0.25]]
+        )[0]
+        self.assertEqual(entry["MeanMaxRadianceError"], 0.625)
+        d = SimpleNamespace(
+            weights=np.array([1.0, 3.0]),
+            node_class=np.array([[0, 0], [0, 0]]),
+            extent=np.array([[4.0, 1.0], [4.0, 4.0]]),
+        )
+        with mock.patch.object(bridge, "beam_node_diagnostics", return_value=d):
+            pop = bridge.population_extrapolation(
+                img, threshold=3, weight_fraction=0.25
+            )
+        self.assertEqual(
+            (pop["AnyAboveThreshold"], pop["WeightAboveFraction"]), (1, 0)
+        )
+        npt.assert_equal(pop["FractionAbove"], [[0.25, 1.0]])
+        with mock.patch.dict("sys.modules", {"resource": None}):
+            self.assertIsNone(bridge._peak_memory())
+
+    def test_mass_and_records(self):
+        from types import SimpleNamespace
+
+        n = np.array([[1.0, 0, 0], [0, 0, 1]])
+        npt.assert_equal(bridge.smooth_sky(n), [[1, 0.5, 0.5], [0.5, 0.5, 1]])
+        npt.assert_equal(bridge.checker_sky(n), np.ones((2, 3)))
+        npt.assert_equal(bridge.beam_outcomes(np.arange(6)), [0, 1, 4, 3, 8, 7])
+        values = [2.0, np.nan, 4.0, np.inf]
+        self.assertEqual(bridge._mean(values), 3)
+        self.assertEqual(bridge._max(values), 4)
+        self.assertEqual(
+            bridge._jsonable({7: np.array(values)}), {"7": [2, None, 4, None]}
+        )
+        result = bridge.normalized_pixel([0.25, 0.875], (4, 4))
+        self.assertEqual(result["RayIndex"], 13)
+        self.assertEqual(result["PointingOffsetPixels"], [0.5, 0])
+        d = SimpleNamespace(
+            weights=np.array([1.0, 2.0, 5.0]),
+            node_class=np.array([[0, 0, 1], [1, 1, 1]]),
+            extent=np.array([[3.0, 4.0, 10.0], [2, 5, 6]]),
+        )
+        stats = bridge.extrapolation_statistics(d, [3])
+        npt.assert_equal(stats["MaxExtent"], [4, np.nan])
+        npt.assert_equal(stats["ExceedanceFractions"], [[0.25], [0.0]])
+
     def test_displaced_identity(self):
         launches = [
             [7, -0.25, -0.0],
@@ -1201,6 +1306,34 @@ class TestBeamValidation(unittest.TestCase):
         self.assertEqual(stats["Max"], 2.0)
 
     # 6. Staged execution, reuse and identities
+    def test_paired_grids(self):
+        from types import SimpleNamespace
+
+        grids = []
+        for n, complete, b, ray in [
+            (2, [True, True, False], 1, 3),
+            (4, [True, False, True], 4, 2),
+        ]:
+            values = dict(
+                Complete=np.array(complete),
+                FluxB=np.array([b, 20, 30]),
+                FluxR=np.array([ray, 30, 50]),
+            )
+            grids.append(
+                SimpleNamespace(
+                    quadrature=(n, 2 * n),
+                    flux={
+                        v: {"white": values}
+                        for v in (bridge.CONSERVATIVE, bridge.INCLUSIVE)
+                    },
+                )
+            )
+        (pair,) = bridge.cross_quadrature(grids)
+        self.assertEqual(
+            pair["Skies"]["white"],
+            dict(Parents=1, BeamRelativeL2=0.75, RayRelativeL2=0.5),
+        )
+
     def test_workflow(self):
         beam_set, files = self.frame(rounds=1)
         before = file_hashes(files)
@@ -1211,7 +1344,42 @@ class TestBeamValidation(unittest.TestCase):
             controls=["smooth", "shadow-boundary", "masked"],
             chunk_size=100,
         )
+        key = request.cache_key + f"ReferenceSolver={bridge.REFERENCE_SOLVER}\n"
+        with self.assertRaisesRegex(ValueError, "request frame"):
+            bridge.check_beams_for_request(
+                dataclasses.replace(request, frame=request.frame + 1), beam_set
+            )
+        self.assertEqual(request.ray_key, key)
+        self.assertEqual(
+            request.ray_fingerprint, hashlib.sha256(key.encode()).hexdigest()
+        )
+        self.assertEqual(
+            bridge._metadata_json({"name": "x", "k": 3, "v": [1]}),
+            {"name": "x", "k": 3.0},
+        )
+        for record in request.provenance["Files"]:
+            with open(record["Path"], "rb") as file:
+                self.assertEqual(
+                    record["Sha256"], hashlib.sha256(file.read()).hexdigest()
+                )
         self.assertEqual(report["Frame"]["Parents"], 117)
+        lines = bridge.summarize_request(request, 2)
+        self.assertIn(
+            "Cache hits: 2, missing launches (to integrate):"
+            f" {len(request.launches)-2}",
+            lines,
+        )
+        self.assertIn(
+            "Quadrature 4 x 8: "
+            + str(len(request.parents) * 32)
+            + " requested nodes",
+            lines,
+        )
+        self.assertIn(
+            "Frame: 117 parents,", bridge.summarize_plan_report(report)[0]
+        )
+        expected = sorted((p, q) for p in request.parents for q in range(32))
+        npt.assert_equal(request.node_table(0)[:, [0, 2]], expected)
         parents = set(request.parents.tolist())
         self.assertIn(3 + 13 * 4, parents)
         self.assertIn(6 + 13 * 4, parents)
@@ -1299,6 +1467,9 @@ class TestBeamValidation(unittest.TestCase):
             # Smooth flat-space map: the curvature of the perspective map
             # gives small (a few 1e-3 rad at 2 pixels) but measured errors
             angle = groups["control:smooth"]["Angle"]
+            worst = groups["control:smooth"]["WorstNode"]
+            self.assertEqual(worst["Alpha"], angle["Max"])
+            self.assertEqual(worst["RayIndex"], worst["Y"] * 13 + worst["X"])
             self.assertGreater(angle["Max"], 0.0)
             self.assertLess(angle["Max"], 0.02)
         # Anchors: the same flat-space rays at the saved samples, central and
@@ -1393,6 +1564,18 @@ class TestBeamValidation(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "another request"):
             execute_request(other, never_called, prefix)
         self.assertEqual(file_hashes(files), before)
+
+        header = (
+            "ReferenceLaunches v1"
+            f" {len(request.launches)}\n{request.ray_fingerprint}\n"
+        )
+        table = np.where(request.launches == 0, 0.0, request.launches).astype(
+            "<f8"
+        )
+        self.assertEqual(
+            request.launch_digest,
+            hashlib.sha256(header.encode() + table.tobytes()).hexdigest(),
+        )
 
     def test_identity_checks(self):
         beam_set, _ = self.frame(rounds=0)
@@ -1619,6 +1802,8 @@ class TestKerrBeamValidation(unittest.TestCase):
 
 class TestRayCommands(unittest.TestCase):
     def test_registration(self):
+        import click
+
         from spectre.__main__ import Cli
         from spectre.Visualization.BeamCalibration import (
             calibrate_beam_refinement_command,
@@ -1631,6 +1816,16 @@ class TestRayCommands(unittest.TestCase):
             render_black_hole_command,
         )
 
+        target = mock.Mock(spec=[])
+
+        decorated = bridge._with(
+            [click.option("--first"), click.option("--second")]
+        )(target)
+        self.assertEqual(
+            [p.name for p in decorated.__click_params__], ["second", "first"]
+        )
+        options = bridge._scene_options(target).__click_params__
+        self.assertIn("spin", [p.name for p in options])
         cli = Cli()
         names = cli.list_commands(None)
         for name, command in {

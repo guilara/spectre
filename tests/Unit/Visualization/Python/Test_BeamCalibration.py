@@ -241,6 +241,149 @@ class TestBeamCalibration(unittest.TestCase):
         return os.path.join(self.test_dir, name)
 
     # 1. Scoring arithmetic
+    def test_example_order(self):
+        from types import SimpleNamespace
+
+        from spectre.Visualization import BeamCalibration as c
+
+        _, features, _ = self.blob_frame()
+        shape = (4, features.lam.shape[1])
+        scores = SimpleNamespace(
+            h=np.array([0.0, 0.01, 0.75, 1.0]),
+            known=np.ones(shape, bool),
+            y=np.zeros(shape, bool),
+            beam_outcome=np.zeros(shape, int),
+            ray_outcome=np.ones(shape, int),
+            alpha=np.zeros(shape),
+        )
+        mask = np.zeros(shape, bool)
+        mask[0, 0] = True
+        scores.y[0, 1] = True
+        features = dataclasses.replace(
+            features,
+            parents=np.array([4, 5, 6, 7]),
+            **{
+                field.name: getattr(features, field.name)[:4]
+                for field in dataclasses.fields(features)
+                if field.name != "parents"
+                and isinstance(getattr(features, field.name), np.ndarray)
+                and len(getattr(features, field.name)) == len(features.parents)
+            },
+        )
+        scores.known[1:] = False
+        result = c.selection_examples(
+            None,
+            [True, True, False, False],
+            mask,
+            features,
+            scores,
+            np.ones(4, bool),
+            c.SweepConfig(disagreement_failures=(0.5,)),
+        )
+        self.assertEqual(
+            [row["RayIndex"] for row in result["FalsePositiveParents"]], [4, 5]
+        )
+        self.assertEqual(
+            [row["RayIndex"] for row in result["FalseNegativeParents"]], [7, 6]
+        )
+        self.assertEqual(result["FalseNegativeNodes"][0]["Node"], 1)
+        self.assertEqual(
+            result["FalsePositiveNodes"][0]["ReferenceOutcome"], "captured"
+        )
+        settings = c._settings(
+            c.SweepConfig(),
+            ["white"],
+            SimpleNamespace(metadata={"Projection": "P"}),
+            SimpleNamespace(wrap=True),
+            2,
+            4,
+            0.75,
+            False,
+        )
+        self.assertEqual(
+            (
+                settings["NeighborRadius"],
+                settings["NumNeighbors"],
+                settings["PeriodicHorizontally"],
+            ),
+            (0.75, 4, True),
+        )
+        summary = dict(
+            Mode="frame",
+            Quadrature="4x8",
+            UnmaskedParents=3,
+            Nodes=96,
+            WeightFractionSum=3,
+            Audit=dict(WeightAboveOneTenthRad=1, UndefinedResidualWeight=0),
+            Rules=[
+                dict(Rule=k, SelectedFraction=f)
+                for k, f in [("B", 0.5), ("A", 0.5), ("Z", 0)]
+            ],
+        )
+        self.assertEqual(
+            [line.split()[0] for line in c.summary_table(summary)[3:]],
+            ["Z", "A", "B"],
+        )
+
+    def test_record_bytes(self):
+        import struct
+        from types import SimpleNamespace
+
+        from spectre.Visualization import BeamCalibration as c
+
+        _, f, _ = self.blob_frame()
+        records = c.feature_records(f)
+        for i, parent in enumerate(f.parents):
+            self.assertEqual(
+                records[i, :8].tobytes(), struct.pack("<q", parent)
+            )
+        npt.assert_equal(f.owner_group, (f.owner_ray == 12).astype(int))
+        self.assertEqual(
+            c._sample_key(dict(RayIndex=[11], SampleId=[8]), 0), [11, 8]
+        )
+        bins = [
+            dict(
+                WeightFractionSum=1,
+                UnknownVisibilityWeightSum=0.5,
+                DisagreementWeightSum=0.25,
+            )
+        ]
+        c._with_rates(bins, 1.0)
+        self.assertEqual(
+            (bins[0]["ConditionalRate"], bins[0]["ShareOfError"]), (0.5, 0.25)
+        )
+        scores = SimpleNamespace(
+            known=np.array([[True, False, False]]),
+            uncertain=np.array([[False, True, False]]),
+            found=np.array([[True, True, False]]),
+            visibility_complete=np.array([False]),
+            flux_complete={"sky": np.array([False])},
+        )
+        self.assertEqual(
+            c.coverage(
+                SimpleNamespace(lam=np.array([[0.5, 0.125, 0.375]])),
+                scores,
+                np.array([True]),
+            ),
+            dict(
+                Weight=1,
+                KnownWeight=0.5,
+                UncertainWeight=0.125,
+                UnknownWeight=0.375,
+                KnownFraction=0.5,
+                VisibilityCompleteParents=0,
+                ReferenceMissingWeight=0.375,
+                FluxCompleteParents={"sky": 0},
+            ),
+        )
+        self.assertEqual(c._g(1 / 3), "0.333333")
+        with open(self.path("config.json"), "w") as file:
+            file.write('{"budgets":[0.125,1]}')
+        config = c._read_config(self.path("config.json"))
+        self.assertEqual(config.to_json()["budgets"], [0.125, 1.0])
+        with self.assertRaisesRegex(ValueError, "fractions"):
+            c.SweepConfig.from_json({"budgets": [1.01]})
+
     def test_strict_cuts(self):
         from spectre.Visualization import BeamCalibration as calibration
 
@@ -1164,6 +1307,20 @@ class TestBeamCalibration(unittest.TestCase):
         )
         (study,) = studies
         features = study.features
+        from spectre.Visualization import BeamCalibration as c
+
+        for index, row in enumerate(study.parent_rows):
+            self.assertAlmostEqual(
+                row["Nodes"]["MaxRho"], max(features.rho[index])
+            )
+        table = c.summary_table(summary)
+        self.assertIn("Quadrature 4x8", table)
+        total = quadrature["Cohorts"][PRIMARY][CONSERVATIVE]["Replication"][
+            "TotalDisagreementWeight"
+        ]
+        self.assertTrue(
+            any(f"disagreement {total:.6g} (mean" in s for s in table)
+        )
         num_parents = len(request.parents)
         # Cohorts: the unmasked targets, and the masked ones apart
         cohorts = quadrature["Cohorts"]
@@ -1259,6 +1416,23 @@ class TestBeamCalibration(unittest.TestCase):
         )
         # The baselines: all and none, in raw and mirror weighting
         candidates = conservative["CandidateMetrics"]
+        frontier = selections["NondominatedVisibility"]
+        for item in frontier:
+            affordable = [
+                x["DetectedDisagreement"]
+                for x in candidates[RAW].values()
+                if x["SelectedParents"] <= item["SelectedParents"]
+            ]
+            self.assertAlmostEqual(item["Gain"], max(affordable))
+        self.assertAlmostEqual(
+            frontier[-1]["Gain"], rep["TotalDisagreementWeight"]
+        )
+        for example in selections["Examples"].values():
+            self.assertEqual(
+                example["FailureLevel"],
+                min(SweepConfig().disagreement_failures),
+            )
+        self.assertTrue(selections["Examples"])
         self.assertEqual(
             candidates[RAW]["all"]["SelectedParents"], primary["NumParents"]
         )
@@ -1521,7 +1695,18 @@ class TestBeamCalibration(unittest.TestCase):
     def test_frame(self):
         beam_set, _, _ = self.request_and_rays()
         with fixtures.no_tracing():
-            summary = calibrate_frame(beam_set, (4, 8), config=SMALL)
+            from unittest.mock import patch
+
+            from spectre.Visualization import BeamCalibration as c
+
+            with patch.object(c, "node_mask", wraps=c.node_mask) as masks:
+                summary = calibrate_frame(beam_set, (4, 8), config=SMALL)
+            keys = [
+                (call.args[0].name, call.args[0].thresholds)
+                for call in masks.call_args_list
+            ]
+            self.assertGreater(len(keys), 1)
+            self.assertEqual(keys, sorted(set(keys)))
             batched = calibrate_frame(
                 beam_set, (4, 8), config=SMALL, batch_size=7
             )
@@ -1605,6 +1790,15 @@ class TestBeamCalibration(unittest.TestCase):
                     beam_set, (4, 8), frozen=frozen, batch_size=batch_size
                 )
                 digests.add(summary["FeatureDigest"])
+                self.assertEqual(
+                    [x["Rule"] for x in summary["Rules"]],
+                    [
+                        x.label
+                        for x in sorted(
+                            frozen + list(BASELINE_RULES), key=lambda r: r.name
+                        )
+                    ],
+                )
                 self.assertEqual(summary["BatchSize"], batch_size)
         self.assertEqual(len(digests), 1)
         # Records of a split equal those of the whole
@@ -1682,6 +1876,22 @@ class TestBeamCalibration(unittest.TestCase):
             next(s for s in ranked_studies if s.quadrature == (2, 4))
         )
         frozen_2x4 = records(frozen_studies[0])
+        entries = frozen_studies[0].summary["Cohorts"][PRIMARY][CONSERVATIVE]
+        expected = [
+            rule.label
+            for rule in sorted(
+                set(rules) | set(BASELINE_RULES),
+                key=lambda x: (
+                    x.name,
+                    x.thresholds,
+                    () if x.fraction is None else (x.fraction,),
+                ),
+            )
+        ]
+        self.assertEqual(list(entries["CandidateMetrics"][RAW]), expected)
+        self.assertEqual(
+            [x["Rule"] for x in entries["Selections"]["Frozen"]], expected
+        )
         self.assertEqual(len(frozen_2x4), len(labels) * 2 * 2 * 2)
         self.assertEqual(set(frozen_2x4), set(ranked_2x4))
         for key, record in frozen_2x4.items():
@@ -1845,8 +2055,38 @@ class TestBeamCalibration(unittest.TestCase):
                 catch_exceptions=False,
             )
         self.assertEqual(result.exit_code, 0, result.output)
-        self.assertTrue(os.path.isfile(self.path("Frame_summary.json")))
+        with open(self.path("Frame_summary.json")) as file:
+            frame = json.load(file)
+        self.assertEqual(frame["BatchSize"], 16)
+        self.assertEqual(frame["Parents"], RESOLUTION[0] * RESOLUTION[1])
         self.assertEqual(fixtures.file_hashes(inputs), before)
+
+    def test_parent_footprints(self):
+        from unittest.mock import patch
+
+        from spectre.Visualization import BeamCalibration as c
+
+        entries = [
+            dict(RayIndex=7, Difference=value, ParityChange=flip)
+            for value, flip in [(0.5, False), (None, True), (0.1, False)]
+        ]
+        with patch.object(
+            c, "neighbor_footprint_differences", return_value=entries
+        ):
+            maximum, parity = c.parent_footprints(None, [7, 2])
+        npt.assert_equal(maximum, [0.5, np.nan])
+        npt.assert_equal(parity, [True, False])
+
+    def test_frame_identity(self):
+        from spectre.Visualization import BeamCalibration as c
+
+        args = ((4, 8), (13, 9), [0.25, 0.75], 4)
+        digest = c._frame_digest(*args, 1.0, "first")
+        self.assertNotEqual(c._frame_digest(*args, 1.0, "second"), digest)
+        self.assertNotEqual(
+            c._frame_digest(*args, np.nextafter(1.0, 2.0), "first"), digest
+        )
+        self.assertEqual(c._frame_digest(*args, 1.0, "first"), digest)
 
     def test_no_tracing_guard(self):
         """The guard raises on every tracing and initialization entry."""

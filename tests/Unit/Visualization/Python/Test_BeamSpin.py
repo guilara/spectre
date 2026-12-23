@@ -23,6 +23,319 @@ class TestTransferStudy(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.stack.enter_context(d.c.d.offline())
 
+    def test_preflight_refusal(self):
+        root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        (root / "control.exit").write_text("1")
+        with (
+            patch.object(d, "ROOT", root / "run"),
+            self.assertRaises(AssertionError),
+        ):
+            d.controls()
+        ids = [[1, 2, 0.0, 0.0], [1, 2, 0.25, 0.0]]
+        with (
+            patch.object(
+                d.b, "planned", return_value=dict(identities=ids, keys=[1, 2])
+            ),
+            patch.object(d.b, "load_base"),
+            patch.object(d.b, "acquire") as beam,
+        ):
+            with self.assertRaises(AssertionError):
+                d.tangents()
+            beam.assert_not_called()
+
+    def test_sparse_screen(self):
+        root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        bank = root / "bank"
+        bank.mkdir()
+        (bank / "lock").write_text("")
+        (root / "protocol.lock").write_text("")
+        d.seal(root / "manifest.json", dict(fingerprint="old"))
+        mesh = d.w.Mesh([[0, 0], [6, 0], [0, 6]], [0, 1, 0])
+        search = SimpleNamespace(
+            label=np.array([0, 1]),
+            owners=lambda p, x: np.tile([0, 1], (len(x), 1)),
+        )
+        with (
+            patch.multiple(d, ROOT=root, BANK=bank),
+            patch.object(d.w, "ROOT", root),
+            patch.object(d.l, "STAGES", [2]),
+            patch.object(
+                d,
+                "meshes",
+                return_value=(
+                    np.array([0]),
+                    np.array([True]),
+                    [mesh] * 4,
+                    search,
+                    [],
+                ),
+            ),
+            patch.multiple(
+                d.b,
+                scene=lambda: dict(cacheKey="fresh"),
+                planned=lambda: dict(digest="plan"),
+                pop=lambda: None,
+                load_base=lambda: None,
+                study=lambda a, b: None,
+            ),
+        ):
+            d.screen()
+            m, req, keys, grids = d.checked()
+            eq(m["unique"], 64)
+            eq(grids[0]["counts"].sum(1), [64] * 6)
+            eq(keys[req["occ"]], grids[0]["launch"])
+            (bank / "lock").write_text("stale")
+            with self.assertRaises(AssertionError):
+                d.audit()
+
+            eq(grids[0]["y"][:, [0, 3]], np.tile([0, 1], (64, 1)))
+
+    def test_prefix_replay(self):
+        root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        p = dict(
+            parent=np.array([129]),
+            E=np.array([True]),
+            distance=np.ones((1, 512)),
+            EFlag=np.ones((1, 512), bool),
+        )
+        beams = SimpleNamespace(
+            arrays=dict(
+                RayIndex=np.array([0]),
+                PixelOffset=np.zeros((1, 2)),
+                SampleId=np.array([0]),
+            )
+        )
+        d.seal(root / "population.json", dict(version=1))
+        d.seal(root / "round.json", dict(parents=1))
+
+        def population():
+            self.assertIs(d.b.load_base(), beams)
+            eq(d.b.scene()["tag"], 3)
+            np.savez(d.b.ROOT / "population.npz", **p)
+
+        settings = SimpleNamespace(request_digest="abc")
+        with (
+            patch.object(d, "ROOT", root),
+            patch.multiple(
+                d.b,
+                load_base=lambda *args: beams,
+                scene=lambda: dict(tag=3),
+                check_round=lambda plan: 1,
+                pop=lambda: p,
+                population=population,
+            ),
+            patch.multiple(
+                d.f,
+                plan_refinement=lambda b: settings,
+                read_plan=lambda p: settings,
+            ),
+        ):
+            d.plan()
+            plan = d.read(root / "plan.json")
+            self.assertGreater(plan["K"], 0)
+            eq(
+                plan["keys"],
+                sorted(plan["arms"]["E"]["order"], key=lambda q: (q[1], q[0])),
+            )
+            d.replay_plan()
+            plan["K"] = -1
+            (root / "plan.json").write_text(d.json.dumps(plan))
+            with self.assertRaises(AssertionError):
+                d.replay_plan()
+
+    def test_observer_orientation(self):
+        # Orthogonalize the Cartesian directions in the observer rest frame.
+        spin = 0.9
+        a = 60
+        pos = np.array([np.hypot(50.0, spin) * np.sqrt(3) / 2, 0.0, 25.0])
+        l = np.array(
+            [
+                1.0,
+                50 * pos[0] / (2500 + spin**2),
+                -spin * pos[0] / (2500 + spin**2),
+                0.5,
+            ]
+        )
+        g = np.diag([-1.0, 1.0, 1.0, 1.0]) + 2 * 50 / (
+            2500 + 0.25 * spin**2
+        ) * np.outer(l, l)
+        meta = dict(NumRays=12288, OnlyUpperHalf=0)
+        for k, x in zip("XYZ", pos):
+            meta["CameraPosition" + k] = x
+        basis = []
+        for name, v in zip(
+            ("FourVelocity", "Forward", "Up", "Right"),
+            (np.eye(4)[0], np.r_[0.0, -pos], np.eye(4)[3], np.eye(4)[2]),
+        ):
+            for u in basis:
+                v = v - u * (v @ g @ u) / (u @ g @ u)
+            v = v / np.sqrt(abs(v @ g @ v))
+            basis.append(v)
+            for k, x in zip("TXYZ", v):
+                meta["Camera" + name + k] = x
+        close(d.orientation(meta, a), basis)
+        from unittest.mock import Mock
+
+        ref = Mock(options={}, stencil={})
+        meta.update(AbsTol=1.0e-9, RelTol=1.0e-9, IntegrationTime=500)
+        ref.metadata.return_value = meta
+        self.stack.enter_context(
+            patch.object(d.v, "ReferenceRayTracer", return_value=ref)
+        )
+        self.stack.enter_context(
+            patch.object(d.f, "AnalyticBeamTracer", return_value="beam")
+        )
+        bg = self.stack.enter_context(patch.object(d.rt, "KerrSchild"))
+        self.stack.enter_context(
+            patch.object(
+                d.b,
+                "scene",
+                return_value=dict(metadata={}, cacheKey="Background=old"),
+            )
+        )
+
+        root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        with (
+            patch.multiple(
+                d,
+                ROOT=root,
+                lock=Mock(return_value="locked"),
+                key=Mock(return_value="Background=new"),
+            ),
+            patch.multiple(
+                d.rt, initialize=Mock(), num_threads=Mock(return_value=6)
+            ),
+        ):
+            d.seal(root / "controls.json", dict(protocol="locked"))
+            d.scene()
+            eq(d.read(root / "scene.json")["changes"], dict(Background="new"))
+        bg.assert_called_once_with(mass=1.0, spin=[0.0, 0.0, spin])
+        for k in "TXYZ":
+            meta["CameraRight" + k] *= -1
+        with self.assertRaises(AssertionError):
+            d.orientation(meta, a)
+
+    def test_sparse_draws(self):
+        from Test_BeamValidation import FakeReferenceTracer
+
+        root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.stack.enter_context(patch.object(d, "ROOT", root))
+        keys = np.array([[1.0, 0.0, 0.0], [2.0, 0.0, 0.0]])
+        fp = d.v._sha256("ray")
+        grids = [
+            dict(
+                y=np.tile([0, 1, 1, 0, 1, 1], (8, 1)),
+                why=np.zeros((8, 6)),
+                index=np.arange(8) * 2 * n * n,
+                counts=np.array([[8], [8]]),
+            )
+            for n in d.l.STAGES
+        ]
+        m = dict(
+            fingerprint=fp,
+            rayKey="ray",
+            digest="seal",
+            cap=2,
+            unique=2,
+            parents=1,
+            chunks=d.x.chunks(keys, fp),
+        )
+        req = dict(selected=np.arange(2), occ=np.tile([0, 1], 12))
+        tracer = FakeReferenceTracer(
+            overrides={p: (d.v.ESCAPED, True) for p in [1, 2]}
+        )
+        self.stack.enter_context(
+            patch.object(d, "checked", return_value=(m, req, keys, grids))
+        )
+        self.stack.enter_context(
+            patch.object(d.b, "acquire", return_value=(None, tracer))
+        )
+        d.ordinary(False)
+        d.ordinary(True)
+        eq(tracer.num_rays, 2)
+        d.score()
+        scores = d.pd.read_csv(root / "results/scores.csv")
+        close(
+            scores.query("pair=='B0-B1'").gainPPM.values,
+            [1.0e6 / (2 * n * n) for n in d.l.STAGES],
+        )
+        eq(scores.query("pair=='interaction'").gainRaw.values, [0] * 3)
+
+    def test_canonical_diagonal(self):
+        from matplotlib.figure import Figure
+
+        root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.stack.enter_context(patch.object(d, "ROOT", root))
+        points = np.array([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]])
+        search = SimpleNamespace(
+            xy=points,
+            off=points * 0,
+            label=np.array([0, 1, 1, 0]),
+            index=[np.arange(4)] * 2,
+        )
+        pop = dict(parent=np.array([0, 129, 6020]), mask=np.zeros(128 * 96))
+        self.stack.enter_context(
+            patch.multiple(
+                d.b,
+                pop=lambda: pop,
+                planned=lambda: dict(K=0, identities=[]),
+                load_base=lambda: None,
+                study=lambda a, b: None,
+            )
+        )
+        self.stack.enter_context(
+            patch.object(d.r, "union_frame", return_value=None)
+        )
+        self.stack.enter_context(
+            patch.object(d.x, "Search", return_value=search)
+        )
+        ids, keep, models, _, stats = d.meshes()
+        eq(keep, [True, True, False])
+        eq([s["changed"] for s in stats], [1, 1])
+        with patch.object(Figure, "savefig", autospec=True) as save:
+            d.diagram()
+            axes = save.call_args.args[0].axes
+            eq(
+                [ax.get_title() for ax in axes],
+                ["Canonical", "Opposite diagonal"],
+            )
+            self.assertFalse(
+                np.array_equal(
+                    axes[0].collections[0].get_segments(),
+                    axes[1].collections[0].get_segments(),
+                )
+            )
+
+    def test_stage_lock(self):
+        root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.stack.enter_context(patch.multiple(d, ROOT=root, BANK=root))
+        (root / "protocol.lock").write_text("")
+        d.seal(
+            root / "scene.json", dict(protocol=d.sha(root / "protocol.lock"))
+        )
+        with self.assertRaisesRegex(ValueError, "unknown"):
+            d.stage("unknown", False)
+        (root / "lock").write_text("stale")
+        d.seal(root / "manifest.json", dict(fix="wrong"))
+        with self.assertRaises(AssertionError):
+            d.stage("verify", False)
+
+    def test_prediction_order(self):
+        mesh = d.w.Mesh([[0, 0], [6, 0], [0, 6]], [0, 1, 0])
+        search = SimpleNamespace(
+            owners=lambda p, x: np.array([[0], [1]]), label=np.array([0, 1])
+        )
+        y, why = d.predict(
+            [mesh, mesh], search, 0, np.array([[0.75, 0.1], [2.0, 0.0]])
+        )
+        eq(y, [[0, 1, 1], [1, 1, 1]])
+        eq(why, [[0, 0, 0], [0, 1, 1]])
+        before = d.b.ROOT
+        with d.active():
+            eq(d.b.CENTERS, d.ROOT / "centers.h5")
+            eq(d.rayfile(dict(id=3)).name, "ref0003.h5")
+        eq(d.b.ROOT, before)
+
     def test_separation(self):
         p = d.camera(60).geometry()[0]
         close(p, [np.hypot(50, 0.9) * np.sin(np.pi / 3), 0, 25])
