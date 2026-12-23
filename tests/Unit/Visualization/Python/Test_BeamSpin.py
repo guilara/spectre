@@ -522,6 +522,21 @@ class TestTransferStudy(unittest.TestCase):
         close(e.pseudo(u, u).mean(1), [-1 / 7])
         close(e.pseudo(u, u), np.full((1, 8), -1 / 7))
 
+    def test_parse_resume(self):
+        import sys
+
+        with (
+            patch.object(sys, "argv", ["study", "round", "--resume"]),
+            patch.object(d, "stage") as stage,
+        ):
+            with self.assertRaises(SystemExit) as error:
+                d.main()
+            self.assertEqual(error.exception.code, 2)
+            stage.assert_not_called()
+            sys.argv.append("--live")
+            d.main()
+            stage.assert_called_once_with("round", True)
+
 
 if __name__ == "__main__":
     unittest.main()

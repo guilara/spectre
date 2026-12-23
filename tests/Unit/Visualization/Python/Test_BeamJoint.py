@@ -610,6 +610,55 @@ class TestJoint(unittest.TestCase):
         with patch.object(j, "R", self.out), self.assertRaises(AssertionError):
             j.archive("D")
 
+    def test_model_order(self):
+        from unittest.mock import Mock, call
+
+        workflow = Mock()
+        original = j.h.normalize
+        with (
+            patch.multiple(
+                j, TOLS=[8, 12], build=workflow.build, sign_parts=workflow.signs
+            ),
+            self.assertRaises(KeyError),
+        ):
+            j.main(["models", "invalid"])
+        self.assertEqual(
+            workflow.mock_calls,
+            [call.build(8), call.signs(8), call.build(12), call.signs(12)],
+        )
+        self.assertIs(j.h.normalize, original)
+
+    def test_profile_zoom(self):
+        import matplotlib.pyplot as plt
+        from matplotlib.figure import Figure
+
+        j.table(
+            self.out / "tracking.csv",
+            dict(
+                case="M115", method="H", tol=[10, 11, 12], tight=[3.0, 3.0, 3.2]
+            ),
+        )
+        ref = j.pd.DataFrame(dict(r=[2.0, 4.0], J=[7.0, -3.0]))
+        with (
+            patch.multiple(j, N=self.out, TOLS=[]),
+            patch.object(j, "bounds", return_value=(2.0, 4.0, 2.0, 3.0)),
+            patch.object(j, "refdata", return_value=ref),
+            patch.object(Figure, "savefig", autospec=True) as saved,
+        ):
+            j.profiles_plot(plt, self.out)
+        eq(
+            [c.args[1].name for c in saved.call_args_list],
+            ["profile01.png", "profile11.png"],
+        )
+        for item in saved.call_args_list:
+            axes = item.args[0].axes
+            close(axes[0].lines[0].get_xdata(), [0.0, 1.0])
+            eq(axes[0].lines[0].get_ydata(), [7.0, -3.0])
+            close(axes[-1].get_xlim(), [0.48, 0.52])
+            self.assertEqual(axes[1].get_ylabel(), "H   /   J (sr/px²)")
+            self.assertEqual(axes[0].get_yscale(), "symlog")
+            self.assertFalse(plt.fignum_exists(item.args[0].number))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -568,6 +568,20 @@ class TestCombined(unittest.TestCase):
             self.assertEqual(x.baseline(60), "survey")
         self.assertEqual(x.tangent_file(90).name, "tangent90.h5")
 
+    def test_resume_order(self):
+        from unittest.mock import Mock, call, patch
+
+        workflow = Mock()
+        with patch.multiple(
+            x, tangent=workflow.tangent, ordinary=workflow.ordinary
+        ):
+            x.main("resume")
+            self.assertEqual(
+                workflow.mock_calls, [call.tangent(True), call.ordinary(True)]
+            )
+            with self.assertRaises(ValueError):
+                x.main("invalid")
+
 
 if __name__ == "__main__":
     unittest.main()

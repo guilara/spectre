@@ -666,6 +666,47 @@ class TestBeamPair(unittest.TestCase):
         )
         eq(p.unique([[2, 1], [1, 2], [2, 1]]), [(2, 1), (1, 2)])
 
+    def test_partition_profiles(self):
+        import matplotlib.pyplot as plt
+
+        with (
+            patch.object(p.sys, "argv", ["study", "models", "C"]),
+            patch.object(p, "models") as models,
+        ):
+            p.main()
+            eq([c.args for c in models.call_args_list], [("C",), ("C", True)])
+        (self.out / "Cmodel").mkdir()
+        for name in (
+            "Bcentral",
+            "Cmodel/vertices",
+            "Cmodel/pieces",
+            "Cprofiles",
+            "Cevents",
+        ):
+            p.table(
+                self.out / (name + ".csv"),
+                dict(
+                    case=["z", "a", "z"],
+                    lo=[-0.1, -0.2, -0.3],
+                    hi=0.0,
+                    t=[0.0, 0.0, 1.0],
+                ),
+            )
+        with (
+            plt.rc_context(),
+            patch.object(p, "constants", return_value=(2.0, 4.0, 2.0, 3.0)),
+            patch.object(p, "profile_plot") as draw,
+        ):
+            p.plot_profiles("C", 1, 2)
+        self.assertEqual(draw.call_count, 1)
+        _, name, data, _, events, pieces, donors = draw.call_args.args
+        self.assertEqual(name, "z")
+        eq(data.index.values, [0])
+        eq(events.index.values, [0, 2])
+        eq(donors.index.values, [0, 2])
+        close(pieces.lo, [2.9, 2.7])
+        close(pieces.hi, 3.0)
+
 
 if __name__ == "__main__":
     unittest.main()

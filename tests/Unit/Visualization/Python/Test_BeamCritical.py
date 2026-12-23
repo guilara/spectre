@@ -659,6 +659,17 @@ class TestCritical(unittest.TestCase):
         eq(z.end(0), 64.0)
         close(z.radial(2, [1.0]), [[63.5, 48.5]])
 
+    def test_live_guard(self):
+        root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        (root / "lock").write_text("")
+        (root / "controls.exit").write_text("0")
+        with (
+            patch.multiple(z, ROOT=root, BC=root),
+            patch.object(z.sys, "argv", ["study", "scan"]),
+            self.assertRaisesRegex(ValueError, "Explicit --live"),
+        ):
+            z.main()
+
 
 if __name__ == "__main__":
     unittest.main()

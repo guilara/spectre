@@ -282,6 +282,26 @@ class TestBeamDirections(unittest.TestCase):
         )
         self.assertEqual(result, dict(count=3, mass=0.75, parents=2, blocks=1))
 
+    def test_refuse_continuity_overwrite(self):
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "results").mkdir()
+            edge = root / "results/edges.csv"
+            edge.write_text("previous")
+            with (
+                patch.object(sys, "argv", ["study", "continuity"]),
+                patch.object(directions, "ROOT", root),
+                patch.object(directions, "lock"),
+                self.assertRaises(FileExistsError),
+            ):
+                directions.main()
+            self.assertEqual(edge.read_text(), "previous")
+
 
 if __name__ == "__main__":
     unittest.main()

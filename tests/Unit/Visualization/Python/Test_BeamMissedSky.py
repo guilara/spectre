@@ -420,6 +420,33 @@ class TestMissedSky(unittest.TestCase):
         assert_equal(cuts[:, 0, :, 2], 480)
         assert_equal(cuts[:, 1:9, :, 2], 420)
 
+    def test_replay_order(self):
+        from unittest.mock import call
+
+        with (
+            patch.object(m, "manifest", return_value={}),
+            patch.object(
+                m, "geometry", return_value=dict(ids=np.arange(3))
+            ) as geometry,
+            patch.object(
+                m,
+                "load_geometry",
+                side_effect=[dict(ids=np.arange(3))] * 3
+                + [dict(ids=np.arange(2))],
+            ),
+            self.assertRaises(AssertionError),
+        ):
+            m.main("replay")
+        self.assertEqual(
+            geometry.call_args_list,
+            [
+                call(90, 8, {}),
+                call(90, 16, {}),
+                call(90, 32, {}),
+                call(60, 16, {}),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

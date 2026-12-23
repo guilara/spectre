@@ -5,6 +5,7 @@
 #include "DataStructures/BoostMultiArray.hpp"
 
 #include <boost/numeric/odeint.hpp>
+#include <cmath>
 #include <limits>
 
 #include "../../../../support/BeamVariation/BlockError.hpp"
@@ -81,6 +82,32 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.BlockStep",
   using namespace beam_error;
   const Settings settings(Pair{1.e-10, 1.e-10}, Pair{1.e-8, 1.e-8});
   using Step = oi::runge_kutta_dopri5<State>;
+  // At x=0 the initial slope alone contributes to the relative scale.
+  // Here the denominator is .5 + .5 * .25 * 4 = 1 in every slot.
+  oi::array_algebra algebra{};
+  oi::default_error_checker<double, oi::array_algebra, oi::default_operations>
+      standard(.5, .5);
+  const Settings equal_blocks(Pair{.5, .5}, Pair{.5, .5});
+  for (const double h : {-.25, .25}) {
+    for (size_t i = 0; i < 21; ++i) {
+      State initial{}, derivative{};
+      derivative[i] = -4.;
+      for (const double value :
+           {std::nextafter(1., 0.), 1., std::nextafter(1., 2.)}) {
+        State raw{};
+        raw[i] = -value;
+        State other = raw;
+        CHECK(standard.error(algebra, initial, derivative, raw, h) == value);
+        CHECK(normalize(equal_blocks, initial, derivative, other, h) == value);
+        CHECK(raw == other);
+      }
+    }
+  }
+  const oi::default_step_adjuster<double, double> adjust{};
+  CHECK(adjust.increase_step(-1., .5, 5) == -1.);
+  CHECK(adjust.increase_step(-1., 0., 5) == approx(-4.5));
+  CHECK(adjust.decrease_step(-1., 8., 4) == approx(-.45));
+  CHECK(adjust.decrease_step(-1., 1000., 4) == approx(-.2));
   using Control = oi::controlled_runge_kutta<Step, Checker>;
   oi::dense_output_runge_kutta<Control> step{Control(Checker{settings})};
   State start{};
