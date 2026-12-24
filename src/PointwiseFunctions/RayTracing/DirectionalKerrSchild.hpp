@@ -8,22 +8,12 @@
 #include <variant>
 
 #include "DataStructures/Tensor/TypeAliases.hpp"
+#include "PointwiseFunctions/RayTracing/GhFields.hpp"
 #include "PointwiseFunctions/RayTracing/KerrSchild.hpp"
 
 namespace ray_tracing {
 /// Two inertial position variations in physical length units.
 using SpatialDirections = std::array<tnsr::I<double, 3>, 2>;
-
-/// The center exists but the pair of variations cannot be supplied.
-enum class DirectionalFailure { InvalidSeed, Unavailable };
-
-/// Owning point data. Column A holds X_A^i partial_i of each field at
-/// fixed coordinate time. The directions need not be normalized or distinct.
-template <typename Fields>
-struct DirectionalFields {
-  Fields center;
-  std::variant<std::array<Fields, 2>, DirectionalFailure> derivatives;
-};
 
 #ifdef SPECTRE_AUTODIFF
 /// Evaluate g, Phi and GH momentum P and their two directional variations.

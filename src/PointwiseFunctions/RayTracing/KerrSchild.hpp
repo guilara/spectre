@@ -12,17 +12,10 @@
 
 #include "DataStructures/Tensor/Tensor.hpp"
 #include "DataStructures/Tensor/TypeAliases.hpp"
+#include "PointwiseFunctions/RayTracing/GhFields.hpp"
 #include "Utilities/Gsl.hpp"
 
 namespace ray_tracing {
-/// Generalized harmonic data at an inertial event, with signature -+++.
-/// Phi is the spatial gradient of g and P = (shift . Phi - dt g) / lapse.
-template <typename T>
-struct GhFields {
-  tnsr::aa<T, 3> spacetime_metric;
-  tnsr::iaa<T, 3> phi;
-  tnsr::aa<T, 3> pi;
-};
 
 /// Inertial 3+1 fields and spatial partials (derivative index first).
 template <typename T>
