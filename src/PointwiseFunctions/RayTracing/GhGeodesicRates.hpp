@@ -9,18 +9,11 @@
 #include <optional>
 
 #include "DataStructures/Tensor/TypeAliases.hpp"
+#include "PointwiseFunctions/RayTracing/GeodesicRates.hpp"
 #include "PointwiseFunctions/RayTracing/GhFields.hpp"
 #include "Utilities/ErrorHandling/FloatingPointExceptions.hpp"
 
 namespace ray_tracing {
-/// Inertial coordinate-time derivatives of position, normalized covariant
-/// photon momentum and log(E/E_c), in that order.
-template <typename T>
-struct GeodesicRates {
-  tnsr::I<T, 3> position;
-  tnsr::i<T, 3> momentum;
-  T log_energy;
-};
 
 /// Evaluate the normalized geodesic equations at one event, including for
 /// off-constraint momentum k_i/E. The GH pi tensor denotes P, not k_i/E.

@@ -16,10 +16,14 @@ spectre_target_headers(
   INCLUDE_DIRECTORY ${CMAKE_SOURCE_DIR}/src
   HEADERS
   DirectionalKerrSchild.hpp
+  GeodesicRates.hpp
   GhBeamRates.hpp
   GhFields.hpp
   GhGeodesicRates.hpp
   KerrSchild.hpp
+  ThreePlusOneBeamRates.hpp
+  ThreePlusOneFields.hpp
+  ThreePlusOneGeodesicRates.hpp
   )
 
 target_link_libraries(
@@ -36,6 +40,7 @@ if (SPECTRE_AUTODIFF)
     PRIVATE
     DirectionalKerrSchild.cpp
     GhBeamRates.cpp
+    ThreePlusOneBeamRates.cpp
     )
   target_link_libraries(${LIBRARY} PUBLIC Autodiff)
 endif()
