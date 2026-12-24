@@ -7,6 +7,10 @@ set(LIBRARY_SOURCES
   Test_KerrSchild.cpp
   )
 
+if (SPECTRE_AUTODIFF)
+  list(APPEND LIBRARY_SOURCES Test_DirectionalKerrSchild.cpp)
+endif()
+
 add_test_library(${LIBRARY} "${LIBRARY_SOURCES}")
 
 target_link_libraries(
