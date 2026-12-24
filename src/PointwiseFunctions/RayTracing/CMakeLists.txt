@@ -15,6 +15,8 @@ spectre_target_headers(
   ${LIBRARY}
   INCLUDE_DIRECTORY ${CMAKE_SOURCE_DIR}/src
   HEADERS
+  CompactKerrBeamRates.hpp
+  CompactKerrGeodesicRates.hpp
   DirectionalKerrSchild.hpp
   GeodesicRates.hpp
   GhBeamRates.hpp
@@ -38,6 +40,7 @@ if (SPECTRE_AUTODIFF)
   spectre_target_sources(
     ${LIBRARY}
     PRIVATE
+    CompactKerrBeamRates.cpp
     DirectionalKerrSchild.cpp
     GhBeamRates.cpp
     ThreePlusOneBeamRates.cpp

@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <limits>
 #include <optional>
+#include <utility>
 
 #include "DataStructures/Tensor/TypeAliases.hpp"
 #include "PointwiseFunctions/RayTracing/GeodesicRates.hpp"
@@ -14,6 +15,15 @@
 #include "Utilities/ErrorHandling/FloatingPointExceptions.hpp"
 
 namespace ray_tracing {
+namespace detail {
+// A comma fold preserves the order of the original nested sums.
+template <size_t N, typename F>
+void for_gh_index(F&& f) {
+  [&]<size_t... I>(std::index_sequence<I...>) {
+    (f.template operator()<I>(), ...);
+  }(std::make_index_sequence<N>{});
+}
+}  // namespace detail
 
 /// Evaluate the normalized geodesic equations at one event, including for
 /// off-constraint momentum k_i/E. The GH pi tensor denotes P, not k_i/E.
@@ -83,32 +93,33 @@ std::optional<GeodesicRates<T>> gh_geodesic_rates(
   const T lapse = sqrt(lapse_squared);
   GeodesicRates<T> rates{};
   tnsr::A<T, 3> tangent{};
-  tangent.get(0) = 1. / lapse;
-  for (size_t i = 0; i < 3; ++i) {
-    rates.position.get(i) = lapse * v.get(i) - shift.get(i);
-    tangent.get(i + 1) = v.get(i) - shift.get(i) * tangent.get(0);
-  }
+  get<0>(tangent) = 1. / lapse;
+  detail::for_gh_index<3>([&]<size_t I>() {
+    get<I>(rates.position) = lapse * get<I>(v) - get<I>(shift);
+    get<I + 1>(tangent) = get<I>(v) - get<I>(shift) * get<0>(tangent);
+  });
   rates.log_energy = 0.;
-  for (size_t i = 0; i < 3; ++i) {
+  detail::for_gh_index<3>([&]<size_t I>() {
     T force = 0.;
-    for (size_t a = 0; a < 4; ++a) {
-      for (size_t b = 0; b < 4; ++b) {
-        force += fields.phi.get(i, a, b) * tangent.get(a) * tangent.get(b);
-      }
-    }
-    rates.momentum.get(i) = 0.5 * lapse * force;
-    rates.log_energy += v.get(i) * rates.momentum.get(i);
-    for (size_t j = 0; j < 3; ++j) {
-      T term = fields.pi.get(i + 1, j + 1);
-      for (size_t k = 0; k < 3; ++k) {
-        term -= v.get(k) * fields.phi.get(k, i + 1, j + 1);
-      }
-      rates.log_energy += 0.5 * lapse * v.get(i) * v.get(j) * term;
-    }
-  }
-  for (size_t i = 0; i < 3; ++i) {
-    rates.momentum.get(i) -= rates.log_energy * momentum.get(i);
-  }
+    // Sum both halves of the symmetric spacetime tensor, row by row.
+    detail::for_gh_index<16>([&]<size_t Index>() {
+      constexpr size_t a = Index / 4;
+      constexpr size_t b = Index % 4;
+      force += get<I, a, b>(fields.phi) * get<a>(tangent) * get<b>(tangent);
+    });
+    get<I>(rates.momentum) = 0.5 * lapse * force;
+    rates.log_energy += get<I>(v) * get<I>(rates.momentum);
+    detail::for_gh_index<3>([&]<size_t J>() {
+      T term = get<I + 1, J + 1>(fields.pi);
+      detail::for_gh_index<3>([&]<size_t K>() {
+        term -= get<K>(v) * get<K, I + 1, J + 1>(fields.phi);
+      });
+      rates.log_energy += 0.5 * lapse * get<I>(v) * get<J>(v) * term;
+    });
+  });
+  detail::for_gh_index<3>([&]<size_t I>() {
+    get<I>(rates.momentum) -= rates.log_energy * get<I>(momentum);
+  });
   if (not valid(rates.position) or not valid(rates.momentum) or
       not finite(rates.log_energy)) {
     return std::nullopt;

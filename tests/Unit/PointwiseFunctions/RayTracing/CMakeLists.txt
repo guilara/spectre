@@ -4,6 +4,7 @@
 set(LIBRARY "Test_RayTracing")
 
 set(LIBRARY_SOURCES
+  Test_CompactKerrGeodesicRates.cpp
   Test_GhGeodesicRates.cpp
   Test_KerrSchild.cpp
   Test_ThreePlusOneGeodesicRates.cpp
@@ -11,6 +12,7 @@ set(LIBRARY_SOURCES
 
 if (SPECTRE_AUTODIFF)
   list(APPEND LIBRARY_SOURCES Test_DirectionalKerrSchild.cpp
+    Test_CompactKerrBeamRates.cpp
     Test_GhBeamRates.cpp
     Test_ThreePlusOneBeamRates.cpp
     )

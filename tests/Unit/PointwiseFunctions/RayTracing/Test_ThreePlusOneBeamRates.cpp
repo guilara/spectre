@@ -15,6 +15,7 @@
 #include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/KerrSchild.hpp"
 #include "PointwiseFunctions/GeneralRelativity/GeodesicEquation.hpp"
 #include "PointwiseFunctions/GeneralRelativity/Tags.hpp"
+#include "PointwiseFunctions/RayTracing/CompactKerrBeamRates.hpp"
 #include "PointwiseFunctions/RayTracing/DirectionalKerrSchild.hpp"
 #include "PointwiseFunctions/RayTracing/GhBeamRates.hpp"
 #include "PointwiseFunctions/RayTracing/KerrSchild.hpp"
@@ -136,12 +137,16 @@ void check_kerr(const Hole& hole, const X& x, const P& p, const Directions& dx,
                 const Seeds& q) {
   const auto sample = directional_three_plus_one_fields(hole, x, dx).value();
   const auto beam = three_plus_one_beam_rates(sample, p, q).value();
+  const auto compact = compact_kerr_beam_rates(hole, x, p, dx, q).value();
   const auto other =
       gh_beam_rates(directional_gh_fields(hole, x, dx).value(), p, q).value();
   for (size_t i = 0; i < 7; ++i) {
     const double units = i < 3 or hole.mass == 0. ? 1. : hole.mass;
+    close(slot(compact.center, i), slot(beam.center, i), units);
     close(slot(beam.center, i), slot(other.center, i), units);
     for (size_t a = 0; a < 2; ++a) {
+      close(slot(gsl::at(std::get<0>(compact.derivatives), a), i),
+            slot(gsl::at(std::get<0>(beam.derivatives), a), i), units);
       close(slot(gsl::at(std::get<0>(beam.derivatives), a), i),
             slot(gsl::at(std::get<0>(other.derivatives), a), i), units);
     }
@@ -155,13 +160,15 @@ void check_kerr(const Hole& hole, const X& x, const P& p, const Directions& dx,
   using DB = Solution::DerivShift<double>;
   using DG = Solution::DerivSpatialMetric<double>;
   const Solution solution(hole.mass, hole.dimensionless_spin, hole.center);
-  check_rates(beam, hole.mass == 0. ? 1. : hole.mass, [&](size_t a, double h) {
+  const auto tagged = [&](size_t a, double h) {
     const auto vars = solution.variables(add(x, h, gsl::at(dx, a)), 0.,
                                          tmpl::list<L, B, M, K, DL, DB, DG>{});
     return reference(add(p, h, gsl::at(q, a)), get<L>(vars), get<DL>(vars),
                      get<B>(vars), get<DB>(vars), get<M>(vars), get<DG>(vars),
                      get<K>(vars));
-  });
+  };
+  check_rates(beam, hole.mass == 0. ? 1. : hole.mass, tagged);
+  check_rates(compact, hole.mass == 0. ? 1. : hole.mass, tagged);
 }
 
 Fields zero() {
