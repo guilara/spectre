@@ -39,6 +39,72 @@ class TestKerrSolver(unittest.TestCase):
         self.solver = rt.SolverOptions(rt.RayBackend.CompactKerr, self.physical)
         self.settings = dict(abs_tol=1.0e-11, rel_tol=2.0e-11)
 
+    def test_camera_inputs(self):
+        for axis in (0, 1):
+            for projection, message in (
+                (rt.PerspectiveProjection, "opening angles"),
+                (rt.OrthographicProjection, "extents"),
+            ):
+                for value in (0.0, -1.0, np.nan, np.inf, -np.inf, 180.0, 181.0):
+                    pair = [50.0, 30.0]
+                    pair[axis] = value
+                    if projection is rt.OrthographicProjection and value in (
+                        180.0,
+                        181.0,
+                    ):
+                        npt.assert_array_equal(projection(pair).extent, pair)
+                    else:
+                        with self.assertRaisesRegex(
+                            (ValueError, RuntimeError), message
+                        ):
+                            projection(pair)
+            angles = [1.0e-12, np.nextafter(180.0, 0.0)]
+            if axis:
+                angles.reverse()
+            npt.assert_array_equal(
+                rt.PerspectiveProjection(angles).opening_angle, angles
+            )
+
+        def scene(projection):
+            return rt.Camera(
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                projection,
+                [3, 1],
+                True,
+                0.0,
+                0.0,
+                1,
+                0.1,
+                False,
+                [0.6, 0.0, 0.0],
+            )
+
+        flat = rt.Minkowski()
+        for projection in (
+            rt.SphericalProjection([360.0, 180.0]),
+            rt.OrthographicProjection([2.0, 1.0]),
+        ):
+            camera = scene(projection)
+            rows, status = rt.trace_frame(flat, camera, max_redshift=0.0)
+            npt.assert_array_equal(rows[:, 6], 0.0)
+            npt.assert_array_equal(status, int(rt.RayStatus.TimeLimitReached))
+            _, status = rt.trace_frame(flat, camera, max_redshift=-0.1)
+            npt.assert_array_equal(status, int(rt.RayStatus.Captured))
+
+        screen = scene(rt.OrthographicProjection([2.0, 1.0]))
+        for call, args in (
+            (rt.TraceSession, ()),
+            (rt.trace_beams, ()),
+            (rt.trace_reference_rays, ([0], [[0.0, 0.0]])),
+        ):
+            with self.assertRaisesRegex(
+                (ValueError, RuntimeError),
+                "projection|[Oo]rthographic|angular beam",
+            ):
+                call(flat, screen, *args, 60.0)
+
     def test_capabilities(self):
         method = rt.KerrBeamMethod
         self.assertEqual(self.solver.beam_method, method.DirectionalAD)

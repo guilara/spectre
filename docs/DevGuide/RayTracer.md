@@ -185,6 +185,41 @@ beam key and both exact offsets.
 A session retains capacity and performs no cross-call deduplication.
 Do not overlap numerical background reloads and queries.
 
+### Camera launches and energy
+
+The C++ Camera constructor, the Velocity option and Python Camera velocity
+argument take coordinate velocity \f$v^i=dx^i/dt\f$. The orbit and ZAMO
+helpers also return coordinate velocities. With spatial line element built
+from \f$dx^i+\beta^i dt\f$, the Eulerian three-velocity is
+\f$(v^i+\beta^i)/\alpha\f$. A normal observer has
+\f$v^i=-\beta^i\f$. Check timelikeness in the local metric. A prescribed
+velocity affects aberration and energy while the position stays fixed
+between frames.
+
+The focus must differ from the position. After projecting the up guess
+into the observer's rest space, its squared length perpendicular to the
+view must exceed 64 times double precision machine epsilon times its
+rest-space squared length. This leaves a roundoff margin when subtracting
+nearly parallel vectors and allows arbitrary roll and nonorthogonal input.
+
+Perspective angles are finite and strictly between 0 and 180 degrees.
+Spherical projection permits the full 360 by 180 degrees. Orthographic
+extents are positive finite lengths. Each displaced orthographic ray
+requires local fields at the frame epoch. Carry the coordinate components
+of the observer and forward leg to that point, normalize the observer,
+then project and normalize the leg in its rest space. This convention
+does not perform parallel transport. Regenerate old orthographic frame
+tables before comparing or combining results.
+
+The future photon has unit camera-frame energy. Backward integration
+starts at zero in the Redshift column, which stores
+\f$L=\ln(E/E_c)\f$ for Eulerian energy \f$E=\alpha k^0\f$ and its
+ray-specific launch value \f$E_c\f$. Capture uses the strict test
+\f$L>\mathtt{max\_redshift}\f$. This is a stopping heuristic. A captured
+status alone cannot locate a horizon. Inferring a physical source
+redshift also requires the emitter's motion. Bare frame rows omit
+the launch energy and the full configuration needed to identify a run.
+
 ### Storage limits and reuse
 
 Camera dimensions are positive. The effective height of an upper-half

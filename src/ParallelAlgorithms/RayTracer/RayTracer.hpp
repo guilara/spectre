@@ -76,10 +76,10 @@ struct TraceOptions {
   /// stop with status `RayStatus::Escaped`. Set this to the radius of the
   /// "celestial sphere" to stop tracing rays that have escaped.
   std::optional<double> escape_radius = std::nullopt;
-  /// Rays stop with status `RayStatus::Captured` when the redshift variable
-  /// \f$\ln(\alpha p^0)\f$ exceeds this value. Rays that are traced backwards
-  /// in time from a camera and approach a black hole horizon are strongly
-  /// blueshifted, so this condition stops them near the horizon.
+  /// Stop with RayStatus::Captured when the launch-relative logarithmic
+  /// Eulerian energy $L = \ln(E/E_c)$ strictly exceeds this value at a step
+  /// endpoint. Here $E=\alpha k^0$ and $E_c$ is its value at this ray's
+  /// launch. This is a stopping heuristic, not a horizon or source redshift.
   double max_redshift = 5.0;
   /// Control diagnostic output during integration.
   ::Verbosity verbosity = ::Verbosity::Silent;

@@ -20,7 +20,9 @@
 #include "Framework/TestCreation.hpp"
 #include "Framework/TestHelpers.hpp"
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/WrappedGr.hpp"
+#include "ParallelAlgorithms/RayTracer/IntegrateRay.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/Camera.hpp"
+#include "ParallelAlgorithms/RayTracer/RayTracer.hpp"
 #include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/KerrSchild.hpp"
 #include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/Minkowski.hpp"
 #include "PointwiseFunctions/GeneralRelativity/InverseSpacetimeMetric.hpp"
@@ -113,6 +115,52 @@ SPECTRE_TEST_CASE("Unit.RayTracer.RaySources.CameraContract",
 }
 
 void test_projection_options() {
+  const auto check_invalid = [](const auto& invalid,
+                                const std::string& message) {
+    CHECK_THROWS_WITH(serialize_and_deserialize(invalid),
+                      Catch::Matchers::ContainsSubstring(message));
+    CHECK_THROWS_WITH((Camera{{0., 0., 0.},
+                              {1., 0., 0.},
+                              {0., 0., 1.},
+                              invalid,
+                              {3, 1},
+                              true,
+                              0.,
+                              0.,
+                              1,
+                              1.}),
+                      Catch::Matchers::ContainsSubstring(message));
+  };
+  check_invalid(PerspectiveProjection{}, "opening angles");
+  check_invalid(OrthographicProjection{}, "extents");
+  for (size_t axis = 0; axis < 2; ++axis) {
+    for (double value :
+         {0., -1., std::numeric_limits<double>::infinity(),
+          std::numeric_limits<double>::quiet_NaN(), 180., 181.}) {
+      std::array<double, 2> pair{{70., 45.}};
+      gsl::at(pair, axis) = value;
+      CHECK_THROWS_WITH(PerspectiveProjection{pair},
+                        Catch::Matchers::ContainsSubstring("(0, 180)"));
+      if (not std::isfinite(value) or value <= 0.) {
+        CHECK_THROWS_WITH(
+            OrthographicProjection{pair},
+            Catch::Matchers::ContainsSubstring("finite and positive"));
+      } else {
+        test_serialization(OrthographicProjection{pair});
+      }
+    }
+    for (double value : {1.e-12, std::nextafter(180., 0.)}) {
+      std::array<double, 2> pair{{70., 45.}};
+      gsl::at(pair, axis) = value;
+      test_serialization(PerspectiveProjection{pair});
+    }
+  }
+  CHECK_THROWS_WITH(TestHelpers::test_creation<CameraProjection>(
+                        "Perspective:\n  OpeningAngle: [60, 180]"),
+                    Catch::Matchers::ContainsSubstring("(0, 180)"));
+  CHECK_THROWS_WITH(TestHelpers::test_creation<CameraProjection>(
+                        "Orthographic:\n  Extent: [0, 20]"),
+                    Catch::Matchers::ContainsSubstring("finite and positive"));
   INFO("Projection is chosen by name");
   CHECK(std::holds_alternative<PerspectiveProjection>(
       TestHelpers::test_creation<Camera::Projection::type>(
@@ -157,7 +205,7 @@ void test_perspective_flat() {
   INFO("Perspective projection in flat spacetime");
   auto camera =
       test_camera(camera_options("    Perspective:\n"
-                                 "      OpeningAngle: [180.0, 90.0]\n"));
+                                 "      OpeningAngle: [90.0, 90.0]\n"));
   CHECK(std::holds_alternative<PerspectiveProjection>(camera.projection()));
   const WrappedGr<gr::Solutions::Minkowski<3>> background_spacetime{};
   {
@@ -182,10 +230,10 @@ void test_perspective_flat() {
          {1_st, tnsr::i<double, 3>{{M_SQRT1_2, 0.0, -M_SQRT1_2}}},
          // Bottom-middle ray should pierce camera at 45 degrees up
          {13_st, tnsr::i<double, 3>{{M_SQRT1_2, 0.0, M_SQRT1_2}}},
-         // Left-middle ray should pierce camera at 90 degrees left
-         {6_st, tnsr::i<double, 3>{{0.0, 1.0, 0.0}}},
-         // Right-middle ray should pierce camera at 90 degrees right
-         {8_st, tnsr::i<double, 3>{{0.0, -1.0, 0.0}}}}};
+         // Left-middle ray should pierce camera at 45 degrees left
+         {6_st, tnsr::i<double, 3>{{M_SQRT1_2, M_SQRT1_2, 0.0}}},
+         // Right-middle ray should pierce camera at 45 degrees right
+         {8_st, tnsr::i<double, 3>{{M_SQRT1_2, -M_SQRT1_2, 0.0}}}}};
     for (const auto& [ray_index, expected_momentum] : expected_momenta) {
       CAPTURE(ray_index);
       const auto ray = camera(ray_index, background_spacetime);
@@ -322,6 +370,7 @@ void test_moving_flat() {
     // coordinate frame measures the energy reduced by the Doppler factor
     // sqrt((1 + v) / (1 - v)) = 2: alpha k^0 = u^0 - d^0 = 1.25 - 0.75
     CHECK(camera.launch_energy(Camera::rest_frame_forward) == approx(0.5));
+    CHECK(camera.launch_energy({{0., -1., 0.}}) == approx(2.));
   }
   for (size_t ray_index = 0; ray_index < camera.num_rays(0); ++ray_index) {
     CAPTURE(ray_index);
@@ -359,6 +408,178 @@ void test_moving_flat() {
         light_speed_camera.initialize(/* frame */ 0, background_spacetime),
         Catch::Matchers::ContainsSubstring("is not timelike"));
   }
+}
+
+// Independent local contraction using the spatial metric and shift instead
+// of inverting the spacetime metric. Return the expected launch covector.
+tnsr::i<double, 3> check_local(const Camera& camera,
+                               const BackgroundSpacetime& bg,
+                               const size_t index) {
+  const auto launch = camera(index, bg);
+  const auto& x = get<Tags::Position<double>>(launch);
+  const auto& pi = get<Tags::Momentum<double>>(launch);
+  const auto fields = bg.variables(x, camera.time()).value();
+  const auto& h = get<gr::Tags::InverseSpatialMetric<double, 3>>(fields);
+  const auto gamma = determinant_and_inverse(h).second;
+  const auto& beta = get<gr::Tags::Shift<double, 3>>(fields);
+  const double alpha = get(get<gr::Tags::Lapse<double>>(fields));
+  using Leg = tnsr::A<double, 3>;
+  const auto dot = [&](const Leg& a, const Leg& b) {
+    double result = -square(alpha) * a.get(0) * b.get(0);
+    for (size_t i = 0; i < 3; ++i) {
+      for (size_t j = 0; j < 3; ++j) {
+        result += gamma.get(i, j) * (a.get(i + 1) + beta.get(i) * a.get(0)) *
+                  (b.get(j + 1) + beta.get(j) * b.get(0));
+      }
+    }
+    return result;
+  };
+  auto u = camera.four_velocity();
+  auto d = camera.direction();
+  const double scale = sqrt(-dot(u, u));
+  for (double& v : u) {
+    v /= scale;
+  }
+  const double projection = dot(u, d);
+  for (size_t i = 0; i < 4; ++i) {
+    d.get(i) += projection * u.get(i);
+  }
+  const double length = sqrt(dot(d, d));
+  Leg k{};
+  for (size_t i = 0; i < 4; ++i) {
+    k.get(i) = u.get(i) - d.get(i) / length;
+  }
+  CHECK(k.get(0) > 0.);
+  CHECK(dot(k, k) == approx(0.).margin(1.e-12));
+  CHECK(dot(u, k) == approx(-1.));
+  CHECK(get(dot_product(pi, pi, h)) == approx(1.));
+  tnsr::i<double, 3> expected(0.);
+  Leg reconstructed{};
+  reconstructed.get(0) = 1. / alpha;
+  for (size_t i = 0; i < 3; ++i) {
+    reconstructed.get(i + 1) = -beta.get(i) / alpha;
+    for (size_t j = 0; j < 3; ++j) {
+      expected.get(i) +=
+          gamma.get(i, j) * (k.get(j + 1) / k.get(0) + beta.get(j)) / alpha;
+      reconstructed.get(i + 1) += h.get(i, j) * pi.get(j);
+    }
+  }
+  CHECK_ITERABLE_APPROX(pi, expected);
+  const double energy = -dot(u, reconstructed);
+  CHECK(energy > 0.);
+  CHECK(dot(reconstructed, reconstructed) == approx(0.).margin(1.e-12));
+  for (size_t i = 0; i < 4; ++i) {
+    CHECK(reconstructed.get(i) / energy == approx(k.get(i)));
+  }
+  return expected;
+}
+
+void test_local_frame() {
+  WrappedGr<gr::Solutions::KerrSchild> bg{
+      {1., {{.1, .2, .5}}, {{.3, -.2, .1}}}};
+  Camera camera{{8., 3., 2.},
+                {0., 0., 0.},
+                {.1, .4, 1.},
+                OrthographicProjection{{10., 6.}},
+                {5, 5},
+                false,
+                1.5,
+                .25,
+                3,
+                .1,
+                false,
+                {{-.15, .12, .07}}};
+  TraceOptions options{};
+  options.abs_tol = options.rel_tol = 1.e-11;
+  const RayResults rows("local", 25);
+  const RayStatuses statuses("statuses", 25);
+  trace_frame(rows, statuses, std::nullopt, make_not_null(&bg),
+              make_not_null(&camera), 2, 0, 1, options);
+  for (size_t i = 0; i < 25; ++i) {
+    CAPTURE(i);
+    const auto pi = check_local(camera, bg, i);
+    if (i == 12) {
+      CHECK_ITERABLE_APPROX(pi,
+                            camera.launch_momentum(Camera::rest_frame_forward));
+    }
+    if (i % 6 != 0 and i != 4 and i != 20) {
+      continue;
+    }
+    const auto launch = camera(i, bg);
+    CHECK(get<::Tags::Time>(launch) == 2.);
+    const auto& x = get<Tags::Position<double>>(launch);
+    RayTracer_detail::Vars y{
+        {x.get(0), x.get(1), x.get(2), pi.get(0), pi.get(1), pi.get(2), 0.}};
+    const auto reason = RayTracer_detail::integrate_ray(
+        make_not_null(&y), 2., -.1, bg, options, std::nullopt, 0);
+    CHECK(reason == RayStatus::TimeLimitReached);
+    CHECK(statuses(i) == reason);
+    for (size_t j = 0; j < 7; ++j) {
+      CHECK(rows(i, j) ==
+            Approx::custom().epsilon(2.e-11).scale(1.)(gsl::at(y, j)));
+    }
+  }
+}
+
+void test_orientation() {
+  using Vec = std::array<double, 3>;
+  const WrappedGr<gr::Solutions::Minkowski<3>> flat{};
+  const auto pose = [&](Vec focus, Vec up, Vec velocity = Vec{}) {
+    Camera c{{0., 0., 0.},
+             focus,
+             up,
+             PerspectiveProjection{{40., 70.}},
+             {1, 1},
+             true,
+             0.,
+             0.,
+             1,
+             1.,
+             false,
+             velocity};
+    c.initialize(0, flat);
+    return c;
+  };
+  const Vec axis{{1., 0., 0.}}, vertical{{0., 0., 1.}};
+  CHECK_THROWS_AS(pose({}, vertical), std::runtime_error);
+  CHECK_THROWS_AS(pose(axis, {}), std::runtime_error);
+  CHECK_THROWS_AS(pose(axis, axis), std::runtime_error);
+  CHECK_THROWS_AS(pose(axis, {{-1., 0., 0.}}), std::runtime_error);
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const Vec bad{{nan, 0., 0.}};
+  CHECK_THROWS_AS(pose(bad, vertical), std::invalid_argument);
+  CHECK_THROWS_AS(pose(axis, bad), std::invalid_argument);
+  CHECK_THROWS_AS(pose(axis, vertical, bad), std::invalid_argument);
+  const double threshold = 8. * sqrt(std::numeric_limits<double>::epsilon());
+  for (double scale : {1.e-160, 1., 1.e160}) {
+    CHECK_THROWS_AS(pose(axis, {{scale, 0., scale * threshold / 2.}}),
+                    std::runtime_error);
+    const auto c = pose(axis, {{scale, 0., scale * threshold * 2.}});
+    CHECK(c.up().get(3) == approx(1.));
+    CHECK(c.right().get(2) == approx(-1.));
+  }
+  // A normal observer just inside the Schwarzschild horizon is timelike.
+  WrappedGr<gr::Solutions::KerrSchild> hole{{1., {}, {}}};
+  const tnsr::I<double, 3> x{{1.9, 0., 0.}};
+  const auto fields = hole.variables(x, 0.).value();
+  const auto& shift = get<gr::Tags::Shift<double, 3>>(fields);
+  const double alpha = get(get<gr::Tags::Lapse<double>>(fields));
+  Camera c{{1.9, 0., 0.},
+           {0., 0., 0.},
+           vertical,
+           PerspectiveProjection{{45., 45.}},
+           {1, 1},
+           true,
+           0.,
+           0.,
+           1,
+           1.,
+           false,
+           {{-shift.get(0), 0., 0.}}};
+  c.initialize(0, hole);
+  CHECK(c.four_velocity().get(0) == approx(1. / alpha));
+  CHECK(c.four_velocity().get(1) == approx(-shift.get(0) / alpha));
+  CHECK(c.launch_energy(Camera::rest_frame_forward) == approx(1.));
 }
 
 // Check identities that hold in any spacetime. The Kerr-Schild spacetime has a
@@ -425,6 +646,12 @@ void test_curved(const Camera::Projection::type& projection,
     CAPTURE(ray_index);
     const auto ray = camera(ray_index, background_spacetime);
     const auto& pi = get<Tags::Momentum<double>>(ray);
+    if (std::holds_alternative<OrthographicProjection>(projection)) {
+      check_local(camera, background_spacetime, ray_index);
+      CHECK_THROWS_WITH(camera.screen_direction({{0.0, 0.0}}),
+                        Catch::Matchers::ContainsSubstring("no angular beam"));
+      continue;
+    }
     // Pi_i = p_i / (alpha p^0) has unit norm for null rays
     CHECK(get(dot_product(pi, pi, inv_spatial_metric)) == approx(1.0));
     // Reconstruct the four-momentum (up to normalization) from Pi_i using
@@ -438,10 +665,7 @@ void test_curved(const Camera::Projection::type& projection,
           approx(0.0).margin(1.e-12));
     const double energy = -get(dot_product(p, camera.four_velocity()));
     CHECK(energy > 0.0);
-    if (std::holds_alternative<OrthographicProjection>(projection)) {
-      CHECK_THROWS_WITH(camera.screen_direction({{0.0, 0.0}}),
-                        Catch::Matchers::ContainsSubstring("no angular beam"));
-    } else {
+    {
       INFO("The continuous projection reproduces the emitted rays");
       const std::array<double, 2> pixel_index{
           {static_cast<double>(ray_index % 4),
@@ -492,9 +716,6 @@ void test_curved(const Camera::Projection::type& projection,
             approx(-sin(latitude)));
       CHECK(get<Tags::Position<double>>(ray) ==
             tnsr::I<double, 3>{camera.position()});
-    } else {
-      // All rays travel in the viewing direction
-      CHECK(get(dot_product(p, camera.direction())) / energy == approx(-1.0));
     }
   }
 }
@@ -695,9 +916,11 @@ void test_screen_direction() {
         screen_direction(SphericalProjection{{{90.0, 60.0}}}, {{3, 0}}, true,
                          {{0.0, 0.0}}, forward, right, up),
         Catch::Matchers::ContainsSubstring("zero intervals"));
+    PerspectiveProjection invalid{{60., 40.}};
+    invalid.opening_angle[0] = 180.;
     CHECK_THROWS_WITH(
-        screen_direction(PerspectiveProjection{{{180.0, 40.0}}}, {{3, 5}}, true,
-                         {{0.0, 1.0}}, forward, right, up),
+        screen_direction(invalid, {{3, 5}}, true, {{0.0, 1.0}}, forward, right,
+                         up),
         Catch::Matchers::ContainsSubstring("must be in (0, 180) degrees"));
     // A single centered ray has one interval and is fine
     CHECK_FALSE(screen_direction(PerspectiveProjection{{{60.0, 40.0}}},
@@ -734,6 +957,8 @@ SPECTRE_TEST_CASE("Unit.RayTracer.RaySources.Camera",
   CHECK_THROWS_AS(count(2, maximum, true), std::overflow_error);
   CHECK_THROWS_AS(count(1ULL << 32, 1ULL << 32, false), std::overflow_error);
   test_projection_options();
+  test_orientation();
+  test_local_frame();
   test_perspective_flat();
   test_orthographic_flat();
   test_spherical_flat();

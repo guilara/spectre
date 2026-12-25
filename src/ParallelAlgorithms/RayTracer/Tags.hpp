@@ -30,8 +30,8 @@ struct Momentum : db::SimpleTag {
 };
 
 /*!
- * Redshift variable \f$\ln(\alpha p^0)\f$ as defined in \cite Bohn:2014xxa
- * (Eq. (5)).
+ * Logarithmic energy variable of \cite Bohn:2014xxa (Eq. (5)), initialized
+ * to zero at launch, so $L=\ln(E/E_c)$ with $E=\alpha k^0$.
  * See `gr::geodesic_equation` for details.
  */
 template <typename DataType>

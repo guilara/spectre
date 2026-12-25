@@ -35,7 +35,8 @@ struct PerspectiveProjection {
     using type = std::array<double, 2>;
     /// Description displayed by the options parser.
     static constexpr Options::String help =
-        "Opening angles in the two screen directions in degrees. "
+        "Opening angles in the two screen directions in degrees, strictly "
+        "between 0 and 180. "
         "First dimension is horizontal / right and second dimension is "
         "vertical / up.";
   };
@@ -46,7 +47,8 @@ struct PerspectiveProjection {
 
   PerspectiveProjection() = default;
   /// Set both opening angles in degrees.
-  explicit PerspectiveProjection(std::array<double, 2> opening_angle_in);
+  explicit PerspectiveProjection(std::array<double, 2> opening_angle_in,
+                                 const Options::Context& context = {});
 
   /// Horizontal then vertical full angle in degrees.
   std::array<double, 2> opening_angle{};
@@ -76,7 +78,7 @@ struct OrthographicProjection {
     using type = std::array<double, 2>;
     /// Description displayed by the options parser.
     static constexpr Options::String help =
-        "Coordinate width of the screen in the two screen directions. "
+        "Positive finite width of the screen in the two screen directions. "
         "First dimension is horizontal / right and second dimension is "
         "vertical / up.";
   };
@@ -87,7 +89,8 @@ struct OrthographicProjection {
 
   OrthographicProjection() = default;
   /// Set screen width and height in coordinate units.
-  explicit OrthographicProjection(std::array<double, 2> extent_in);
+  explicit OrthographicProjection(std::array<double, 2> extent_in,
+                                  const Options::Context& context = {});
 
   /// Horizontal and vertical lengths in coordinate units.
   std::array<double, 2> extent{};
@@ -274,8 +277,9 @@ ScreenDirection screen_direction(
  * - `Orthographic`: All rays are emitted in parallel along the viewing
  *   direction from a screen of the given extent centered on the camera
  *   position. The screen is spanned by the spatial part of the tetrad, and the
- *   rays use the tetrad at the camera position. Therefore, rays are only
- *   approximately parallel in curved spacetime. This projection is useful to
+ *   observer and viewing direction are reorthonormalized in the local
+ *   metric at each launch. This is a coordinate convention for comparing
+ *   directions, not parallel transport. This projection is useful to
  *   spawn rays with specific impact parameters.
  * - `Spherical`: An equirectangular camera. All rays are emitted from the
  *   camera position, uniformly spaced in longitude and latitude in the camera

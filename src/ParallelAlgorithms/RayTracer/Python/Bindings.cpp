@@ -636,7 +636,9 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
       py::arg("solver") = SolverOptions{},
       "Trace the rays of a frame on this rank. Returns the final state of each "
       "ray (an array of shape (num_rays, 7) with columns X, Y, Z, Px, Py, Pz, "
-      "Redshift) and why each ray stopped (an array of RayStatus values).");
+      "Redshift) and why each ray stopped (an array of RayStatus values). "
+      "Redshift is ln(E/E_c) for Eulerian energy E = lapse * k^0 relative "
+      "to its launch value. Capture uses a strict max_redshift threshold.");
   py::enum_<BeamStatus>(m, "BeamStatus", "Outcome of a five-ray reference beam")
       .value("Valid", BeamStatus::Valid)
       .value("DegeneratePole", BeamStatus::DegeneratePole)

@@ -3,6 +3,7 @@
 
 #include "ParallelAlgorithms/RayTracer/RaySources/Camera.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -18,17 +19,18 @@
 #include "DataStructures/Tensor/EagerMath/CrossProduct.hpp"
 #include "DataStructures/Tensor/EagerMath/DeterminantAndInverse.hpp"
 #include "DataStructures/Tensor/EagerMath/DotProduct.hpp"
-#include "DataStructures/Tensor/EagerMath/GramSchmidtOrthonormalize.hpp"
 #include "DataStructures/Tensor/EagerMath/Magnitude.hpp"
 #include "DataStructures/Tensor/EagerMath/RaiseOrLowerIndex.hpp"
 #include "DataStructures/Tensor/Tensor.hpp"
 #include "Options/Context.hpp"
 #include "Options/ParseError.hpp"
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/BackgroundSpacetime.hpp"
+#include "ParallelAlgorithms/RayTracer/IntegrateRay.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/RaySource.hpp"
 #include "PointwiseFunctions/GeneralRelativity/InverseSpacetimeMetric.hpp"
 #include "Utilities/ErrorHandling/Assert.hpp"
 #include "Utilities/ErrorHandling/Error.hpp"
+#include "Utilities/ErrorHandling/FloatingPointExceptions.hpp"
 #include "Utilities/GetOutput.hpp"
 #include "Utilities/Gsl.hpp"
 #include "Utilities/Overloader.hpp"
@@ -39,16 +41,44 @@
 namespace ray_tracing {
 
 PerspectiveProjection::PerspectiveProjection(
-    const std::array<double, 2> opening_angle_in)
-    : opening_angle(opening_angle_in) {}
+    const std::array<double, 2> opening_angle_in,
+    const Options::Context& context)
+    : opening_angle(opening_angle_in) {
+  for (const double value : opening_angle) {
+    if (not std::isfinite(value) or value <= 0. or value >= 180.) {
+      PARSE_ERROR(
+          context,
+          "The perspective opening angles must be in (0, 180) degrees, got "
+              << get_output(opening_angle));
+    }
+  }
+}
 
-void PerspectiveProjection::pup(PUP::er& p) { p | opening_angle; }
+void PerspectiveProjection::pup(PUP::er& p) {
+  p | opening_angle;
+  if (p.isUnpacking()) {
+    *this = PerspectiveProjection{opening_angle};
+  }
+}
 
 OrthographicProjection::OrthographicProjection(
-    const std::array<double, 2> extent_in)
-    : extent(extent_in) {}
+    const std::array<double, 2> extent_in, const Options::Context& context)
+    : extent(extent_in) {
+  for (const double value : extent) {
+    if (not std::isfinite(value) or value <= 0.) {
+      PARSE_ERROR(context,
+                  "Orthographic extents must be finite and positive, got "
+                      << get_output(extent));
+    }
+  }
+}
 
-void OrthographicProjection::pup(PUP::er& p) { p | extent; }
+void OrthographicProjection::pup(PUP::er& p) {
+  p | extent;
+  if (p.isUnpacking()) {
+    *this = OrthographicProjection{extent};
+  }
+}
 
 SphericalProjection::SphericalProjection(
     const std::array<double, 2> angular_extent_in,
@@ -90,7 +120,7 @@ std::array<double, 2> pixel_spacing(const std::array<size_t, 2>& resolution,
     const size_t num_points = gsl::at(resolution, m);
     if (num_points == 0 or (not center_rays and num_points == 1)) {
       ERROR("The pixel grid has zero intervals in dimension "
-            << m << ": resolution " << resolution << " with "
+            << m << ": resolution " << get_output(resolution) << " with "
             << (center_rays ? "centered" : "edge")
             << " rays. Edge grids need at least two rays per dimension to "
                "define a pixel step.");
@@ -112,11 +142,13 @@ ScreenDirection screen_direction(
              abs(magnitude(up) - 1.0) < 1.e-12 and
              abs(dot(forward, right)) < 1.e-12 and
              abs(dot(forward, up)) < 1.e-12 and abs(dot(right, up)) < 1.e-12,
-         "The forward " << forward << ", right " << right << " and up " << up
+         "The forward " << get_output(forward) << ", right "
+                        << get_output(right) << " and up " << get_output(up)
                         << " directions must be orthonormal.");
   ASSERT(magnitude(cross(right, up) + forward) < 1.e-12,
          "The triad must satisfy right x up = -forward, but right x up = "
-             << cross(right, up) << " and forward = " << forward);
+             << get_output(cross(right, up))
+             << " and forward = " << get_output(forward));
   const auto spacing = pixel_spacing(resolution, center_rays);
   const double offset = center_rays ? 0.5 : 0.0;
   const std::array<double, 2> screen{
@@ -135,7 +167,7 @@ ScreenDirection screen_direction(
                 ERROR(
                     "The perspective opening angles must be in (0, 180) "
                     "degrees for a continuous screen projection, but are "
-                    << perspective.opening_angle << ".");
+                    << get_output(perspective.opening_angle) << ".");
               }
             }
             const std::array<double, 2> tan_half_angle{
@@ -211,15 +243,9 @@ Camera::Camera(const std::array<double, 3> position,
                const bool only_upper_half, const std::array<double, 3> velocity)
     : position_(position),
       velocity_(velocity),
-      coordinate_direction_{{0., focus[0] - position[0], focus[1] - position[1],
-                             focus[2] - position[2]}},
       coordinate_up_{{0., up[0], up[1], up[2]}},
       four_velocity_{{1.0, velocity[0], velocity[1], velocity[2]}},
-      direction_(coordinate_direction_),
       up_(coordinate_up_),
-      right_{{0., direction_[2] * up_[3] - direction_[3] * up_[2],
-              direction_[3] * up_[1] - direction_[1] * up_[3],
-              direction_[1] * up_[2] - direction_[2] * up_[1]}},
       projection_(std::move(projection)),
       resolution_(resolution),
       center_rays_(center_rays),
@@ -227,7 +253,24 @@ Camera::Camera(const std::array<double, 3> position,
       interval_(interval),
       num_frames_(num_frames),
       integration_time_(integration_time),
-      only_upper_half_(only_upper_half) {}
+      only_upper_half_(only_upper_half) {
+  const ScopedFpeState disabled(false);
+  coordinate_direction_ =
+      tnsr::A<double, 3>{{0., focus[0] - position[0], focus[1] - position[1],
+                          focus[2] - position[2]}};
+  direction_ = coordinate_direction_;
+  right_ =
+      tnsr::A<double, 3>{{0., direction_[2] * up_[3] - direction_[3] * up_[2],
+                          direction_[3] * up_[1] - direction_[1] * up_[3],
+                          direction_[1] * up_[2] - direction_[2] * up_[1]}};
+  // Public projection members can also be populated after default construction.
+  if (const auto* pinhole = std::get_if<PerspectiveProjection>(&projection_)) {
+    static_cast<void>(PerspectiveProjection{pinhole->opening_angle});
+  } else if (const auto* screen =
+                 std::get_if<OrthographicProjection>(&projection_)) {
+    static_cast<void>(OrthographicProjection{screen->extent});
+  }
+}
 
 Camera::Camera(CkMigrateMessage* msg) : RaySource(msg) {}
 
@@ -253,51 +296,152 @@ std::array<double, 2> Camera::time_bounds(const size_t frame) const {
   return {{time - integration_time_, time}};
 }
 
+namespace {
+bool finite_components(const auto& values) {
+  for (const double x : values) {
+    if (not std::isfinite(x)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Use only the local 3+1 fields. In particular, do not query a second
+// time for the determinant or the covariant metric.
+struct LaunchMetric {
+  double lapse;
+  tnsr::AA<double, 3> inverse;
+  tnsr::aa<double, 3> metric;
+  Scalar<double> determinant;
+};
+LaunchMetric launch_metric(
+    const tuples::tagged_tuple_from_typelist<BackgroundSpacetime::tags>&
+        fields) {
+  const auto& alpha = get<gr::Tags::Lapse<double>>(fields);
+  const auto& beta = get<gr::Tags::Shift<double, 3>>(fields);
+  const auto& gamma = get<gr::Tags::InverseSpatialMetric<double, 3>>(fields);
+  if (not std::isfinite(get(alpha)) or get(alpha) <= 0. or
+      not finite_components(beta) or not finite_components(gamma) or
+      not(get<0, 0>(gamma) > 0. and
+          get<0, 0>(gamma) * get<1, 1>(gamma) > square(get<0, 1>(gamma)))) {
+    throw std::runtime_error("Invalid camera launch fields");
+  }
+  LaunchMetric result{
+      get(alpha), gr::inverse_spacetime_metric(alpha, beta, gamma), {}, {}};
+  determinant_and_inverse(make_not_null(&result.determinant),
+                          make_not_null(&result.metric), result.inverse);
+  if (not(get(result.determinant) < 0.) or
+      not std::isfinite(get(result.determinant)) or
+      not finite_components(result.metric)) {
+    throw std::runtime_error("Invalid camera launch metric");
+  }
+  return result;
+}
+
+using Leg = tnsr::A<double, 3>;
+using Metric = tnsr::aa<double, 3>;
+void normalize_observer(const gsl::not_null<Leg*> u, const Metric& metric) {
+  const double norm = -get(dot_product(*u, *u, metric));
+  if (not std::isfinite(norm) or norm <= 0.) {
+    throw std::runtime_error(
+        "The camera velocity is not timelike at launch. The normal observer "
+        "has coordinate velocity -shift.");
+  }
+  const double factor = 1. / sqrt(norm);
+  for (double& x : *u) {
+    x *= factor;
+  }
+}
+
+// Modified Gram-Schmidt in the original order. Compare squared lengths
+// in the observer rest space, independent of the units of the up guess.
+void spatial_leg(const gsl::not_null<Leg*> leg, const Leg& u,
+                 const Metric& metric, const Leg* const forward = nullptr) {
+  const auto subtract = [&](const Leg& basis, double sign) {
+    const double projection = sign * get(dot_product(*leg, basis, metric));
+    for (size_t i = 0; i < 4; ++i) {
+      leg->get(i) -= projection * basis.get(i);
+    }
+  };
+  subtract(u, -1.);
+  const double original = get(dot_product(*leg, *leg, metric));
+  if (not std::isfinite(original) or original <= 0.) {
+    throw std::runtime_error("Degenerate camera direction or up vector");
+  }
+  if (forward != nullptr) {
+    subtract(*forward, 1.);
+  }
+  const double norm = get(dot_product(*leg, *leg, metric));
+  if (not std::isfinite(norm) or
+      norm <= 64. * std::numeric_limits<double>::epsilon() * original) {
+    throw std::runtime_error(
+        "Camera up is nearly parallel to the viewing direction");
+  }
+  const double factor = 1. / sqrt(norm);
+  for (double& x : *leg) {
+    x *= factor;
+  }
+}
+
+tnsr::i<double, 3> photon_momentum(const Leg& u, const Leg& direction,
+                                   const Metric& metric, double lapse) {
+  const auto k = tenex::evaluate<ti::A>(u(ti::A) - direction(ti::A));
+  const double energy = lapse * get<0>(k);
+  if (not std::isfinite(energy) or energy <= 0.) {
+    throw std::runtime_error("Invalid launch energy");
+  }
+  const auto lower = raise_or_lower_index(k, metric);
+  tnsr::i<double, 3> pi{
+      {get<1>(lower) / energy, get<2>(lower) / energy, get<3>(lower) / energy}};
+  if (not finite_components(pi)) {
+    throw std::runtime_error("Nonfinite launch momentum");
+  }
+  return pi;
+}
+}  // namespace
+
 void Camera::initialize(const size_t frame,
                         const BackgroundSpacetime& background_spacetime) {
   time_ = start_time_ + static_cast<double>(frame) * interval_;
-  const auto background_vars_or_nullopt =
-      background_spacetime.variables(position_, time_);
-  if (not background_vars_or_nullopt.has_value()) {
+  if (not finite_components(position_) or not finite_components(velocity_) or
+      not finite_components(coordinate_direction_) or
+      not finite_components(coordinate_up_) or not std::isfinite(time_)) {
+    throw std::invalid_argument("Camera pose and epoch must be finite");
+  }
+  const auto fields = background_spacetime.variables(position_, time_);
+  if (not fields) {
     ERROR_NO_TRACE(
-        "The background spacetime is not available at the camera "
-        "position "
+        "The background spacetime is not available at the camera position "
         << position_ << " at time " << time_ << ".");
   }
-  const auto& background_vars = background_vars_or_nullopt.value();
-  lapse_ = get(get<gr::Tags::Lapse<double>>(background_vars));
-  const auto inv_spacetime_metric = gr::inverse_spacetime_metric(
-      get<gr::Tags::Lapse<double>>(background_vars),
-      get<gr::Tags::Shift<double, 3, ::Frame::Inertial>>(background_vars),
-      get<gr::Tags::InverseSpatialMetric<double, 3, ::Frame::Inertial>>(
-          background_vars));
-  Scalar<double> det_spacetime_metric{};
-  determinant_and_inverse(make_not_null(&det_spacetime_metric),
-                          make_not_null(&spacetime_metric_),
-                          inv_spacetime_metric);
-  // Construct the tetrad from the coordinate velocity and directions, so that
-  // it only depends on the frame and not on previous calls to this function
-  four_velocity_ =
-      tnsr::A<double, 3>{{1.0, velocity_[0], velocity_[1], velocity_[2]}};
-  const double four_velocity_norm_squared =
-      get(dot_product(four_velocity_, four_velocity_, spacetime_metric_));
-  if (four_velocity_norm_squared >= 0.0) {
-    ERROR_NO_TRACE("The camera velocity "
-                   << velocity_ << " is not timelike at the camera position "
-                   << position_ << " at time " << time_
-                   << ": g_ab u^a u^b = " << four_velocity_norm_squared
-                   << " for u = (1, velocity). A static camera (velocity 0) "
-                      "is not possible inside an ergoregion; use e.g. the "
-                      "velocity -shift of the normal observer.");
-  }
+  const ScopedFpeState disabled(false);
+  const auto local = launch_metric(*fields);
+  lapse_ = local.lapse;
+  spacetime_metric_ = local.metric;
+  four_velocity_ = Leg{{1., velocity_[0], velocity_[1], velocity_[2]}};
+  normalize_observer(make_not_null(&four_velocity_), spacetime_metric_);
   direction_ = coordinate_direction_;
   up_ = coordinate_up_;
-  gram_schmidt_orthonormalize(
-      std::array{make_not_null(&four_velocity_), make_not_null(&direction_),
-                 make_not_null(&up_)},
-      spacetime_metric_);
+  // Avoid underflow or overflow when squaring unusually scaled guesses.
+  for (auto* leg : {&direction_, &up_}) {
+    double scale = 0.;
+    for (double x : *leg) {
+      scale = std::max(scale, std::abs(x));
+    }
+    if (scale > 1.e100 or (scale > 0. and scale < 1.e-100)) {
+      for (double& x : *leg) {
+        x /= scale;
+      }
+    }
+  }
+  spatial_leg(make_not_null(&direction_), four_velocity_, spacetime_metric_);
+  spatial_leg(make_not_null(&up_), four_velocity_, spacetime_metric_,
+              &direction_);
   cross_product(make_not_null(&right_), four_velocity_, direction_, up_,
-                inv_spacetime_metric, det_spacetime_metric);
+                local.inverse, local.determinant);
+  if (not finite_components(right_)) {
+    throw std::runtime_error("Nonfinite camera tetrad");
+  }
 }
 
 std::array<double, 2> Camera::screen_coordinates(size_t ray_index) const {
@@ -322,17 +466,8 @@ std::array<double, 2> Camera::screen_coordinates(size_t ray_index) const {
 
 tnsr::i<double, 3> Camera::momentum(
     const tnsr::A<double, 3>& view_direction) const {
-  // The ray arrives at the camera from the view direction, so in the camera
-  // frame its four-momentum is p^a = u^a - n^a (null since u and n are
-  // orthonormal), normalized such that the camera measures unit energy.
-  const auto p_upper =
-      tenex::evaluate<ti::A>(four_velocity_(ti::A) - view_direction(ti::A));
-  const auto p_lower = raise_or_lower_index(p_upper, spacetime_metric_);
-  // Normalize the spatial part as Pi_i = p_i / (alpha p^0)
-  const double alpha_p0 = lapse_ * get<0>(p_upper);
-  return tnsr::i<double, 3>{{get<1>(p_lower) / alpha_p0,
-                             get<2>(p_lower) / alpha_p0,
-                             get<3>(p_lower) / alpha_p0}};
+  return photon_momentum(four_velocity_, view_direction, spacetime_metric_,
+                         lapse_);
 }
 
 ScreenDirection Camera::screen_direction(
@@ -379,8 +514,7 @@ tnsr::i<double, 3> Camera::launch_variation(
 }
 
 tuples::tagged_tuple_from_typelist<typename Camera::tags> Camera::operator()(
-    size_t ray_index,
-    const BackgroundSpacetime& /*background_spacetime*/) const {
+    size_t ray_index, const BackgroundSpacetime& background_spacetime) const {
   const auto [x_frac, y_frac] = screen_coordinates(ray_index);
   // Screen coordinates in [-1, 1], with the y-axis pointing down
   const double x_screen = 2.0 * x_frac - 1.0;
@@ -401,6 +535,7 @@ tuples::tagged_tuple_from_typelist<typename Camera::tags> Camera::operator()(
                 time_, position_, momentum(view_direction), -integration_time_};
           },
           [&](const OrthographicProjection& orthographic) {
+            const ScopedFpeState disabled(false);
             const double x_offset = 0.5 * x_screen * orthographic.extent[0];
             const double y_offset = 0.5 * y_screen * orthographic.extent[1];
             tnsr::I<double, 3> position = position_;
@@ -408,8 +543,21 @@ tuples::tagged_tuple_from_typelist<typename Camera::tags> Camera::operator()(
               position.get(i) +=
                   x_offset * right_.get(i + 1) - y_offset * up_.get(i + 1);
             }
+            if (not finite_components(position)) {
+              throw std::runtime_error("Nonfinite orthographic position");
+            }
+            const auto fields = background_spacetime.variables(position, time_);
+            if (not fields) {
+              throw RayTracer_detail::BackgroundUnavailable{};
+            }
+            const auto local = launch_metric(*fields);
+            auto u = four_velocity_;
+            auto d = direction_;
+            normalize_observer(make_not_null(&u), local.metric);
+            spatial_leg(make_not_null(&d), u, local.metric);
             return tuples::tagged_tuple_from_typelist<typename Camera::tags>{
-                time_, std::move(position), momentum(direction_),
+                time_, std::move(position),
+                photon_momentum(u, d, local.metric, local.lapse),
                 -integration_time_};
           },
           [&](const SphericalProjection& spherical) {

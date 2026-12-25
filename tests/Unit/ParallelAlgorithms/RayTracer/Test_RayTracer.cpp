@@ -134,8 +134,106 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.Partitions",
   CHECK(control(5, 0) == approx(54.));
 }
 
+// Synthetic flat data with independent failures at negative screen offsets.
+// For a +x view and +z up, right is -y.
+class LaunchBackground : public WrappedGr<gr::Solutions::Minkowski<3>> {
+ public:
+  bool inject = true;
+  bool shifted = false;
+  std::optional<tuples::tagged_tuple_from_typelist<tags>> variables(
+      const tnsr::I<double, 3, Frame>& x, const double time,
+      const std::optional<gsl::not_null<std::vector<size_t>*>> order)
+      const override {
+    auto fields =
+        WrappedGr<gr::Solutions::Minkowski<3>>::variables(x, time, order);
+    if (shifted) {
+      get<gr::Tags::Shift<double, 3>>(*fields).get(0) = 2.;
+      return fields;
+    }
+    if (inject and time == 2. and not order) {
+      if (x.get(1) == 4.) {
+        return std::nullopt;
+      }
+      if (x.get(1) == 3.) {
+        get(get<gr::Tags::Lapse<double>>(*fields)) = 0.;
+      }
+      if (x.get(1) == 2.) {
+        get<gr::Tags::Shift<double, 3>>(*fields).get(0) = 2.;
+      }
+      if (x.get(1) == 1.) {
+        get<gr::Tags::InverseSpatialMetric<double, 3>>(*fields).get(2, 2) = -1.;
+      }
+      if (x.get(1) == -1.) {
+        get<gr::Tags::Shift<double, 3>>(*fields).get(1) =
+            std::numeric_limits<double>::quiet_NaN();
+      }
+    }
+    return fields;
+  }
+};
+
+void check_displaced_failures() {
+  LaunchBackground bg{};
+  bg.shifted = true;
+  Camera normal{{0., 0., 0.},
+                {1., 0., 0.},
+                {1., 0., 1.},
+                OrthographicProjection{{8., 2.}},
+                {3, 1},
+                false,
+                2.,
+                0.,
+                1,
+                .1,
+                false,
+                {-2., 0., 0.}};
+  normal.initialize(0, bg);
+  CHECK(normal.four_velocity() == tnsr::A<double, 3>{{1., -2., 0., 0.}});
+  CHECK(get<Tags::Momentum<double>>(normal(0, bg)).get(0) == approx(-1.));
+  bg.shifted = false;
+  Camera camera{{0., 0., 0.},
+                {1., 0., 0.},
+                {0., 0., 1.},
+                OrthographicProjection{{8., 2.}},
+                {9, 1},
+                false,
+                1.,
+                1.,
+                2,
+                .1};
+  TraceOptions options{};
+  options.num_output_steps = 3;
+  const RayResults rows("rows", 9);
+  const RayStatuses status("status", 9);
+  const RayTraces history("history", 9, 3);
+  for (bool inject : {false, true, false}) {
+    bg.inject = inject;
+    trace_frame(rows, status, history, make_not_null(&bg),
+                make_not_null(&camera), 1, 0, 1, options);
+    for (size_t i = 0; i < 9; ++i) {
+      CAPTURE(inject, i);
+      if (inject and (i < 4 or i == 5)) {
+        CHECK(status(i) ==
+              (i == 0 ? RayStatus::OutsideBackground : RayStatus::Failed));
+        for (size_t j = 0; j < 7; ++j) {
+          CHECK(std::isnan(rows(i, j)));
+          for (size_t k = 0; k < 3; ++k) {
+            CHECK(std::isnan(history(i, k, j)));
+          }
+        }
+      } else {
+        CHECK(status(i) == RayStatus::TimeLimitReached);
+        CHECK(rows(i, 0) == approx(.1));
+        CHECK(rows(i, 1) == approx(4. - static_cast<double>(i)));
+        CHECK(rows(i, 6) == 0.);
+      }
+    }
+  }
+}
+
 SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.WorkerFailures.Frame",
                   "[Unit][ParallelAlgorithms]") {
+  check_displaced_failures();
   WrappedGr<gr::Solutions::Minkowski<3>> flat{};
   Sequence source{{0., 0., 0.},
                   {1., 0., 0.},
@@ -343,7 +441,7 @@ void test_schwarzschild() {
                 {distance, b_center, 0.},
                 /* focus */ {0., b_center, 0.},
                 /* up */ {0., 1., 0.},
-                OrthographicProjection{{{0., 2. * delta_b}}},
+                OrthographicProjection{{{1., 2. * delta_b}}},
                 /* resolution */ {1, 3},
                 /* center_rays */ false,
                 /* start_time */ 0.,
