@@ -28,6 +28,7 @@ spectre_target_sources(
   ScreenSession.cpp
   SharedSampling.cpp
   TraceBeams.cpp
+  Timelike.cpp
   TraceSession.cpp
   )
 
@@ -66,6 +67,7 @@ spectre_target_headers(
   Tags.hpp
   TraceBatch.hpp
   TraceBeams.hpp
+  Timelike.hpp
   TraceSession.hpp
   )
 

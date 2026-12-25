@@ -362,6 +362,72 @@ for filesystem errors and no partial list is returned after an exception.
 Keep the prescription and tracing settings alongside ordinary output.
 A frame number alone cannot identify its pose.
 
+### Freely falling observers
+
+Use `integrate_timelike` to sample a unit-mass geodesic in inertial coordinates
+(G = c = 1). It loads one background interval covering the initial time and
+all requested epochs. Supply a nonempty, strictly increasing list of finite
+coordinate times. A backward branch still has a future four-velocity. The
+solver integrates elapsed proper time from zero on each branch and adds the
+initial proper time at output. No camera or parallel runtime is needed.
+
+~~~cpp
+#include <stdexcept>
+#include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/WrappedGr.hpp"
+#include "ParallelAlgorithms/RayTracer/Timelike.hpp"
+#include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/Minkowski.hpp"
+
+inline void sample_observer() {
+  using namespace ray_tracing;
+  WrappedGr<gr::Solutions::Minkowski<3>> flat{};
+  const TimelikeInitial start{1., {2., 1., -1.}, {1.25, .75, 0., 0.}, 3.};
+  const auto path = integrate_timelike(make_not_null(&flat), start,
+                                       {-1., 1., 4.});
+  if (path.status != TimelikeStatus::Success) {
+    throw std::runtime_error(path.message);
+  }
+  // path.samples.back().proper_time is 5.4 in these units.
+}
+~~~
+
+~~~python
+import spectre.RayTracer as rt
+
+flat = rt.Minkowski()
+path = rt.integrate_timelike(
+    flat, 1., [2., 1., -1.], [1.25, .75, 0., 0.], [-1., 1., 4.],
+    proper_time=3., abs_tol=1.e-11, rel_tol=1.e-11,
+    initial_step=.1, max_step=1., max_trials=100000,
+)
+if path.status != rt.TimelikeStatus.Success:
+    raise RuntimeError(path.diagnostic_epoch, path.message)
+assert abs(path.samples[-1].proper_time - 5.4) < 1.e-12
+# Prescribed constant boosted axes for this flat example only.
+events = [
+    rt.ObserverState(s.epoch, s.position, s.four_velocity,
+                     [.75, 1.25, 0., 0.], [0., 0., 0., 1.], [0., 0., -1., 0.])
+    for s in path.samples
+]
+seq = rt.CameraSequence(events, rt.PerspectiveProjection([60., 40.]),
+                        [3, 1], True, 30.)
+~~~
+
+The example shows the default controls. Each trial uses the maximum component
+error scaled by absolute tolerance plus relative tolerance times the larger
+endpoint magnitude. The trial limit spans both directions. Accepted steps
+supply dense output. Malformed requests raise an exception. Reported runtime
+failures return empty samples, a status, message and diagnostic coordinate
+time. The result owns all samples. Each holds xyz position, txyz contravariant
+four-velocity, proper time, covariant spatial momentum divided by W, Eulerian
+Lorentz factor W, log(W/W0), constraint and normalization residuals and eight
+coordinate rates in position, momentum, log energy and proper time order.
+
+Check the residuals before reuse. Success does not guarantee the much tighter
+local tetrad checks. Refine the orbit if necessary and supply independent
+spatial axes. Velocity alone does not determine orientation. Choose times
+within the regular domain of the background. A regular horizon imposes no
+special stopping condition. There is no physical singularity detector.
+
 ### Storage limits and reuse
 
 Camera dimensions are positive. The effective height of an upper-half

@@ -29,6 +29,7 @@
 #include "ParallelAlgorithms/RayTracer/RayTracer.hpp"
 #include "ParallelAlgorithms/RayTracer/ReferenceBeams.hpp"
 #include "ParallelAlgorithms/RayTracer/ReferenceRays.hpp"
+#include "ParallelAlgorithms/RayTracer/Timelike.hpp"
 #include "ParallelAlgorithms/RayTracer/TraceBatch.hpp"
 #include "ParallelAlgorithms/RayTracer/TraceBeams.hpp"
 #include "ParallelAlgorithms/RayTracer/TraceSession.hpp"
@@ -472,6 +473,58 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
   py::class_<WrappedGr<gr::Solutions::Minkowski<3>>, BackgroundSpacetime>(
       m, "Minkowski")
       .def(py::init<>());
+  py::enum_<TimelikeStatus>(m, "TimelikeStatus")
+      .value("Success", TimelikeStatus::Success)
+      .value("InvalidInitial", TimelikeStatus::InvalidInitial)
+      .value("Unavailable", TimelikeStatus::Unavailable)
+      .value("InvalidMetric", TimelikeStatus::InvalidMetric)
+      .value("StepUnderflow", TimelikeStatus::StepUnderflow)
+      .value("WorkLimit", TimelikeStatus::WorkLimit)
+      .value("SolverFailure", TimelikeStatus::SolverFailure);
+  py::class_<TimelikeSample>(m, "TimelikeSample")
+      .def_readonly("epoch", &TimelikeSample::epoch)
+      .def_readonly("position", &TimelikeSample::position)
+      .def_readonly("four_velocity", &TimelikeSample::four_velocity)
+      .def_readonly("proper_time", &TimelikeSample::proper_time)
+      .def_readonly("momentum", &TimelikeSample::momentum)
+      .def_readonly("lorentz_factor", &TimelikeSample::lorentz_factor)
+      .def_readonly("log_energy", &TimelikeSample::log_energy)
+      .def_readonly("constraint", &TimelikeSample::constraint)
+      .def_readonly("normalization", &TimelikeSample::normalization)
+      .def_readonly("rates", &TimelikeSample::rates);
+  py::class_<TimelikeResult>(m, "TimelikeResult")
+      .def_readonly("status", &TimelikeResult::status)
+      .def_readonly("message", &TimelikeResult::message)
+      .def_readonly("diagnostic_epoch", &TimelikeResult::diagnostic_epoch)
+      .def_readonly("branches", &TimelikeResult::branches)
+      .def_readonly("accepted", &TimelikeResult::accepted)
+      .def_readonly("rejected", &TimelikeResult::rejected)
+      .def_readonly("evaluations", &TimelikeResult::evaluations)
+      .def_readonly("min_step", &TimelikeResult::min_step)
+      .def_readonly("max_step", &TimelikeResult::max_step)
+      .def_readonly("samples", &TimelikeResult::samples);
+  const TimelikeOptions defaults{};
+  m.def(
+      "integrate_timelike",
+      [](BackgroundSpacetime& bg, double t0,
+         const std::array<double, 3>& position,
+         const std::array<double, 4>& four_velocity,
+         const std::vector<double>& epochs, double proper_time, double abs_tol,
+         double rel_tol, double initial_step, double max_step,
+         size_t max_trials) {
+        return integrate_timelike(
+            make_not_null(&bg), {t0, position, four_velocity, proper_time},
+            epochs, {abs_tol, rel_tol, initial_step, max_step, max_trials});
+      },
+      py::arg("background"), py::arg("t0"), py::arg("position"),
+      py::arg("four_velocity"), py::arg("epochs"), py::arg("proper_time") = 0.,
+      py::arg("abs_tol") = defaults.abs_tol,
+      py::arg("rel_tol") = defaults.rel_tol,
+      py::arg("initial_step") = defaults.initial_step,
+      py::arg("max_step") = defaults.max_step,
+      py::arg("max_trials") = defaults.max_trials,
+      "Sample a future timelike geodesic at increasing inertial times. Check "
+      "status before using samples.");
   py::class_<RaySource>(m, "RaySource").doc() =
       "Abstract base class for ray sources";
   py::class_<PerspectiveProjection>(m, "PerspectiveProjection",
