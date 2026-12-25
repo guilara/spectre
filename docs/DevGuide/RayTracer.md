@@ -74,21 +74,44 @@ A compact TraceSession validates beam support on construction because
 it provides both ordinary and coupled calls. The Python attribute
 `compact_beams_available` describes the default DirectionalAD method.
 
-For example, with a positive-mass Kerr background and initialized host
-runtime, pass this configuration to Python tracing functions or sessions.
+Use `ray_tracing::kerr_beam_method_available(method)` from
+`ParallelAlgorithms/RayTracer/KerrSolver.hpp` or the same function in
+`spectre.RayTracer` to check a specific method. This checks the build
+only. It cannot authorize an incompatible background such as a boosted
+hole or a numerical provider. A moving observer is allowed.
+
+| Path | AD off | AD on |
+|---|---|---|
+| Legacy ordinary or stencil (overall default) | Yes | Yes |
+| Compact ordinary with either beam setting | Yes | Yes |
+| Compact beam or session, method omitted | No | Yes |
+| Compact beam or session, DirectionalAD | No | Yes |
+| Compact beam or session, Internal | Yes | Yes |
+
+An unavailable beam request raises before integration. There is no
+automatic substitution. Internal is specific to CompactKerr. For example,
+run each supported explicit method with the same inputs as follows.
 
 ~~~python
 import spectre.RayTracer as rt
 
-solver = rt.SolverOptions(
-    rt.RayBackend.CompactKerr,
-    rt.PhysicalErrorControl(angular_tolerances=[1.e-8, 1.e-8]),
-    beam_method=rt.KerrBeamMethod.Internal,
+background = rt.KerrSchild(1., [0., 0., .5])
+camera = rt.Camera(
+    [30., 0., 0.], [0., 0., 0.], [0., 0., 1.],
+    rt.PerspectiveProjection([60., 46.8]), [4, 3], True, 0., 0., 1, 200.,
 )
-arrays, metadata = rt.trace_beams(
-    background, camera, target_radius=60., abs_tol=1.e-12,
-    rel_tol=1.e-12, solver=solver,
-)
+for method in (rt.KerrBeamMethod.Internal, rt.KerrBeamMethod.DirectionalAD):
+    if rt.kerr_beam_method_available(method):
+        solver = rt.SolverOptions(
+            rt.RayBackend.CompactKerr,
+            rt.PhysicalErrorControl(angular_tolerances=[1.e-8, 1.e-8]),
+            beam_method=method,
+        )
+        arrays, metadata = rt.trace_beams(
+            background, camera, target_radius=60., abs_tol=1.e-12,
+            rel_tol=1.e-12, solver=solver,
+        )
+        print(metadata["DerivativeMethod"], arrays["BeamValid"].sum())
 ~~~
 
 The optional physical controller uses the mass as its default position
@@ -99,6 +122,11 @@ tolerances. Omit the entire physical controller for componentwise error
 control. Reuse the same options when executing a beam request. The
 internal method records `DerivativeMethod=InternalF1` and changes the
 beam key. An ordinary ray key is independent of the beam method.
+A bare frame file does not store a complete cache identity. Retain the
+live session ray key and sample identities separately for ordinary reuse.
+A failed variation during integration restarts the central ray from
+launch with the same ordinary solver. A recovered crossing has status
+`Unavailable` and no usable columns or determinant.
 
 ## Step acceptance and coordinate time
 

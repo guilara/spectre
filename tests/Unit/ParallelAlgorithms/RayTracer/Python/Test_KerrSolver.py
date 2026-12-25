@@ -39,6 +39,40 @@ class TestKerrSolver(unittest.TestCase):
         self.solver = rt.SolverOptions(rt.RayBackend.CompactKerr, self.physical)
         self.settings = dict(abs_tol=1.0e-11, rel_tol=2.0e-11)
 
+    def test_capabilities(self):
+        method = rt.KerrBeamMethod
+        self.assertEqual(self.solver.beam_method, method.DirectionalAD)
+        self.assertTrue(rt.kerr_beam_method_available(method.Internal))
+        self.assertEqual(
+            rt.kerr_beam_method_available(method.DirectionalAD),
+            rt.compact_beams_available,
+        )
+        with self.assertRaises(TypeError):
+            rt.kerr_beam_method_available(None)
+        expected = rt.trace_frame(*self.args, solver=self.solver)
+        for choice in (method.Internal, method.DirectionalAD):
+            solver = rt.SolverOptions(
+                rt.RayBackend.CompactKerr, self.physical, choice
+            )
+            ordinary = rt.trace_frame(*self.args, solver=solver)
+            for a, b in zip(expected, ordinary):
+                npt.assert_array_equal(a, b)
+            if rt.kerr_beam_method_available(choice):
+                session = rt.TraceSession(*self.args, 60.0, solver=solver)
+                self.assertEqual(
+                    session.metadata["DerivativeMethod"],
+                    (
+                        "InternalF1"
+                        if choice == method.Internal
+                        else "DirectionalAD"
+                    ),
+                )
+            else:
+                with self.assertRaisesRegex(ValueError, "AUTODIFF"):
+                    rt.TraceSession(*self.args, 60.0, solver=solver)
+                with self.assertRaisesRegex(ValueError, "AUTODIFF"):
+                    rt.trace_beams(*self.args, 60.0, solver=solver)
+
     def test_ordinary(self):
         self.assertEqual(self.solver.backend, rt.RayBackend.CompactKerr)
         self.assertIsNone(self.solver.physical.length)

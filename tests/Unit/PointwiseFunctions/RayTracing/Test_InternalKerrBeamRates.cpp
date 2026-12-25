@@ -96,5 +96,33 @@ SPECTRE_TEST_CASE("Unit.PointwiseFunctions.RayTracing.InternalKerrBeamRates",
   for (size_t a = 0; a < 2; ++a) {
     CHECK(std::get<0>(swapped.derivatives)[1 - a].momentum ==
           slopes[a].momentum);
+    CHECK(std::get<0>(swapped.derivatives)[1 - a].position ==
+          slopes[a].position);
+    CHECK(std::get<0>(swapped.derivatives)[1 - a].log_energy ==
+          slopes[a].log_energy);
   }
+  // Combine both partials with nearly parallel and oppositely scaled seeds.
+  for (const double factor : {1. + 1.e-11, -2.}) {
+    for (size_t i = 0; i < 3; ++i) {
+      dx[0].get(i) = dx[1].get(i);
+      dp[1].get(i) = factor * dp[0].get(i);
+    }
+    const auto mixed = evaluate();
+    const auto& pair = std::get<0>(mixed.derivatives);
+    for (size_t a = 0; a < 2; ++a) {
+      const double weight = a == 0 ? 1. : factor;
+      CHECK(pair[a].log_energy ==
+            approx(slopes[0].log_energy + weight * slopes[1].log_energy));
+      for (size_t i = 0; i < 3; ++i) {
+        CHECK(pair[a].position.get(i) ==
+              approx(slopes[0].position.get(i) +
+                     weight * slopes[1].position.get(i)));
+        CHECK(pair[a].momentum.get(i) ==
+              approx(slopes[0].momentum.get(i) +
+                     weight * slopes[1].momentum.get(i)));
+      }
+    }
+  }
+  CHECK_FALSE(internal_kerr_beam_rates(
+      hole, x, P(std::numeric_limits<double>::quiet_NaN()), dx, dp));
 }

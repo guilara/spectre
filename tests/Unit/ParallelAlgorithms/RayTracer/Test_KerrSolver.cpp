@@ -54,6 +54,13 @@ void check_norm() {
 }
 
 void check_solver() {
+  CHECK(kerr_beam_method_available(KerrBeamMethod::Internal));
+  CHECK_FALSE(kerr_beam_method_available(static_cast<KerrBeamMethod>(99)));
+#ifdef SPECTRE_AUTODIFF
+  CHECK(kerr_beam_method_available(KerrBeamMethod::DirectionalAD));
+#else
+  CHECK_FALSE(kerr_beam_method_available(KerrBeamMethod::DirectionalAD));
+#endif
   Flat flat{};
   TraceOptions op{};
   op.solver.backend = RayBackend::CompactKerr;
@@ -93,6 +100,9 @@ void check_solver() {
   CHECK_THROWS_AS(resolve_solver(hole, op, true), std::invalid_argument);
 #endif
   op.solver.beam_method = KerrBeamMethod::Internal;
+  CHECK_THROWS_AS(resolve_solver(moving, op, true), std::invalid_argument);
+  CHECK_THROWS_AS(resolve_solver(test::FailureBackground{}, op, true),
+                  std::invalid_argument);
   const KerrEquation internal{solver.hole.value(), 100., op.solver.beam_method};
   beam[10] = 1.;
   beam[18] = 1.;

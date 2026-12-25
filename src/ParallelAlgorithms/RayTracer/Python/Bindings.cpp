@@ -20,6 +20,7 @@
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/Factory.hpp"
 #include "ParallelAlgorithms/RayTracer/BeamRequest.hpp"
 #include "ParallelAlgorithms/RayTracer/DiffuseSession.hpp"
+#include "ParallelAlgorithms/RayTracer/KerrSolver.hpp"
 #include "ParallelAlgorithms/RayTracer/LightBeams.hpp"
 #include "ParallelAlgorithms/RayTracer/Python/Diffuse.hpp"
 #include "ParallelAlgorithms/RayTracer/Python/Screen.hpp"
@@ -568,11 +569,11 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
       .def_readonly("beam_method", &SolverOptions::beam_method)
       .def_readonly("backend", &SolverOptions::backend)
       .def_readonly("physical", &SolverOptions::physical);
-#ifdef SPECTRE_AUTODIFF
-  m.attr("compact_beams_available") = true;
-#else
-  m.attr("compact_beams_available") = false;
-#endif
+  m.def("kerr_beam_method_available", &kerr_beam_method_available,
+        py::arg("method"),
+        "Build capability only. Background checks still apply.");
+  m.attr("compact_beams_available") =
+      kerr_beam_method_available(SolverOptions{}.beam_method);
   const TraceOptions default_options{};
   m.def(
       "trace_frame",

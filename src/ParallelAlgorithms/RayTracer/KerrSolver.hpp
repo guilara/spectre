@@ -6,6 +6,12 @@
 #include "ParallelAlgorithms/RayTracer/IntegrateRay.hpp"
 #include "PointwiseFunctions/RayTracing/KerrSchild.hpp"
 
+namespace ray_tracing {
+/// Build capability only. The background is checked separately at dispatch.
+/// Ordinary compact rays do not require a beam method.
+bool kerr_beam_method_available(KerrBeamMethod method);
+}  // namespace ray_tracing
+
 namespace ray_tracing::RayTracer_detail {
 /// Resolved from the actual analytic solution, never from a cache label.
 struct ResolvedSolver {

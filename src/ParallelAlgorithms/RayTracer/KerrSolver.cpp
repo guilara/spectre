@@ -11,6 +11,17 @@
 #include "PointwiseFunctions/RayTracing/CompactKerrBeamRates.hpp"
 #include "PointwiseFunctions/RayTracing/InternalKerrBeamRates.hpp"
 
+namespace ray_tracing {
+bool kerr_beam_method_available(const KerrBeamMethod method) {
+#ifdef SPECTRE_AUTODIFF
+  if (method == KerrBeamMethod::DirectionalAD) {
+    return true;
+  }
+#endif
+  return method == KerrBeamMethod::Internal;
+}
+}  // namespace ray_tracing
+
 namespace ray_tracing::RayTracer_detail {
 ResolvedSolver resolve_solver(const BackgroundSpacetime& background,
                               const TraceOptions& options, const bool beam) {
@@ -48,10 +59,10 @@ ResolvedSolver resolve_solver(const BackgroundSpacetime& background,
   }
   if (compact && !result.hole->valid())
     throw std::invalid_argument("Invalid compact Kerr parameters");
-#ifndef SPECTRE_AUTODIFF
-  if (compact and beam and solver.beam_method == KerrBeamMethod::DirectionalAD)
-    throw std::invalid_argument("Compact Kerr beams require SPECTRE_AUTODIFF");
-#endif
+  if (compact and beam and not kerr_beam_method_available(solver.beam_method)) {
+    throw std::invalid_argument(
+        "Compact Kerr beams require SPECTRE_AUTODIFF for DirectionalAD");
+  }
   if (solver.physical) {
     result.length = solver.physical->length.value_or(mass);
     if (!positive(result.length))
