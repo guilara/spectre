@@ -618,6 +618,9 @@ class Camera : public RaySource {
   tnsr::aa<double, 3> spacetime_metric_{};
   double lapse_{};
   std::optional<double> supplied_epoch_{};
+  friend class CameraSequence;
+  // Present only on a single event resolved from an indexed sequence.
+  std::optional<size_t> sequence_frame_{};
   bool initialized_{false};
   void require_initialized() const;
   void validate_projection() const;

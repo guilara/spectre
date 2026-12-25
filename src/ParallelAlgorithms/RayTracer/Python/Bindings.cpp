@@ -24,6 +24,7 @@
 #include "ParallelAlgorithms/RayTracer/LightBeams.hpp"
 #include "ParallelAlgorithms/RayTracer/Python/Diffuse.hpp"
 #include "ParallelAlgorithms/RayTracer/Python/Screen.hpp"
+#include "ParallelAlgorithms/RayTracer/RaySources/CameraSequence.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/Factory.hpp"
 #include "ParallelAlgorithms/RayTracer/RayTracer.hpp"
 #include "ParallelAlgorithms/RayTracer/ReferenceBeams.hpp"
@@ -597,6 +598,64 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
   m.attr("compact_beams_available") =
       kerr_beam_method_available(SolverOptions{}.beam_method);
   const TraceOptions default_options{};
+  py::class_<CameraSequence>(
+      m, "CameraSequence",
+      "Owned observer events in strictly increasing coordinate time.")
+      .def(py::init<std::vector<ObserverState>, CameraProjection,
+                    std::array<size_t, 2>, bool, double, bool>(),
+           py::arg("states"), py::arg("projection"), py::arg("resolution"),
+           py::arg("center_rays"), py::arg("integration_time"),
+           py::arg("only_upper_half") = false)
+      .def("__len__", &CameraSequence::size)
+      .def("state", &CameraSequence::state, py::arg("frame"),
+           "Copy the prescribed event without metric validation.")
+      .def("resolve", &CameraSequence::resolve, py::arg("frame"),
+           "Make a camera bound to this global frame. Pass the same frame to "
+           "the tracer.");
+  m.def(
+      "trace_sequence",
+      [](BackgroundSpacetime& bg, const CameraSequence& sequence,
+         const std::optional<std::vector<size_t>>& frames, size_t rank,
+         size_t num_ranks, double abs_tol, double rel_tol,
+         size_t num_output_steps, std::optional<double> escape_radius,
+         double max_redshift,
+         const std::optional<std::string>& output_file_name,
+         const SolverOptions& solver) {
+        initialize_kokkos(std::nullopt);
+        const TraceOptions options{.abs_tol = abs_tol,
+                                   .rel_tol = rel_tol,
+                                   .num_output_steps = num_output_steps,
+                                   .escape_radius = escape_radius,
+                                   .max_redshift = max_redshift,
+                                   .solver = solver};
+        py::list result;
+        for (const auto& row :
+             trace_sequence(make_not_null(&bg), sequence, frames, rank,
+                            num_ranks, options, output_file_name)) {
+          py::dict data;
+          data["Frame"] = row.frame;
+          data["Epoch"] = row.epoch;
+          data["FirstRay"] = row.first_ray;
+          data["State"] = view_to_array<double>(row.results, {7});
+          data["RayStatus"] = view_to_array<int>(row.statuses, {});
+          if (row.history) {
+            data["History"] = view_to_array<double>(
+                *row.history, {static_cast<py::ssize_t>(num_output_steps), 7});
+          }
+          result.append(data);
+        }
+        return result;
+      },
+      py::arg("background_spacetime"), py::arg("sequence"),
+      py::arg("frames") = std::nullopt, py::arg("rank") = 0,
+      py::arg("num_ranks") = 1, py::arg("abs_tol") = default_options.abs_tol,
+      py::arg("rel_tol") = default_options.rel_tol,
+      py::arg("num_output_steps") = 0, py::arg("escape_radius") = std::nullopt,
+      py::arg("max_redshift") = default_options.max_redshift,
+      py::arg("output_file_name") = std::nullopt,
+      py::arg("solver") = SolverOptions{},
+      "Trace all or selected global indices in order. Returns a list of owned "
+      "rank-local arrays and frame identifiers. Use a new .h5 path per rank.");
   m.def(
       "trace_frame",
       [](BackgroundSpacetime& background_spacetime, RaySource& ray_source,

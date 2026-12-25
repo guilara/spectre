@@ -5,6 +5,7 @@ set(LIBRARY "Test_RayTracerSources")
 
 set(LIBRARY_SOURCES
   Test_Camera.cpp
+  Test_CameraSequence.cpp
   Test_ObserverState.cpp
   Test_Factory.cpp
   Test_RaySource.cpp

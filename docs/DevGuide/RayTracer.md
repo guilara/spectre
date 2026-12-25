@@ -292,6 +292,76 @@ beams and reference rays, and calibrated screen and diffuse operations
 on supplied frames, are unsupported. General point-camera sessions
 include all resolved legs in their existing geometry keys.
 
+### Prescribed camera sequences
+
+A CameraSequence owns a nonempty list of ObserverState values in strictly
+increasing inertial coordinate time. Supply explicit epochs. They may be
+nonuniform. No interpolation, velocity inference or transport is performed.
+The camera may jump between events. Use one projection, resolution,
+center sampling flag, positive integration duration and optional
+only_upper_half setting for the whole sequence.
+
+With an initialized tracing runtime and a Minkowski background named
+`flat`, the C++ API in
+`ParallelAlgorithms/RayTracer/RaySources/CameraSequence.hpp` is
+
+~~~cpp
+using namespace ray_tracing;
+const ObserverState first{1., {0.,0.,0.}, {1.,0.,0.,0.},
+                          {0.,1.,0.,0.}, {0.,0.,0.,1.}, {0.,0.,-1.,0.}};
+auto second = first;
+second.epoch = 1.25;
+second.position[0] = 2.;
+const CameraSequence sequence{{first, second},
+                              PerspectiveProjection{{60., 40.}},
+                              {3, 1}, true, 30.};
+const auto rows = trace_sequence(make_not_null(&flat), sequence);
+auto camera = sequence.resolve(1);
+flat.initialize(camera.time_bounds(1));
+camera.initialize(1, flat);
+~~~
+
+In Python, this example traces the second frame twice and keeps its
+global index. The session is independent of the batch.
+
+~~~python
+import spectre.RayTracer as rt
+
+flat = rt.Minkowski()
+legs = ([1,0,0,0], [0,1,0,0], [0,0,0,1], [0,0,-1,0])
+events = [rt.ObserverState(1., [0,0,0], *legs),
+          rt.ObserverState(1.25, [2,0,0], *legs)]
+sequence = rt.CameraSequence(events, rt.PerspectiveProjection([60,40]),
+                             [3,1], True, 30.)
+rows = rt.trace_sequence(flat, sequence, frames=[1,0,1], num_output_steps=3)
+session = rt.TraceSession(flat, sequence.resolve(1), 20., frame=1)
+~~~
+
+Indices start at zero in the original sequence. Use state(i) to copy the
+prescription and resolve(i) to make an independent supplied camera.
+Pass frame=i to trace_frame, TraceSession, beam or reference APIs with
+that camera, even when processing a subset. Its start_time is the selected
+epoch, interval is zero and num_frames retains the sequence size. It
+accepts only its bound index. Use trace_sequence for multiple events.
+The metric and tetrad are checked at each event using background bounds
+[epoch − integration_time, epoch]. After migration, initialize again
+before use. The Camera binary layout includes an optional bound index.
+
+Omitting frames selects all events. Results follow request order.
+Python dictionaries contain Frame, Epoch, FirstRay, State (N,7),
+RayStatus (N) and, when requested, History (N,steps,7). N is local to
+the rank. Global ray indices start at FirstRay. Results remain in memory
+for the selected batch. Use smaller subsets to bound memory.
+
+For optional output, give each writer an exclusive new .h5 destination
+and select distinct frame indices. All indices are checked before tracing.
+A later invalid central metric or tetrad raises an exception. Already
+written frames remain in the file and the failing frame is absent.
+Retry the needed indices with a fresh filename. There is no transaction
+for filesystem errors and no partial list is returned after an exception.
+Keep the prescription and tracing settings alongside ordinary output.
+A frame number alone cannot identify its pose.
+
 ### Storage limits and reuse
 
 Camera dimensions are positive. The effective height of an upper-half

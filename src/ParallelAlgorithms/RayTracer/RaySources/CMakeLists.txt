@@ -5,6 +5,7 @@ spectre_target_sources(
   ${LIBRARY}
   PRIVATE
   Camera.cpp
+  CameraSequence.cpp
   )
 
 spectre_target_headers(
@@ -12,6 +13,7 @@ spectre_target_headers(
   INCLUDE_DIRECTORY ${CMAKE_SOURCE_DIR}/src
   HEADERS
   Camera.hpp
+  CameraSequence.hpp
   ObserverState.hpp
   Factory.hpp
   RaySource.hpp

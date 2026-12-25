@@ -298,7 +298,13 @@ size_t Camera::num_rays(const size_t /*frame*/) const {
 
 std::array<double, 2> Camera::time_bounds(const size_t frame) const {
   const ScopedFpeState disabled(false);
-  const double time = start_time_ + static_cast<double>(frame) * interval_;
+  if (sequence_frame_ and frame != *sequence_frame_) {
+    throw std::invalid_argument(
+        "Camera is bound to a different sequence frame");
+  }
+  const double time =
+      sequence_frame_ ? start_time_
+                      : start_time_ + static_cast<double>(frame) * interval_;
   if (supplied_epoch_ and (frame >= num_frames_ or time != *supplied_epoch_ or
                            not std::isfinite(time - integration_time_))) {
     throw std::invalid_argument(
@@ -722,6 +728,12 @@ void Camera::pup(PUP::er& p) {
   p | spacetime_metric_;
   p | lapse_;
   p | supplied_epoch_;
+  p | sequence_frame_;
+  if (p.isUnpacking() and sequence_frame_ and
+      (not supplied_epoch_ or *sequence_frame_ >= num_frames_ or
+       *supplied_epoch_ != start_time_ or interval_ != 0.)) {
+    throw std::invalid_argument("Invalid restored sequence frame");
+  }
   p | initialized_;
   if (p.isUnpacking() and supplied_epoch_) {
     if (not std::isfinite(*supplied_epoch_) or
@@ -738,7 +750,8 @@ void Camera::pup(PUP::er& p) {
 }
 
 bool operator==(const Camera& lhs, const Camera& rhs) {
-  return lhs.supplied_epoch_ == rhs.supplied_epoch_ and
+  return lhs.sequence_frame_ == rhs.sequence_frame_ and
+         lhs.supplied_epoch_ == rhs.supplied_epoch_ and
          lhs.position_ == rhs.position_ and lhs.velocity_ == rhs.velocity_ and
          lhs.coordinate_direction_ == rhs.coordinate_direction_ and
          lhs.coordinate_up_ == rhs.coordinate_up_ and
