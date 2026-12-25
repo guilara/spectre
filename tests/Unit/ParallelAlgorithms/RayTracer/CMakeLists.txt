@@ -28,6 +28,7 @@ set(LIBRARY_SOURCES
   Test_SharedSampling.cpp
   Test_Tags.cpp
   Test_Timelike.cpp
+  Test_Transport.cpp
   Test_TraceBatch.cpp
   Test_TraceBeams.cpp
   Test_TraceSession.cpp

@@ -33,6 +33,7 @@
 #include "ParallelAlgorithms/RayTracer/TraceBatch.hpp"
 #include "ParallelAlgorithms/RayTracer/TraceBeams.hpp"
 #include "ParallelAlgorithms/RayTracer/TraceSession.hpp"
+#include "ParallelAlgorithms/RayTracer/Transport.hpp"
 #include "Utilities/ErrorHandling/SegfaultHandler.hpp"
 #include "Utilities/Gsl.hpp"
 #include "Utilities/Kokkos/KokkosCore.hpp"
@@ -556,6 +557,41 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
       .def_readonly("forward", &ObserverState::forward)
       .def_readonly("up", &ObserverState::up)
       .def_readonly("right", &ObserverState::right);
+  py::class_<TransportFrame>(m, "TransportFrame")
+      .def_readonly("raw", &TransportFrame::raw)
+      .def_readonly("rates", &TransportFrame::rates)
+      .def_readonly("normalization", &TransportFrame::normalization)
+      .def_readonly("orthogonality", &TransportFrame::orthogonality)
+      .def_readonly("spatial_error", &TransportFrame::spatial_error)
+      .def_readonly("gram_ratio", &TransportFrame::gram_ratio)
+      .def_readonly("right_handed", &TransportFrame::right_handed)
+      .def_readonly("raw_valid", &TransportFrame::raw_valid)
+      .def_readonly("event", &TransportFrame::event)
+      .def_readonly("velocity_change", &TransportFrame::velocity_change)
+      .def_readonly("axis_change", &TransportFrame::axis_change)
+      .def_readonly("energy_scale", &TransportFrame::energy_scale);
+  py::class_<TransportResult>(m, "TransportResult")
+      .def_readonly("orbit", &TransportResult::orbit)
+      .def_readonly("frames", &TransportResult::frames)
+      .def("observers", &TransportResult::observers);
+  m.def(
+      "transport_observer",
+      [](BackgroundSpacetime& bg, const ObserverState& initial,
+         const std::vector<double>& epochs, double proper_time, double abs_tol,
+         double rel_tol, double initial_step, double max_step,
+         size_t max_trials, bool restore) {
+        return transport_observer(
+            make_not_null(&bg), initial, epochs, proper_time,
+            {abs_tol, rel_tol, initial_step, max_step, max_trials}, restore);
+      },
+      py::arg("background"), py::arg("initial"), py::arg("epochs"),
+      py::arg("proper_time") = 0., py::arg("abs_tol") = defaults.abs_tol,
+      py::arg("rel_tol") = defaults.rel_tol,
+      py::arg("initial_step") = defaults.initial_step,
+      py::arg("max_step") = defaults.max_step,
+      py::arg("max_trials") = defaults.max_trials, py::arg("restore") = false,
+      "Parallel transport a freely falling tetrad. Optional bounded symmetric "
+      "restoration affects only output events.");
   py::class_<Camera, RaySource>(m, "Camera")
       .def_static(
           "from_observer", &Camera::from_observer, py::arg("state"),

@@ -428,6 +428,77 @@ spatial axes. Velocity alone does not determine orientation. Choose times
 within the regular domain of the background. A regular horizon imposes no
 special stopping condition. There is no physical singularity detector.
 
+### Gyroscopic attitude along a geodesic
+
+Use `transport_observer` with one future, oriented tetrad in inertial
+coordinates. The initial state must already satisfy the local Camera checks.
+The solver advances all three legs and the orbit at the same stages, without
+requiring a projection. Use increasing coordinate epochs on either or both
+sides of the initial event. On the past branch the velocity remains future
+directed. The integration controls and clock have the same meanings as for
+`integrate_timelike`. The component error test also covers the transported
+variables, so steps may differ.
+
+~~~cpp
+#include <stdexcept>
+#include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/WrappedGr.hpp"
+#include "ParallelAlgorithms/RayTracer/RaySources/CameraSequence.hpp"
+#include "ParallelAlgorithms/RayTracer/Transport.hpp"
+#include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/Minkowski.hpp"
+
+inline ray_tracing::CameraSequence falling_camera() {
+  using namespace ray_tracing;
+  WrappedGr<gr::Solutions::Minkowski<3>> flat{};
+  const ObserverState initial{1., {2., 1., -1.}, {1.25, .75, 0., 0.},
+                              {.75, 1.25, 0., 0.}, {0., 0., 0., 1.},
+                              {0., 0., -1., 0.}};
+  const auto path = transport_observer(make_not_null(&flat), initial,
+                                       {-1., 1., 4.}, 3., {}, true);
+  if (path.orbit.status != TimelikeStatus::Success) {
+    throw std::runtime_error(path.orbit.message);
+  }
+  return CameraSequence{path.observers(), PerspectiveProjection{{60., 40.}},
+                        {3, 1}, true, 30.};
+}
+~~~
+
+~~~python
+import spectre.RayTracer as rt
+
+flat = rt.Minkowski()
+initial = rt.ObserverState(
+    1., [2., 1., -1.], [1.25, .75, 0., 0.], [.75, 1.25, 0., 0.],
+    [0., 0., 0., 1.], [0., 0., -1., 0.],
+)
+path = rt.transport_observer(
+    flat, initial, [-1., 1., 4.], proper_time=3., restore=True
+)
+if path.orbit.status != rt.TimelikeStatus.Success:
+    raise RuntimeError(path.orbit.diagnostic_epoch, path.orbit.message)
+seq = rt.CameraSequence(path.observers(), rt.PerspectiveProjection([60., 40.]),
+                        [3, 1], True, 30.)
+rows = rt.trace_sequence(flat, seq, frames=[2, 0])
+assert [r["Epoch"] for r in rows] == [4., -1.]
+~~~
+
+The result owns raw kinematics in `orbit.samples` and matching tetrads in
+`frames[i].raw`. The default `restore=False` requires the raw tetrad to pass.
+With `restore=True`, output conversion normalizes the velocity, projects each
+axis into its rest space and symmetrically orthonormalizes the triad. This
+operation is limited to raw Gram errors at most 1e-8 and absolute component
+changes at most 1e-7. The final event must still pass the strict checks.
+Never use restoration as evidence of orientation or orbital accuracy.
+Compare with a refined solve.
+
+Inspect `raw_valid`, `gram_ratio`, `velocity_change` and `axis_change`.
+The optional `event` contains the accepted output. Its W is the raw W
+multiplied by `energy_scale`, and its L gains log of that scale. Coordinate
+velocity and normalized momentum are unchanged. Proper time remains the
+integrated value. No correction feeds back into the solver.
+`observers()` throws on an incomplete orbit or any missing event. Keep the
+original epochs and refine if needed. A resolved sequence camera still
+requires initialization in its tracing background.
+
 ### Storage limits and reuse
 
 Camera dimensions are positive. The effective height of an upper-half

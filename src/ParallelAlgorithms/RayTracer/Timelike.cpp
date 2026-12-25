@@ -10,17 +10,19 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 
 #include "DataStructures/Tensor/EagerMath/DeterminantAndInverse.hpp"
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/BackgroundSpacetime.hpp"
+#include "ParallelAlgorithms/RayTracer/TransportDetail.hpp"
 #include "PointwiseFunctions/GeneralRelativity/GeodesicEquation.hpp"
 #include "Utilities/ErrorHandling/FloatingPointExceptions.hpp"
 
 namespace ray_tracing {
 namespace {
 // x^i, u_i/W, ln(W/W0), elapsed proper time
-using State = std::array<double, 8>;
+using Kinematics = std::array<double, 8>;
 using Fields = tuples::tagged_tuple_from_typelist<BackgroundSpacetime::tags>;
 using Lapse = gr::Tags::Lapse<double>;
 using Shift = gr::Tags::Shift<double, 3>;
@@ -54,7 +56,7 @@ struct Orbit {
   const double end;
   std::vector<size_t> order{};
 
-  Local query(const State& y, double t) {
+  Local query(const auto& y, double t) {
     result.diagnostic_epoch = t;
     if (!finite_values(y) || !(t >= start && t <= end)) {
       throw Failure{TimelikeStatus::SolverFailure,
@@ -88,7 +90,7 @@ struct Orbit {
   }
 };
 
-double energy(const State& y, double w0) {
+double energy(const auto& y, double w0) {
   const double w = w0 * std::exp(y[6]);
   if (!(w > 0.) || !std::isfinite(w)) {
     throw Failure{TimelikeStatus::SolverFailure,
@@ -97,6 +99,7 @@ double energy(const State& y, double w0) {
   return w;
 }
 
+template <class State>
 State rates(const State& y, const Local& local, double w0) {
   const auto& f = local.fields;
   tnsr::I<double, 3> dx{};
@@ -112,12 +115,17 @@ State rates(const State& y, const Local& local, double w0) {
       get<Curvature>(f));
   State r{dx.get(0), dx.get(1), dx.get(2), dp.get(0),
           dp.get(1), dp.get(2), get(dl),   local.lapse / energy(y, w0)};
+  if constexpr (std::is_same_v<State, Transport_detail::State>) {
+    const auto axes = Transport_detail::rates(y, f, local.metric);
+    std::copy(axes.begin(), axes.end(), r.begin() + 8);
+  }
   if (!finite_values(r) || r[7] <= 0.) {
     throw Failure{TimelikeStatus::SolverFailure, "Invalid timelike derivative"};
   }
   return r;
 }
 
+template <class State>
 State initialize(const TimelikeInitial& initial, const Local& local,
                  double w0) {
   const auto& u = initial.four_velocity;
@@ -142,7 +150,7 @@ State initialize(const TimelikeInitial& initial, const Local& local,
   return y;
 }
 
-TimelikeSample sample(double t, const State& y, const Local& local, double w0,
+TimelikeSample sample(double t, const auto& y, const Local& local, double w0,
                       double tau0) {
   const double w = energy(y, w0);
   const auto& b = get<Shift>(local.fields);
@@ -169,13 +177,35 @@ TimelikeSample sample(double t, const State& y, const Local& local, double w0,
     throw Failure{TimelikeStatus::SolverFailure,
                   "Invalid reconstructed observer or clock"};
   }
+  Kinematics base{};
+  std::copy_n(y.begin(), 8, base.begin());
+  const auto base_rates = rates(base, local, w0);
   return {t, {y[0], y[1], y[2]}, u, tau0 + y[7], {y[3], y[4], y[5]}, w, y[6], c,
-          n, rates(y, local, w0)};
+          n, base_rates};
 }
 
+struct Output {
+  TimelikeResult& result;
+  std::vector<TransportFrame>* frames;
+  bool restore;
+  template <class State>
+  void record(size_t index, double epoch, const State& value,
+              const Local& local, double w0, double tau0) const {
+    auto& point = result.samples[index];
+    point = sample(epoch, value, local, w0, tau0);
+    if constexpr (std::is_same_v<State, Transport_detail::State>) {
+      auto& frame = (*frames)[index];
+      frame = Transport_detail::assess(
+          Transport_detail::decode(value, point, local.fields), local.fields,
+          restore);
+      frame.rates = Transport_detail::rates(value, local.fields, local.metric);
+    }
+  }
+};
+template <class State>
 void branch(Orbit& orbit, const TimelikeInitial& initial, State y, double w0,
             const std::vector<double>& epochs, size_t cursor, bool forward,
-            const TimelikeOptions& options) {
+            const TimelikeOptions& options, const Output& output) {
   auto& result = orbit.result;
   ++result.branches;
   orbit.order.clear();
@@ -243,8 +273,8 @@ void branch(Orbit& orbit, const TimelikeInitial& initial, State y, double w0,
       if (epoch != next) {
         rk.calc_state(epoch, value, y, dy, t, trial, dtrial, next);
       }
-      result.samples[index] = sample(epoch, value, orbit.query(value, epoch),
-                                     w0, initial.proper_time);
+      output.record(index, epoch, value, orbit.query(value, epoch), w0,
+                    initial.proper_time);
       cursor = forward ? cursor + 1 : cursor - 1;
     }
     t = next;
@@ -252,12 +282,11 @@ void branch(Orbit& orbit, const TimelikeInitial& initial, State y, double w0,
     dy = dtrial;
   }
 }
-}  // namespace
-
-TimelikeResult integrate_timelike(
-    const gsl::not_null<BackgroundSpacetime*> background,
-    const TimelikeInitial& initial, const std::vector<double>& epochs,
-    const TimelikeOptions& options) {
+template <class State>
+void solve(const gsl::not_null<BackgroundSpacetime*> background,
+           const TimelikeInitial& initial, const std::vector<double>& epochs,
+           const TimelikeOptions& options, const Output& output,
+           const ObserverState* observer) {
   const ScopedFpeState disabled(false);
   const double t = initial.epoch;
   if (epochs.empty() || !finite_values(epochs) || !std::isfinite(t) ||
@@ -283,7 +312,7 @@ TimelikeResult integrate_timelike(
   if (options.max_trials == 0 || !std::isfinite(end - start)) {
     throw std::invalid_argument("Invalid trial count or interval");
   }
-  TimelikeResult result{};
+  auto& result = output.result;
   result.diagnostic_epoch = t;
   try {
     background->initialize({start, end});
@@ -294,23 +323,34 @@ TimelikeResult integrate_timelike(
                     "Requested time outside background"};
     }
     Orbit orbit{*background, result, start, end};
-    const auto local = orbit.query(
-        {initial.position[0], initial.position[1], initial.position[2]}, t);
+    const auto local =
+        orbit.query(Kinematics{initial.position[0], initial.position[1],
+                               initial.position[2]},
+                    t);
     const double w0 = local.lapse * initial.four_velocity[0];
-    const State y = initialize(initial, local, w0);
+    State y = initialize<State>(initial, local, w0);
+    if constexpr (std::is_same_v<State, Transport_detail::State>) {
+      if (!Transport_detail::assess(*observer, local.fields, false).raw_valid) {
+        throw Failure{TimelikeStatus::InvalidInitial,
+                      "Invalid initial observer tetrad"};
+      }
+      Transport_detail::encode(make_not_null(&y), *observer, local.fields,
+                               local.metric);
+      output.frames->resize(epochs.size());
+    }
     result.samples.resize(epochs.size());
     const size_t split = static_cast<size_t>(
         std::lower_bound(epochs.begin(), epochs.end(), t) - epochs.begin());
     size_t right = split;
     if (split < epochs.size() && epochs[split] == t) {
-      result.samples[split] = sample(t, y, local, w0, initial.proper_time);
+      output.record(split, t, y, local, w0, initial.proper_time);
       ++right;
     }
     if (split > 0) {
-      branch(orbit, initial, y, w0, epochs, split, false, options);
+      branch(orbit, initial, y, w0, epochs, split, false, options, output);
     }
     if (right < epochs.size()) {
-      branch(orbit, initial, y, w0, epochs, right, true, options);
+      branch(orbit, initial, y, w0, epochs, right, true, options, output);
     }
     for (size_t i = 0; i < epochs.size(); ++i) {
       const auto tau = result.samples[i].proper_time;
@@ -330,6 +370,29 @@ TimelikeResult integrate_timelike(
     result.samples.clear();
     result.status = TimelikeStatus::SolverFailure;
     result.message = error.what();
+  }
+}
+}  // namespace
+TimelikeResult integrate_timelike(
+    const gsl::not_null<BackgroundSpacetime*> background,
+    const TimelikeInitial& initial, const std::vector<double>& epochs,
+    const TimelikeOptions& options) {
+  TimelikeResult result{};
+  solve<Kinematics>(background, initial, epochs, options,
+                    {result, nullptr, false}, nullptr);
+  return result;
+}
+TransportResult transport_observer(
+    const gsl::not_null<BackgroundSpacetime*> background,
+    const ObserverState& initial, const std::vector<double>& epochs,
+    double proper_time, const TimelikeOptions& options, bool restore) {
+  TransportResult result{};
+  solve<Transport_detail::State>(
+      background,
+      {initial.epoch, initial.position, initial.four_velocity, proper_time},
+      epochs, options, {result.orbit, &result.frames, restore}, &initial);
+  if (result.orbit.status != TimelikeStatus::Success) {
+    result.frames.clear();
   }
   return result;
 }
