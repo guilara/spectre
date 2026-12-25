@@ -34,6 +34,18 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.TraceBatch",
                       0.,
                       1,
                       100.};
+  const Camera screen{{0., 0., 0.},
+                      {1., 0., 0.},
+                      {0., 0., 1.},
+                      OrthographicProjection{{1., 2.}},
+                      {3, 3},
+                      true,
+                      0.,
+                      0.,
+                      1,
+                      100.};
+  CHECK_THROWS_AS(validate_crossing(screen, 0, LightBeamOptions{}),
+                  std::invalid_argument);
   const RaySource& source = camera;
   with_scene<tmpl::list<Camera>>(source, [](const auto& scene) {
     CHECK((std::is_same_v<std::decay_t<decltype(scene)>, Camera>));

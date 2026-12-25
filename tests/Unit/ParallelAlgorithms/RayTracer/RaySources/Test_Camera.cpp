@@ -603,6 +603,33 @@ void test_curved(const Camera::Projection::type& projection,
                 /* only_upper_half */ false,
                 velocity};
   camera.initialize(/* frame */ 0, background_spacetime);
+  auto supplied = Camera::from_observer(camera.observer_state(), projection,
+                                        camera.resolution(), true, 100.);
+  supplied.initialize(0, background_spacetime);
+  CHECK(supplied.four_velocity() == camera.four_velocity());
+  CHECK(supplied.direction() == camera.direction());
+  CHECK(supplied.up() == camera.up());
+  CHECK(supplied.right() == camera.right());
+  CHECK_ITERABLE_APPROX(supplied.velocity(), velocity);
+  for (size_t i = 0; i < camera.num_rays(0); ++i) {
+    const auto expected = camera(i, background_spacetime);
+    const auto actual = supplied(i, background_spacetime);
+    CHECK(get<Tags::Position<double>>(actual) ==
+          get<Tags::Position<double>>(expected));
+    CHECK(get<Tags::Momentum<double>>(actual) ==
+          get<Tags::Momentum<double>>(expected));
+    if (std::holds_alternative<OrthographicProjection>(projection)) {
+      check_local(supplied, background_spacetime, i);
+    } else {
+      const auto direction =
+          supplied
+              .screen_direction(
+                  {{static_cast<double>(i % 4), static_cast<double>(i / 4)}})
+              .direction;
+      CHECK(supplied.launch_energy(direction) ==
+            camera.launch_energy(direction));
+    }
+  }
   {
     INFO("The four-velocity is proportional to (1, velocity)");
     for (size_t i = 0; i < 3; ++i) {

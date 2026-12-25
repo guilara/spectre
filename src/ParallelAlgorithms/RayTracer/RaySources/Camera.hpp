@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <pup.h>
 #include <variant>
 
@@ -13,6 +14,7 @@
 #include "Options/Context.hpp"
 #include "Options/String.hpp"
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/BackgroundSpacetime.hpp"
+#include "ParallelAlgorithms/RayTracer/RaySources/ObserverState.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/RaySource.hpp"
 #include "Utilities/Serialization/CharmPupable.hpp"
 #include "Utilities/TMPL.hpp"
@@ -435,6 +437,21 @@ class Camera : public RaySource {
          bool only_upper_half = false,
          std::array<double, 3> velocity = {{0.0, 0.0, 0.0}});
 
+  /// Copy one event. Only frames resolving exactly to its epoch may launch.
+  /// The optional schedule permits selection by a nonzero frame index.
+  static Camera from_observer(const ObserverState& state,
+                              Projection::type projection,
+                              std::array<size_t, 2> resolution,
+                              bool center_rays, double integration_time,
+                              bool only_upper_half = false,
+                              std::optional<double> start_time = std::nullopt,
+                              double interval = 0., size_t num_frames = 1);
+
+  /// Return an owning copy after successful initialization.
+  ObserverState observer_state() const;
+  /// Whether orientation was supplied directly.
+  bool has_supplied_observer() const { return supplied_epoch_.has_value(); }
+
   /// Borrow the fixed spatial position.
   const auto& position() const { return position_; }
   /// Borrow the three coordinate velocities dx/dt.
@@ -600,6 +617,10 @@ class Camera : public RaySource {
   double time_{};
   tnsr::aa<double, 3> spacetime_metric_{};
   double lapse_{};
+  std::optional<double> supplied_epoch_{};
+  bool initialized_{false};
+  void require_initialized() const;
+  void validate_projection() const;
 };
 
 /// Whether camera configuration or frame state differs.

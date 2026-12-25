@@ -85,6 +85,14 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.CalibratedFallback",
   };
   const LightBeamOptions options{.target_radius = 20., .length_scale = 20.};
   TraceSession primary(flat, camera({0., 0., 1.}), 0, {}, options);
+  auto original = camera({0., 0., 1.});
+  original.initialize(0, flat);
+  TraceSession supplied(
+      flat,
+      Camera::from_observer(original.observer_state(), original.projection(),
+                            original.resolution(), true, 100.),
+      0, {}, options);
+  CHECK(supplied.ray_key() == primary.ray_key());
   TraceSession polar(flat, camera({0., -1., 0.}), 0, {}, options);
   REQUIRE(primary.ray_key() != polar.ray_key());
   const DirectionId id{{4096, 2048, true, 0.},
@@ -101,6 +109,7 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.CalibratedFallback",
     block.rows[8].decision = Decision::Missing;
     block.rows.back().decision = Decision::Conflict;
     CHECK_THROWS_AS(resolve_c8(block, primary, true), std::invalid_argument);
+    CHECK_THROWS_AS(resolve_c8(block, supplied, false), std::invalid_argument);
     CHECK_THROWS_AS(resolve_c8(block, polar, false), std::invalid_argument);
     const auto first = resolve_c8(block, primary, false);
     CHECK(pending_c8(first).requests.size() ==

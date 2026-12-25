@@ -15,7 +15,8 @@ using namespace detail;
 namespace {
 void check_scene(const Geometry& g, const TraceSession& session) {
   const auto& m = session.metadata();
-  require(g.width > 0 and g.height > 0 and beam_cache_reusable(m) and
+  require(not session.has_supplied_observer() and g.width > 0 and
+          g.height > 0 and beam_cache_reusable(m) and
           g.scene == session.beam_key() and m.numbers.at("CenterRays") == 1);
   const auto& type = m.text.at("Projection");
   const double x = m.numbers.at("ProjectionParameter0"),

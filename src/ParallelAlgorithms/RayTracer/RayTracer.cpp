@@ -260,6 +260,12 @@ void trace_frames(
   std::optional<RayTraces> ray_traces;
   // Loop over frames
   const size_t num_frames = ray_source.num_frames();
+  if (const auto* camera = dynamic_cast<const Camera*>(&ray_source);
+      camera != nullptr and camera->has_supplied_observer() and
+      num_frames != 1) {
+    throw std::invalid_argument(
+        "A supplied observer cannot trace multiple frames");
+  }
   Kokkos::Timer timer{};
   for (size_t frame = 0; frame < num_frames; ++frame) {
     if (options.verbosity >= ::Verbosity::Quiet) {

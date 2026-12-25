@@ -188,6 +188,9 @@ void check_displaced_failures() {
                 false,
                 {-2., 0., 0.}};
   normal.initialize(0, bg);
+  normal = Camera::from_observer(normal.observer_state(), normal.projection(),
+                                 normal.resolution(), false, .1);
+  normal.initialize(0, bg);
   CHECK(normal.four_velocity() == tnsr::A<double, 3>{{1., -2., 0., 0.}});
   CHECK(get<Tags::Momentum<double>>(normal(0, bg)).get(0) == approx(-1.));
   bg.shifted = false;
@@ -203,29 +206,45 @@ void check_displaced_failures() {
                 .1};
   TraceOptions options{};
   options.num_output_steps = 3;
-  const RayResults rows("rows", 9);
-  const RayStatuses status("status", 9);
-  const RayTraces history("history", 9, 3);
-  for (bool inject : {false, true, false}) {
-    bg.inject = inject;
-    trace_frame(rows, status, history, make_not_null(&bg),
-                make_not_null(&camera), 1, 0, 1, options);
-    for (size_t i = 0; i < 9; ++i) {
-      CAPTURE(inject, i);
-      if (inject and (i < 4 or i == 5)) {
-        CHECK(status(i) ==
-              (i == 0 ? RayStatus::OutsideBackground : RayStatus::Failed));
-        for (size_t j = 0; j < 7; ++j) {
-          CHECK(std::isnan(rows(i, j)));
-          for (size_t k = 0; k < 3; ++k) {
-            CHECK(std::isnan(history(i, k, j)));
+  bg.inject = false;
+  camera.initialize(1, bg);
+  auto supplied =
+      Camera::from_observer(camera.observer_state(), camera.projection(),
+                            camera.resolution(), false, .1, false, 1., 1., 2);
+  auto invalid = camera.observer_state();
+  invalid.position[1] = 3.;
+  bg.inject = true;
+  auto bad = Camera::from_observer(invalid, camera.projection(),
+                                   camera.resolution(), false, .1);
+  CHECK_THROWS_AS(bad.initialize(0, bg), std::runtime_error);
+  bg.inject = false;
+  bad.initialize(0, bg);
+  CHECK(bad.observer_state().position == invalid.position);
+  for (auto* source : {&camera, &supplied}) {
+    const RayResults rows("rows", 9);
+    const RayStatuses status("status", 9);
+    const RayTraces history("history", 9, 3);
+    for (bool inject : {false, true, false}) {
+      bg.inject = inject;
+      trace_frame(rows, status, history, make_not_null(&bg),
+                  make_not_null(source), 1, 0, 1, options);
+      for (size_t i = 0; i < 9; ++i) {
+        CAPTURE(inject, i);
+        if (inject and (i < 4 or i == 5)) {
+          CHECK(status(i) ==
+                (i == 0 ? RayStatus::OutsideBackground : RayStatus::Failed));
+          for (size_t j = 0; j < 7; ++j) {
+            CHECK(std::isnan(rows(i, j)));
+            for (size_t k = 0; k < 3; ++k) {
+              CHECK(std::isnan(history(i, k, j)));
+            }
           }
+        } else {
+          CHECK(status(i) == RayStatus::TimeLimitReached);
+          CHECK(rows(i, 0) == approx(.1));
+          CHECK(rows(i, 1) == approx(4. - static_cast<double>(i)));
+          CHECK(rows(i, 6) == 0.);
         }
-      } else {
-        CHECK(status(i) == RayStatus::TimeLimitReached);
-        CHECK(rows(i, 0) == approx(.1));
-        CHECK(rows(i, 1) == approx(4. - static_cast<double>(i)));
-        CHECK(rows(i, 6) == 0.);
       }
     }
   }

@@ -105,6 +105,125 @@ class TestKerrSolver(unittest.TestCase):
             ):
                 call(flat, screen, *args, 60.0)
 
+    def test_observer_state(self):
+        event = rt.ObserverState
+        make = rt.Camera.from_observer
+        x = np.zeros(3)
+        legs = np.eye(4)[[0, 1, 3, 2]]
+        legs[3] *= -1.0
+        state = event(2.0, x, *legs)
+        x[0] = 1.0
+        legs[:] = 0.0
+        self.assertEqual(state.position, [0.0, 0.0, 0.0])
+        self.assertEqual(state.right, [0.0, 0.0, -1.0, 0.0])
+        for wrong in (np.zeros(3), np.eye(4), np.ones((4, 1))):
+            with self.assertRaises(TypeError):
+                event(2.0, x, wrong, *legs[1:])
+        with self.assertRaises(TypeError):
+            event(2.0, np.ones(4), *legs)
+        args = (rt.PerspectiveProjection([60.0, 40.0]), [3, 3], True, 30.0)
+        camera = make(state, *args, start_time=1.0, interval=0.5, num_frames=3)
+        flat = rt.Minkowski()
+        with self.assertRaises(RuntimeError):
+            _ = camera.observer_state
+        with self.assertRaisesRegex(ValueError, "epoch"):
+            rt.trace_frame(flat, camera, frame=1)
+        with self.assertRaisesRegex(ValueError, "epoch"):
+            rt.trace_frame(
+                flat, make(state, *args, start_time=np.nextafter(2.0, 3.0))
+            )
+        rows, _ = rt.trace_frame(flat, camera, frame=2, rank=0, num_ranks=10)
+        self.assertEqual(rows.shape, (0, 7))
+        self.assertEqual(camera.observer_state.forward, state.forward)
+        self.assertEqual(camera.time, 2.0)
+
+        def session(s):
+            return rt.TraceSession(
+                flat, make(s, *args), 20.0, length_scale=20.0
+            )
+
+        u, f, h, r = state.four_velocity, state.forward, state.up, state.right
+        base = session(state)
+        for other in (
+            event(2.0, x, u, f, h, r),
+            event(3.0, state.position, u, f, h, r),
+            event(2.0, state.position, u, f, np.negative(r), h),
+            event(
+                2.0,
+                state.position,
+                [1.25, 0.75, 0.0, 0.0],
+                [0.75, 1.25, 0.0, 0.0],
+                h,
+                r,
+            ),
+        ):
+            changed = session(other)
+            self.assertNotEqual(changed.ray_key, base.ray_key)
+            self.assertNotEqual(changed.beam_key, base.beam_key)
+        with self.assertRaisesRegex(ValueError, "handedness"):
+            session(event(2.0, x, u, f, h, np.negative(r)))
+        with self.assertRaisesRegex(ValueError, "finite"):
+            make(event(np.nan, x, u, f, h, r), *args)
+
+        screen = make(
+            state, rt.OrthographicProjection([2.0, 3.0]), [3, 3], True, 1.0
+        )
+        with self.assertRaisesRegex(ValueError, "no angular beam"):
+            rt.trace_beams(flat, screen, 20.0, rank=0, num_ranks=10)
+        for call, extra in (
+            (rt.TraceSession, ()),
+            (rt.trace_beams, ()),
+            (rt.trace_reference_rays, ([0], [[0.0, 0.0]])),
+            (rt.trace_light_beams, ([[0.0, 0.0]],)),
+            (rt.trace_reference_beams, ([[0.0, 0.0]],)),
+        ):
+            with self.assertRaisesRegex(
+                (RuntimeError, ValueError),
+                "projection|[Oo]rthographic|angular beam",
+            ):
+                call(flat, screen, *extra, 20.0)
+
+    def test_observer_beams(self):
+        for projection in (
+            self.camera.projection,
+            rt.SphericalProjection([360.0, 180.0]),
+        ):
+            original = rt.Camera(
+                [20.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [0.0, 0.6, 0.8],
+                projection,
+                [3, 3],
+                True,
+                2.0,
+                0.0,
+                1,
+                200.0,
+                False,
+                [0.05, 0.08, 0.0],
+            )
+            rows, reasons = rt.trace_frame(self.bg, original)
+            supplied = rt.Camera.from_observer(
+                original.observer_state, projection, [3, 3], True, 200.0
+            )
+            copy, status = rt.trace_frame(self.bg, supplied)
+            npt.assert_array_equal(rows, copy)
+            npt.assert_array_equal(reasons, status)
+            results = []
+            for camera in (original, supplied):
+                sample = (np.array([0], dtype=np.uintp), np.array([[0.1, 0.2]]))
+                rays = rt.trace_reference_rays(self.bg, camera, *sample, 60.0)
+                live = rt.TraceSession(self.bg, camera, 60.0)
+                beams = live.trace_beams(*sample, np.array([7], dtype=np.uintp))
+                self.assertTrue(beams["BeamValid"][0])
+                npt.assert_array_equal(
+                    rays["LaunchEnergy"], beams["LaunchEnergy"]
+                )
+                results.append((rays, beams))
+            for old, new in zip(*results):
+                for key in old:
+                    npt.assert_array_equal(old[key], new[key])
+
     def test_capabilities(self):
         method = rt.KerrBeamMethod
         self.assertEqual(self.solver.beam_method, method.DirectionalAD)
@@ -272,6 +391,30 @@ class TestKerrSolver(unittest.TestCase):
                     rt.execute_beam_request(*args)
                 table, _ = rt.execute_beam_request(*args, **opts)
                 npt.assert_array_equal(table["SampleId"], p.sample_ids)
+                s = self.camera.observer_state
+
+                def supplied(state):
+                    return rt.Camera.from_observer(
+                        state, self.camera.projection, [3, 3], True, 200.0
+                    )
+
+                same, _ = rt.execute_beam_request(
+                    self.bg, supplied(s), file, [path], 60.0, **opts
+                )
+                for key in table:
+                    npt.assert_array_equal(same[key], table[key])
+                rolled = rt.ObserverState(
+                    s.epoch,
+                    s.position,
+                    s.four_velocity,
+                    s.forward,
+                    np.negative(s.right),
+                    s.up,
+                )
+                with self.assertRaisesRegex(Exception, "differs"):
+                    rt.execute_beam_request(
+                        self.bg, supplied(rolled), file, [path], 60.0, **opts
+                    )
 
     def test_identity(self):
         if rt.compact_beams_available:

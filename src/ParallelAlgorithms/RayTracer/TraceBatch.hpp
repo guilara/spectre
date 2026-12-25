@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <typeinfo>
+#include <variant>
 #include <vector>
 
 #include "ParallelAlgorithms/RayTracer/IntegrateRay.hpp"
@@ -100,6 +101,10 @@ inline void validate_options(const TraceOptions& options) {
 template <typename Options>
 void validate_crossing(const Camera& camera, const size_t frame,
                        const Options& settings) {
+  // Reject even an empty partition before a beam table can be written.
+  if (std::holds_alternative<OrthographicProjection>(camera.projection())) {
+    throw std::invalid_argument("Orthographic projection has no angular beam");
+  }
   if (frame >= camera.num_frames() or
       settings.num_crossing_samples > std::numeric_limits<size_t>::max() - 2 or
       not std::isfinite(settings.pole_tolerance) or

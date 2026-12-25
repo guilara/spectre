@@ -12,6 +12,7 @@ spectre_target_headers(
   INCLUDE_DIRECTORY ${CMAKE_SOURCE_DIR}/src
   HEADERS
   Camera.hpp
+  ObserverState.hpp
   Factory.hpp
   RaySource.hpp
   )

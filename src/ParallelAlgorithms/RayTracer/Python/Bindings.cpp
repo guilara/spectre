@@ -488,7 +488,29 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
            }),
            py::arg("angular_extent"))
       .def_readonly("angular_extent", &SphericalProjection::angular_extent);
+  py::class_<ObserverState>(
+      m, "ObserverState",
+      "Owned inertial event and legs in (t,x,y,z) component order.")
+      .def(py::init<double, std::array<double, 3>, std::array<double, 4>,
+                    std::array<double, 4>, std::array<double, 4>,
+                    std::array<double, 4>>(),
+           py::arg("epoch"), py::arg("position"), py::arg("four_velocity"),
+           py::arg("forward"), py::arg("up"), py::arg("right"))
+      .def_readonly("epoch", &ObserverState::epoch)
+      .def_readonly("position", &ObserverState::position)
+      .def_readonly("four_velocity", &ObserverState::four_velocity)
+      .def_readonly("forward", &ObserverState::forward)
+      .def_readonly("up", &ObserverState::up)
+      .def_readonly("right", &ObserverState::right);
   py::class_<Camera, RaySource>(m, "Camera")
+      .def_static(
+          "from_observer", &Camera::from_observer, py::arg("state"),
+          py::arg("projection"), py::arg("resolution"), py::arg("center_rays"),
+          py::arg("integration_time"), py::arg("only_upper_half") = false,
+          py::arg("start_time") = std::nullopt, py::arg("interval") = 0.,
+          py::arg("num_frames") = 1,
+          "Copy a single event. Metric validation occurs on initialization.")
+      .def_property_readonly("observer_state", &Camera::observer_state)
       .def(py::init<std::array<double, 3>, std::array<double, 3>,
                     std::array<double, 3>, Camera::Projection::type,
                     std::array<size_t, 2>, bool, double, double, size_t, double,

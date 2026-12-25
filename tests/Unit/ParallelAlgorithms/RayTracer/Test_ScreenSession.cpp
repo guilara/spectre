@@ -41,6 +41,15 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.ScreenSession",
       flat, camera, 0, {},
       LightBeamOptions{.target_radius = 20., .length_scale = 20.});
   const Geometry g{false, 8, 8, .5, session.beam_key(), true};
+  camera.initialize(0, flat);
+  TraceSession supplied(
+      flat,
+      Camera::from_observer(camera.observer_state(), camera.projection(),
+                            camera.resolution(), true, 100.),
+      0, {}, LightBeamOptions{.target_radius = 20., .length_scale = 20.});
+  CHECK(supplied.beam_key() == session.beam_key());
+  CHECK_THROWS_AS(camera_sample(g, supplied, {4., 4.}, 100),
+                  std::invalid_argument);
   const ScreenMesh mesh(g, square(), triangles);
   std::vector<BeamSample> samples;
   for (const auto& s : mesh.sites()) {

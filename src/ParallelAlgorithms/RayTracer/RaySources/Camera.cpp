@@ -12,6 +12,7 @@
 #include <pup.h>
 #include <pup_stl.h>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <variant>
 
@@ -263,6 +264,10 @@ Camera::Camera(const std::array<double, 3> position,
       tnsr::A<double, 3>{{0., direction_[2] * up_[3] - direction_[3] * up_[2],
                           direction_[3] * up_[1] - direction_[1] * up_[3],
                           direction_[1] * up_[2] - direction_[2] * up_[1]}};
+  validate_projection();
+}
+
+void Camera::validate_projection() const {
   // Public projection members can also be populated after default construction.
   if (const auto* pinhole = std::get_if<PerspectiveProjection>(&projection_)) {
     static_cast<void>(PerspectiveProjection{pinhole->opening_angle});
@@ -292,7 +297,13 @@ size_t Camera::num_rays(const size_t /*frame*/) const {
 }
 
 std::array<double, 2> Camera::time_bounds(const size_t frame) const {
+  const ScopedFpeState disabled(false);
   const double time = start_time_ + static_cast<double>(frame) * interval_;
+  if (supplied_epoch_ and (frame >= num_frames_ or time != *supplied_epoch_ or
+                           not std::isfinite(time - integration_time_))) {
+    throw std::invalid_argument(
+        "Frame index or epoch disagrees with supplied observer");
+  }
   return {{time - integration_time_, time}};
 }
 
@@ -400,9 +411,76 @@ tnsr::i<double, 3> photon_momentum(const Leg& u, const Leg& direction,
 }
 }  // namespace
 
+Camera Camera::from_observer(const ObserverState& state,
+                             Projection::type projection,
+                             std::array<size_t, 2> resolution, bool center_rays,
+                             double integration_time, bool only_upper_half,
+                             std::optional<double> start_time, double interval,
+                             size_t num_frames) {
+  if (not std::isfinite(state.epoch) or not finite_components(state.position) or
+      not finite_components(state.four_velocity) or
+      not finite_components(state.forward) or
+      not finite_components(state.right) or not finite_components(state.up)) {
+    throw std::invalid_argument("Observer event and legs must be finite");
+  }
+  if (state.four_velocity[0] <= 0.) {
+    throw std::invalid_argument(
+        "Observer four-velocity must be future directed");
+  }
+  if (num_frames == 0 or not std::isfinite(interval) or
+      not std::isfinite(start_time.value_or(state.epoch)) or
+      not std::isfinite(integration_time) or integration_time <= 0.) {
+    throw std::invalid_argument("Invalid observer frame schedule or duration");
+  }
+  const ScopedFpeState disabled(false);
+  Camera result{};
+  result.coordinate_direction_ = Leg(0.);
+  result.coordinate_up_ = Leg(0.);
+  result.position_ = tnsr::I<double, 3>{state.position};
+  result.four_velocity_ = Leg{state.four_velocity};
+  result.direction_ = Leg{state.forward};
+  result.right_ = Leg{state.right};
+  result.up_ = Leg{state.up};
+  for (size_t i = 0; i < 3; ++i) {
+    gsl::at(result.velocity_, i) =
+        result.four_velocity_.get(i + 1) / state.four_velocity[0];
+  }
+  result.supplied_epoch_ = state.epoch;
+  result.projection_ = std::move(projection);
+  result.validate_projection();
+  result.resolution_ = resolution;
+  result.center_rays_ = center_rays;
+  result.start_time_ = start_time.value_or(state.epoch);
+  result.interval_ = interval;
+  result.num_frames_ = num_frames;
+  result.integration_time_ = integration_time;
+  result.only_upper_half_ = only_upper_half;
+  return result;
+}
+
+void Camera::require_initialized() const {
+  if (not initialized_) {
+    throw std::logic_error("Initialize the camera before using its observer");
+  }
+}
+
+ObserverState Camera::observer_state() const {
+  require_initialized();
+  const auto components = [](const Leg& v) {
+    return std::array<double, 4>{{v.get(0), v.get(1), v.get(2), v.get(3)}};
+  };
+  return {time_,
+          {position_.get(0), position_.get(1), position_.get(2)},
+          components(four_velocity_),
+          components(direction_),
+          components(up_),
+          components(right_)};
+}
+
 void Camera::initialize(const size_t frame,
                         const BackgroundSpacetime& background_spacetime) {
-  time_ = start_time_ + static_cast<double>(frame) * interval_;
+  initialized_ = false;
+  time_ = time_bounds(frame)[1];
   if (not finite_components(position_) or not finite_components(velocity_) or
       not finite_components(coordinate_direction_) or
       not finite_components(coordinate_up_) or not std::isfinite(time_)) {
@@ -418,6 +496,47 @@ void Camera::initialize(const size_t frame,
   const auto local = launch_metric(*fields);
   lapse_ = local.lapse;
   spacetime_metric_ = local.metric;
+  if (supplied_epoch_) {
+    const std::array<const Leg*, 4> legs{
+        {&four_velocity_, &direction_, &up_, &right_}};
+    if (not(four_velocity_.get(0) > 0.)) {
+      throw std::invalid_argument("Observer must be future directed");
+    }
+    // Bound contraction roundoff using absolute terms. Cap the allowance
+    // to avoid accepting unresolved norms at extreme boosts.
+    for (size_t a = 0; a < 4; ++a) {
+      for (size_t b = 0; b <= a; ++b) {
+        double sum = 0., scale = 0.;
+        for (size_t i = 0; i < 4; ++i) {
+          for (size_t j = 0; j < 4; ++j) {
+            const double term = gsl::at(legs, a)->get(i) *
+                                local.metric.get(i, j) *
+                                gsl::at(legs, b)->get(j);
+            sum += term;
+            scale += std::abs(term);
+          }
+        }
+        const double tolerance =
+            128. * std::numeric_limits<double>::epsilon() * std::max(1., scale);
+        const double target = a == b ? (a == 0 ? -1. : 1.) : 0.;
+        if (not std::isfinite(sum) or tolerance > 1.e-9 or
+            std::abs(sum - target) > tolerance) {
+          throw std::invalid_argument(
+              "Unresolved or invalid observer Gram entry (" +
+              std::to_string(a) + "," + std::to_string(b) +
+              ") in (u,forward,up,right)");
+        }
+      }
+    }
+    Leg oriented{};
+    cross_product(make_not_null(&oriented), four_velocity_, direction_, up_,
+                  local.inverse, local.determinant);
+    if (not(get(dot_product(oriented, right_, local.metric)) > 0.)) {
+      throw std::invalid_argument("Observer tetrad has incorrect handedness");
+    }
+    initialized_ = true;
+    return;
+  }
   four_velocity_ = Leg{{1., velocity_[0], velocity_[1], velocity_[2]}};
   normalize_observer(make_not_null(&four_velocity_), spacetime_metric_);
   direction_ = coordinate_direction_;
@@ -442,6 +561,7 @@ void Camera::initialize(const size_t frame,
   if (not finite_components(right_)) {
     throw std::runtime_error("Nonfinite camera tetrad");
   }
+  initialized_ = true;
 }
 
 std::array<double, 2> Camera::screen_coordinates(size_t ray_index) const {
@@ -481,6 +601,7 @@ ScreenDirection Camera::screen_direction(
 tnsr::A<double, 3> Camera::lift(
     const std::array<double, 3>& rest_frame_vector) const {
   // Components are ordered (right, forward, up)
+  require_initialized();
   return tenex::evaluate<ti::A>(rest_frame_vector[0] * right_(ti::A) +
                                 rest_frame_vector[1] * direction_(ti::A) +
                                 rest_frame_vector[2] * up_(ti::A));
@@ -515,6 +636,7 @@ tnsr::i<double, 3> Camera::launch_variation(
 
 tuples::tagged_tuple_from_typelist<typename Camera::tags> Camera::operator()(
     size_t ray_index, const BackgroundSpacetime& background_spacetime) const {
+  require_initialized();
   const auto [x_frac, y_frac] = screen_coordinates(ray_index);
   // Screen coordinates in [-1, 1], with the y-axis pointing down
   const double x_screen = 2.0 * x_frac - 1.0;
@@ -599,10 +721,25 @@ void Camera::pup(PUP::er& p) {
   p | time_;
   p | spacetime_metric_;
   p | lapse_;
+  p | supplied_epoch_;
+  p | initialized_;
+  if (p.isUnpacking() and supplied_epoch_) {
+    if (not std::isfinite(*supplied_epoch_) or
+        not finite_components(four_velocity_) or four_velocity_.get(0) <= 0.) {
+      throw std::invalid_argument(
+          "Invalid restored observer epoch or four-velocity");
+    }
+    initialized_ = false;
+    const ScopedFpeState disabled(false);
+    for (size_t i = 0; i < 3; ++i) {
+      gsl::at(velocity_, i) = four_velocity_.get(i + 1) / four_velocity_.get(0);
+    }
+  }
 }
 
 bool operator==(const Camera& lhs, const Camera& rhs) {
-  return lhs.position_ == rhs.position_ and lhs.velocity_ == rhs.velocity_ and
+  return lhs.supplied_epoch_ == rhs.supplied_epoch_ and
+         lhs.position_ == rhs.position_ and lhs.velocity_ == rhs.velocity_ and
          lhs.coordinate_direction_ == rhs.coordinate_direction_ and
          lhs.coordinate_up_ == rhs.coordinate_up_ and
          lhs.four_velocity_ == rhs.four_velocity_ and

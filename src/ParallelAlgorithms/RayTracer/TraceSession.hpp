@@ -59,6 +59,9 @@ class TraceSession {
   /// Return a new host table. Check beam validity before using derivatives.
   BeamTable trace_beams(const std::vector<BeamSample>& samples);
 
+  /// Supplied frames have no calibrated screen convention.
+  bool has_supplied_observer() const { return camera_.has_supplied_observer(); }
+
   /// Beam metadata extended with Kerr boost components when applicable.
   const BeamMetadata& metadata() const { return metadata_; }
   /// Configuration key for ordinary propagation, excluding sample offsets.

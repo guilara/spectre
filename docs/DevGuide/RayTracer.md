@@ -220,6 +220,78 @@ status alone cannot locate a horizon. Inferring a physical source
 redshift also requires the emitter's motion. Bare frame rows omit
 the launch energy and the full configuration needed to identify a run.
 
+### A supplied observer at one event
+
+Use an ObserverState to pass a single event from an external calculation.
+It owns its numbers in the same inertial coordinates as the metric.
+Position is a three-vector (x,y,z). The four separate contravariant
+legs each have components (t,x,y,z). In Python supply one-dimensional
+sequences of lengths 3 and 4 respectively. Both construction steps copy
+the inputs. The state has no pixel, background or lifetime dependency.
+
+In a flat chart an observer looking along +x with +z up has −y to the
+right. Given a Minkowski background called `flat`, the C++ interface is
+
+~~~cpp
+using namespace ray_tracing;
+const ObserverState event{2., {0., 0., 0.}, {1., 0., 0., 0.},
+                          {0., 1., 0., 0.}, {0., 0., 0., 1.},
+                          {0., 0., -1., 0.}};
+auto camera = Camera::from_observer(
+    event, PerspectiveProjection{{60., 40.}}, {3, 3}, true, 30.);
+camera.initialize(0, flat);
+const auto resolved = camera.observer_state();
+~~~
+
+The equivalent Python example traces nine ordinary rays.
+
+~~~python
+import spectre.RayTracer as rt
+
+event = rt.ObserverState(
+    epoch=2., position=[0., 0., 0.], four_velocity=[1., 0., 0., 0.],
+    forward=[0., 1., 0., 0.], up=[0., 0., 0., 1.], right=[0., 0., -1., 0.]
+)
+camera = rt.Camera.from_observer(
+    event, rt.PerspectiveProjection([60., 40.]), [3, 3], True, 30.
+)
+rows, status = rt.trace_frame(rt.Minkowski(), camera)
+resolved = camera.observer_state
+~~~
+
+Use the same accessor on an initialized look-at camera. A TraceSession
+initializes its own copy. To export from the original Python camera use
+trace_frame or beam_metadata on that camera first. The velocity getter
+returns spatial four-velocity components divided by the time component.
+The direction getter denotes the forward leg. No focus or up guess is
+recovered. The old look-at constructor and options still apply.
+
+The factory checks finite input and positive time component. At frame
+initialization Camera checks the local metric and the full Gram matrix
+in (four_velocity, forward, up, right) order against (−1,1,1,1) on the
+diagonal and zero elsewhere. For each entry the absolute tolerance is
+128 times double precision epsilon times the greater of one and the sum
+of absolute contraction terms. An allowance above 1e−9 fails validation.
+The spatial permutation to (right, forward, up) is cyclic and preserves
+handedness. In the observer rest space forward cross up equals right.
+The camera keeps the supplied legs unchanged. For unit viewing components
+in launch order, subtract the corresponding spatial leg combination
+from the four-velocity to get the future photon.
+
+After integration_time, optional factory arguments are only_upper_half,
+start_time, interval and num_frames. Defaults select the full screen,
+the event epoch, zero interval and one frame. A single requested index
+must be in range and start_time + frame × interval must equal the epoch
+exactly in double precision. A larger schedule permits addressing one
+event by index. Bulk trace_frames rejects a supplied multi-frame camera.
+After PUP unpack, initialize the supplied camera again before use.
+The Camera PUP layout has changed. Use matching binaries for migration.
+
+Ordinary orthographic frames use the local screen rule above. Orthographic
+beams and reference rays, and calibrated screen and diffuse operations
+on supplied frames, are unsupported. General point-camera sessions
+include all resolved legs in their existing geometry keys.
+
 ### Storage limits and reuse
 
 Camera dimensions are positive. The effective height of an upper-half

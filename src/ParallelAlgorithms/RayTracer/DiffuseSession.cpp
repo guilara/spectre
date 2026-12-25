@@ -54,7 +54,7 @@ DirectionBlock resolve_c8(DirectionBlock block, TraceSession& session,
                           bool rolled) {
   const auto& id = block.id;
   const LaunchEncoder enc{id.grid, id.primary, id.polar};
-  detail::require(not id.synthetic and
+  detail::require(not session.has_supplied_observer() and not id.synthetic and
                   beam_cache_reusable(session.metadata()) and
                   session.ray_key() == enc.identity(rolled));
   const auto& m = session.metadata().numbers;
