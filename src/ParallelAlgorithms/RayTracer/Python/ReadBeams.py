@@ -198,8 +198,73 @@ def _indices(values, field, maximum=2**53 - 1):
     return data.astype(np.uint64, copy=False)
 
 
+def _valid_solver(metadata):
+    """Check the versioned identity before accepting a cache or HDF5 row."""
+    solver = metadata.get("Solver", "")
+    fields = {
+        "RateBackend",
+        "DerivativeMethod",
+        "ErrorNorm",
+        "Startup",
+        "PhysicalLength",
+        "AngularAbsTol",
+        "AngularRelTol",
+    }
+    if not str(solver).startswith("Bohn21/v2"):
+        return fields.isdisjoint(metadata)
+    if not fields.issubset(metadata):
+        return False
+    backend = metadata["RateBackend"]
+    norm = metadata["ErrorNorm"]
+    compact = backend == "CompactKerr"
+    physical = norm == "PhysicalRowsSqrt2"
+    if (
+        backend not in ("Legacy", "CompactKerr")
+        or norm not in ("PhysicalRowsSqrt2", "StoredComponents")
+        or not (physical or compact)
+    ):
+        return False
+    if (
+        solver != f"Bohn21/v2/{backend}/{norm}"
+        or metadata["DerivativeMethod"]
+        not in (
+            ("DirectionalAD", "InternalF1") if compact else ("CenteredStencil",)
+        )
+        or metadata["Startup"]
+        != ("LengthScaled/v1" if physical else "Legacy/v1")
+    ):
+        return False
+    for key in (
+        "AbsTol",
+        "RelTol",
+        "AngularAbsTol",
+        "AngularRelTol",
+        "LengthScale",
+        "PhysicalLength",
+    ):
+        v = metadata.get(key)
+        if (
+            not isinstance(v, (int, float, np.number))
+            or not np.isfinite(v)
+            or v <= 0
+        ):
+            return False
+    if compact and metadata.get("Background") != "Minkowski":
+        if not str(metadata.get("Background")).startswith(
+            "KerrSchild(Mass="
+        ) or any(metadata.get("BackgroundBoost" + a) != 0 for a in "XYZ"):
+            return False
+    return physical or (
+        metadata["AbsTol"] == metadata["AngularAbsTol"]
+        and metadata["RelTol"] == metadata["AngularRelTol"]
+        and metadata["PhysicalLength"] == 1
+    )
+
+
 def cache_reusable(metadata: Dict) -> bool:
     """Authorize identified analytic geometry only, with a consistent key."""
+    if not _valid_solver(metadata):
+        return False
     if metadata.get("CacheReusable") != 1 or (
         "CacheKey" in metadata and metadata["CacheKey"] != cache_key(metadata)
     ):
@@ -602,6 +667,8 @@ def read_beams(
                 f"{file_metadata.get('SchemaVersion')}, expected "
                 f"{SCHEMA_VERSION}."
             )
+        if not _valid_solver(file_metadata):
+            raise ValueError("Incomplete or inconsistent beam solver metadata")
         if file_metadata.get("CacheKey") != cache_key(file_metadata):
             raise ValueError(
                 f"The CacheKey in '{h5file_name}' disagrees with its metadata."

@@ -21,12 +21,11 @@ spectre_python_link_libraries(
   ${LIBRARY}
   PRIVATE
   DataStructures
-  RayTracer
+  RayTracerCore
   pybind11::module
 )
 
 spectre_python_add_dependencies(
   ${LIBRARY}
   PyDataStructures
-  PyTensor
   )

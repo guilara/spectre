@@ -6,6 +6,7 @@ set(LIBRARY "Test_RayTracing")
 set(LIBRARY_SOURCES
   Test_CompactKerrGeodesicRates.cpp
   Test_GhGeodesicRates.cpp
+  Test_InternalKerrBeamRates.cpp
   Test_KerrSchild.cpp
   Test_ThreePlusOneGeodesicRates.cpp
   )

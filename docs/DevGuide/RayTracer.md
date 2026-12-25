@@ -62,12 +62,50 @@ types float64 and C int. Use num_output_steps and the output file and
 subfile arguments to save history. The tuple always has two elements.
 A radius escape by itself does not establish a target-sphere crossing.
 
+## Explicit compact Kerr beams
+
+For a stationary unboosted Kerr solution or the supported Minkowski
+limit, select compact rates through `TraceOptions::solver`. Ordinary rays
+use the double kernel. For beams, `KerrBeamMethod::DirectionalAD` (the
+compact default) requires SPECTRE_AUTODIFF. Select
+`KerrBeamMethod::Internal` to propagate both directional derivatives in
+one pass in either build. This choice requires `RayBackend::CompactKerr`.
+A compact TraceSession validates beam support on construction because
+it provides both ordinary and coupled calls. The Python attribute
+`compact_beams_available` describes the default DirectionalAD method.
+
+For example, with a positive-mass Kerr background and initialized host
+runtime, pass this configuration to Python tracing functions or sessions.
+
+~~~python
+import spectre.RayTracer as rt
+
+solver = rt.SolverOptions(
+    rt.RayBackend.CompactKerr,
+    rt.PhysicalErrorControl(angular_tolerances=[1.e-8, 1.e-8]),
+    beam_method=rt.KerrBeamMethod.Internal,
+)
+arrays, metadata = rt.trace_beams(
+    background, camera, target_radius=60., abs_tol=1.e-12,
+    rel_tol=1.e-12, solver=solver,
+)
+~~~
+
+The optional physical controller uses the mass as its default position
+scale. Supply a positive `length` for flat space. It combines the two
+angular entries of each row with a Euclidean norm, including log energy.
+Omitting the angular pair uses the central absolute and relative
+tolerances. Omit the entire physical controller for componentwise error
+control. Reuse the same options when executing a beam request. The
+internal method records `DerivativeMethod=InternalF1` and changes the
+beam key. An ordinary ray key is independent of the beam method.
+
 ## Step acceptance and coordinate time
 
 The host integrator uses the Dormand–Prince 5(4) embedded difference
 with dense output. Write y for the packed state, f for its initial rate,
-h for the signed trial step and e for the embedded difference. For each
-of the seven ray or 21 beam entries it computes
+h for the signed trial step and e for the embedded difference. By default,
+for each of the seven ray or 21 beam entries it computes
 
 ```
 d[i] = abs_tol + rel_tol * (abs(y[i]) + abs(h) * abs(f[i]))
@@ -95,7 +133,8 @@ Invalid normalization or loss of progress fails the affected ray. Frame
 results and histories for that row are NaN. Reference and session rays
 have no usable crossing. A failed augmented solve has missing beam data
 even when the invalid component belongs only to a tangent. Ordinary
-restart is reserved for unavailable stencil sides. After successful
+restart handles unavailable stencil sides or unavailable analytic
+variations with a valid center. After successful
 steps the order remains capture, target crossing, escape cutoff and
 time limit. Only the supported host solver uses this checked controller.
 Study generation retains its private controller and the outer time checks.
@@ -242,7 +281,7 @@ fixed screen, shared sampling and diffuse filtering. ReferenceRays and
 ReferenceBeams are supported validation interfaces. TraceSession uses
 ReferenceRay and the bindings expose both reference tracing functions.
 Keep these interfaces in RayTracer. With Python bindings enabled,
-PyRayTracer links RayTracer and provides spectre.RayTracer._Pybindings.
+PyRayTracer links RayTracerCore and provides spectre.RayTracer._Pybindings.
 
 Put a new production primitive in src/ParallelAlgorithms/RayTracer.
 Register its sources and headers there and add the matching Test_ file

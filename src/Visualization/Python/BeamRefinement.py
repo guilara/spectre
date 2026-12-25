@@ -692,6 +692,12 @@ def _validate_plan(plan):
         "BackgroundBoostX",
         "BackgroundBoostY",
         "BackgroundBoostZ",
+        "AbsTol",
+        "RelTol",
+        "AngularAbsTol",
+        "AngularRelTol",
+        "LengthScale",
+        "PhysicalLength",
     ):
         if key in fields:
             fields[key] = float(fields[key])

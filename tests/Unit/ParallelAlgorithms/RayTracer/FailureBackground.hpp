@@ -21,6 +21,8 @@ class FailureBackground : public WrappedGr<gr::Solutions::Minkowski<3>> {
     Integration,
     Missing,
     Side,
+    EarlySide,
+    StageSide,
     Offset,
     Constraint,
     Rates,
@@ -67,6 +69,12 @@ class FailureBackground : public WrappedGr<gr::Solutions::Minkowski<3>> {
     }
     if (time < 0. and *fault == Fault::Invariant) {
       throw std::overflow_error("derived runtime failure");
+    }
+    if (not axis and time < 0. and
+        (*fault == Fault::EarlySide or
+         (*fault == Fault::StageSide and time < -.04))) {
+      ++*hits;
+      throw std::runtime_error("injected stencil stage");
     }
     if ((*fault == Fault::Side and x.get(0) > 1. and not axis) or
         (*fault == Fault::Offset and x.get(0) > 1. and x.get(1) > 0. and

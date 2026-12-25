@@ -15,6 +15,7 @@
 #include "Parallel/Printf/Printf.hpp"
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/Factory.hpp"
 #include "ParallelAlgorithms/RayTracer/IntegrateRay.hpp"
+#include "ParallelAlgorithms/RayTracer/KerrSolver.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/Camera.hpp"
 #include "ParallelAlgorithms/RayTracer/TraceBatch.hpp"
 #include "Utilities/ErrorHandling/Error.hpp"
@@ -29,6 +30,7 @@ std::vector<ReferenceRay> trace_reference_rays(
     const std::vector<BeamSample>& samples, const TraceOptions& options,
     const LightBeamOptions& beam_options) {
   RayTracer_detail::validate_options(options);
+  RayTracer_detail::resolve_solver(*background_spacetime_ptr, options, false);
   RayTracer_detail::validate_crossing(*camera_ptr, frame, beam_options);
   if (not(beam_options.target_radius > 0.0) or
       not std::isfinite(beam_options.target_radius)) {
@@ -97,7 +99,7 @@ std::vector<ReferenceRay> RayTracer_detail::trace_initialized_rays(
 
   const double start_time = camera.time();
   const double integration_time = -camera.integration_time();
-  with_scene<all_background_spacetimes>(
+  with_scene<analytic_background_spacetimes>(
       background_spacetime, [&](const auto& derived_background) {
         RayTracer_detail::trace_on_host(
             "Trace reference rays", num_samples, [&](const size_t s) {

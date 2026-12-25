@@ -18,6 +18,7 @@
 #include "Parallel/Printf/Printf.hpp"
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/Factory.hpp"
 #include "ParallelAlgorithms/RayTracer/IntegrateRay.hpp"
+#include "ParallelAlgorithms/RayTracer/KerrSolver.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/Factory.hpp"
 #include "ParallelAlgorithms/RayTracer/TraceBatch.hpp"
 #include "Utilities/ErrorHandling/Assert.hpp"
@@ -150,6 +151,7 @@ void trace_frame(
   const size_t num_output_steps = options.num_output_steps;
 
   RayTracer_detail::validate_options(options);
+  RayTracer_detail::resolve_solver(*background_spacetime_ptr, options, false);
   if (frame >= ray_source.num_frames() or num_output_steps == 1) {
     throw std::invalid_argument("Invalid frame or history sample count");
   }
@@ -185,7 +187,7 @@ void trace_frame(
                      num_rays_this_rank,
                      Kokkos::DefaultHostExecutionSpace{}.concurrency());
   }
-  RayTracer_detail::with_scene<all_background_spacetimes>(
+  RayTracer_detail::with_scene<analytic_background_spacetimes>(
       background_spacetime, [&](const auto& background) {
         RayTracer_detail::with_scene<all_ray_sources>(
             ray_source, [&](const auto& source) {

@@ -47,3 +47,10 @@ spectre_add_python_bindings_test(
   Test_ReadBeams.py
   "Unit;Python"
   PyRayTracer)
+
+spectre_add_python_bindings_test(
+  "Unit.RayTracer.Python.KerrSolver"
+  Test_KerrSolver.py
+  "Unit;Python"
+  PyRayTracer
+  TIMEOUT 30)

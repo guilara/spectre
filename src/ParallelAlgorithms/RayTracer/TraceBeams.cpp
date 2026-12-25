@@ -33,6 +33,7 @@
 #include "IO/H5/Helpers.hpp"
 #include "IO/H5/Wrappers.hpp"
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/Factory.hpp"
+#include "ParallelAlgorithms/RayTracer/KerrSolver.hpp"
 #include "ParallelAlgorithms/RayTracer/LightBeams.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/Camera.hpp"
 #include "ParallelAlgorithms/RayTracer/RayTracer.hpp"
@@ -145,7 +146,53 @@ bool valid_kerr_name(std::string_view name) {
 
 bool is_sky_entry(const std::string& key) { return key.rfind("Sky", 0) == 0; }
 
-BeamMetadata make_metadata(const Camera& camera, const size_t frame,
+// Keep the entire original identity for an untouched solver. New identities
+// carry redundant versioned semantics so a partial table cannot be reused.
+bool valid_solver(const BeamMetadata& metadata) {
+  const auto& t = metadata.text;
+  const auto& n = metadata.numbers;
+  const auto field = [&](const char* key) {
+    return t.contains(key) ? t.at(key) : std::string{};
+  };
+  const auto solver = field("Solver");
+  if (!solver.starts_with("Bohn21/v2"))
+    return !t.contains("RateBackend") && !t.contains("DerivativeMethod") &&
+           !t.contains("ErrorNorm") && !t.contains("Startup") &&
+           !n.contains("AngularAbsTol") && !n.contains("AngularRelTol") &&
+           !n.contains("PhysicalLength");
+  const bool compact = field("RateBackend") == "CompactKerr";
+  const bool physical = field("ErrorNorm") == "PhysicalRowsSqrt2";
+  if ((!compact && field("RateBackend") != "Legacy") ||
+      (!physical && field("ErrorNorm") != "StoredComponents") ||
+      (!compact && !physical))
+    return false;
+  if (solver !=
+          "Bohn21/v2/" + field("RateBackend") + "/" + field("ErrorNorm") ||
+      (compact ? (field("DerivativeMethod") != "DirectionalAD" and
+                  field("DerivativeMethod") != "InternalF1")
+               : field("DerivativeMethod") != "CenteredStencil") ||
+      field("Startup") != (physical ? "LengthScaled/v1" : "Legacy/v1"))
+    return false;
+  for (const char* key : {"AbsTol", "RelTol", "AngularAbsTol", "AngularRelTol",
+                          "LengthScale", "PhysicalLength"}) {
+    if (!n.contains(key) || !std::isfinite(n.at(key)) || n.at(key) <= 0.)
+      return false;
+  }
+  if (compact && field("Background") != "Minkowski") {
+    if (!valid_kerr_name(field("Background")))
+      return false;
+    for (const char* key :
+         {"BackgroundBoostX", "BackgroundBoostY", "BackgroundBoostZ"})
+      if (!n.contains(key) || n.at(key) != 0.)
+        return false;
+  }
+  return physical || (n.at("AngularAbsTol") == n.at("AbsTol") &&
+                      n.at("AngularRelTol") == n.at("RelTol") &&
+                      n.at("PhysicalLength") == 1.);
+}
+
+BeamMetadata make_metadata(const RayTracer_detail::ResolvedSolver& solver,
+                           const Camera& camera, const size_t frame,
                            const size_t rank, const size_t num_ranks,
                            const size_t num_samples,
                            const TraceOptions& options,
@@ -174,6 +221,22 @@ BeamMetadata make_metadata(const Camera& camera, const size_t frame,
       "Dormand-Prince 5(4) with dense output on the 21-state light beam "
       "(trace_light_beams) with centered-stencil column rates. Readout at "
       "the dense root of the first outward crossing of the target sphere.";
+  if (solver.hole || options.solver.physical) {
+    const bool physical = options.solver.physical.has_value();
+    text["RateBackend"] = solver.hole ? "CompactKerr" : "Legacy";
+    text["DerivativeMethod"] =
+        solver.hole ? (options.solver.beam_method == KerrBeamMethod::Internal
+                           ? "InternalF1"
+                           : "DirectionalAD")
+                    : "CenteredStencil";
+    text["ErrorNorm"] = physical ? "PhysicalRowsSqrt2" : "StoredComponents";
+    text["Startup"] = physical ? "LengthScaled/v1" : "Legacy/v1";
+    text["Solver"] =
+        "Bohn21/v2/" + text["RateBackend"] + "/" + text["ErrorNorm"];
+    numbers["PhysicalLength"] = physical ? solver.length : 1.;
+    numbers["AngularAbsTol"] = physical ? solver.angular_abs : options.abs_tol;
+    numbers["AngularRelTol"] = physical ? solver.angular_rel : options.rel_tol;
+  }
   text["ArrayOrder"] =
       "Row-major (C order). S[i][A] = dn^i/dq^A has shape 3x2, "
       "A[A][m] = dq^A/dp^m has shape 2x2, C[A][k] is component k of the "
@@ -351,7 +414,7 @@ std::vector<std::string> beam_table_legend() {
 std::optional<std::string> background_identifier(
     const BackgroundSpacetime& background_spacetime) {
   std::optional<std::string> result = std::nullopt;
-  tmpl::for_each<all_background_spacetimes>([&](auto background_type_v) {
+  tmpl::for_each<analytic_background_spacetimes>([&](auto background_type_v) {
     using Derived = tmpl::type_from<decltype(background_type_v)>;
     if (typeid(background_spacetime) != typeid(Derived)) {
       return;
@@ -373,6 +436,8 @@ std::optional<std::string> background_identifier(
 }
 
 bool beam_cache_reusable(const BeamMetadata& metadata) {
+  if (!valid_solver(metadata))
+    return false;
   const auto entry = metadata.numbers.find("CacheReusable");
   if (entry == metadata.numbers.end() or entry->second != 1.0 or
       not metadata.text.contains("Background") or
@@ -495,6 +560,8 @@ BeamFrame trace_beams(
     const std::optional<std::vector<BeamSample>>& samples,
     const std::string& background_id,
     const std::optional<std::string>& output_file_name, const size_t batch) {
+  const auto solver = RayTracer_detail::resolve_solver(
+      *background_spacetime_ptr, options, true);
   if (num_ranks == 0 or rank >= num_ranks) {
     ERROR("Rank " << rank << " is out of range for " << num_ranks << " ranks.");
   }
@@ -595,8 +662,8 @@ BeamFrame trace_beams(
   BeamFrame result{};
   result.table =
       RayTracer_detail::beam_table(local_samples, sample_ids, beams, rank);
-  result.metadata = make_metadata(camera, frame, rank, num_ranks, num_samples,
-                                  options, beam_options, batch);
+  result.metadata = make_metadata(solver, camera, frame, rank, num_ranks,
+                                  num_samples, options, beam_options, batch);
   add_background(make_not_null(&result.metadata), *background_spacetime_ptr,
                  background_id);
   if (output_file_name.has_value()) {
@@ -617,17 +684,21 @@ BeamMetadata beam_metadata(
   }
   RayTracer_detail::table_index(camera.num_rays(frame), "NumRays");
   RayTracer_detail::table_index(frame, "Frame");
+  const auto solver =
+      RayTracer_detail::resolve_solver(background_spacetime, options, true);
   // Same initialization as `trace_light_beams`, which sets the camera tetrad
   background_spacetime.initialize(camera.time_bounds(frame));
   camera.initialize(frame, background_spacetime);
   auto metadata =
-      make_metadata(camera, frame, 0, 1, 0, options, beam_options, 0);
+      make_metadata(solver, camera, frame, 0, 1, 0, options, beam_options, 0);
   add_background(make_not_null(&metadata), background_spacetime, background_id);
   return metadata;
 }
 
 void write_beams(const std::string& file_name, const size_t frame,
                  const BeamFrame& beams) {
+  if (!valid_solver(beams.metadata))
+    throw std::invalid_argument("Inconsistent beam solver metadata");
   const auto& table = beams.table;
   const std::string subfile_name = "Beams/Frame" + std::to_string(frame);
   const auto legend = beam_table_legend();

@@ -300,11 +300,12 @@ std::pair<TraceOptions, LightBeamOptions> make_beam_options(
     const double abs_tol, const double rel_tol,
     const std::optional<double> escape_radius, const double max_redshift,
     const double pole_tolerance, const double grazing_tolerance,
-    const size_t num_crossing_samples) {
+    const size_t num_crossing_samples, const SolverOptions& solver) {
   const TraceOptions options{.abs_tol = abs_tol,
                              .rel_tol = rel_tol,
                              .escape_radius = escape_radius,
-                             .max_redshift = max_redshift};
+                             .max_redshift = max_redshift,
+                             .solver = solver};
   const LightBeamOptions beam_options{
       .target_radius = target_radius,
       .length_scale = length_scale.value_or(target_radius),
@@ -434,7 +435,6 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
   bind_diffuse(m);
   enable_segfault_handler();
   py::module_::import("spectre.DataStructures");
-  py::module_::import("spectre.DataStructures.Tensor");
   m.def("initialize", &initialize_kokkos, py::arg("num_threads") = std::nullopt,
         "Initialize Kokkos with the given number of host threads. Kokkos is "
         "initialized only once per process, so call this before anything "
@@ -460,11 +460,13 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
       "Abstract base class for background spacetimes";
   py::class_<WrappedGr<gr::Solutions::KerrSchild>, BackgroundSpacetime>(
       m, "KerrSchild")
-      .def(py::init([](const double mass, const std::array<double, 3> spin) {
+      .def(py::init([](const double mass, const std::array<double, 3> spin,
+                       const std::array<double, 3> center) {
              return WrappedGr<gr::Solutions::KerrSchild>{
-                 gr::Solutions::KerrSchild{mass, spin, {0., 0., 0.}}};
+                 gr::Solutions::KerrSchild{mass, spin, center}};
            }),
-           py::arg("mass"), py::arg("spin"));
+           py::arg("mass"), py::arg("spin"),
+           py::arg("center") = std::array<double, 3>{});
   py::class_<WrappedGr<gr::Solutions::Minkowski<3>>, BackgroundSpacetime>(
       m, "Minkowski")
       .def(py::init<>());
@@ -495,12 +497,37 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
            py::arg("start_time"), py::arg("interval"), py::arg("num_frames"),
            py::arg("integration_time"), py::arg("only_upper_half") = false,
            py::arg("velocity") = std::array<double, 3>{{0.0, 0.0, 0.0}})
-      .def_property_readonly("position", &Camera::position)
+      .def_property_readonly(
+          "position",
+          [](const Camera& cam) -> decltype(auto) {
+            py::module_::import("spectre.DataStructures.Tensor");
+            return cam.position();
+          })
       .def_property_readonly("velocity", &Camera::velocity)
-      .def_property_readonly("four_velocity", &Camera::four_velocity)
-      .def_property_readonly("direction", &Camera::direction)
-      .def_property_readonly("up", &Camera::up)
-      .def_property_readonly("right", &Camera::right)
+      .def_property_readonly(
+          "four_velocity",
+          [](const Camera& cam) -> decltype(auto) {
+            py::module_::import("spectre.DataStructures.Tensor");
+            return cam.four_velocity();
+          })
+      .def_property_readonly(
+          "direction",
+          [](const Camera& cam) -> decltype(auto) {
+            py::module_::import("spectre.DataStructures.Tensor");
+            return cam.direction();
+          })
+      .def_property_readonly(
+          "up",
+          [](const Camera& cam) -> decltype(auto) {
+            py::module_::import("spectre.DataStructures.Tensor");
+            return cam.up();
+          })
+      .def_property_readonly(
+          "right",
+          [](const Camera& cam) -> decltype(auto) {
+            py::module_::import("spectre.DataStructures.Tensor");
+            return cam.right();
+          })
       .def_property_readonly("projection", &Camera::projection)
       .def_property_readonly("resolution", &Camera::resolution)
       .def_property_readonly("center_rays", &Camera::center_rays)
@@ -515,6 +542,37 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
       .value("Captured", RayStatus::Captured)
       .value("OutsideBackground", RayStatus::OutsideBackground)
       .value("Failed", RayStatus::Failed);
+  py::enum_<RayBackend>(m, "RayBackend")
+      .value("Legacy", RayBackend::Legacy)
+      .value("CompactKerr", RayBackend::CompactKerr);
+  py::class_<PhysicalErrorControl>(
+      m, "PhysicalErrorControl",
+      "Length-scaled startup and angular row norm. Angular pair is (absolute, "
+      "relative).")
+      .def(py::init<std::optional<double>,
+                    std::optional<std::array<double, 2>>>(),
+           py::arg("length") = std::nullopt,
+           py::arg("angular_tolerances") = std::nullopt)
+      .def_readonly("length", &PhysicalErrorControl::length)
+      .def_readonly("angular_tolerances",
+                    &PhysicalErrorControl::angular_tolerances);
+  py::enum_<KerrBeamMethod>(m, "KerrBeamMethod")
+      .value("DirectionalAD", KerrBeamMethod::DirectionalAD)
+      .value("Internal", KerrBeamMethod::Internal);
+  py::class_<SolverOptions>(m, "SolverOptions")
+      .def(py::init<RayBackend, std::optional<PhysicalErrorControl>,
+                    KerrBeamMethod>(),
+           py::arg("backend") = RayBackend::Legacy,
+           py::arg("physical") = std::nullopt,
+           py::arg("beam_method") = KerrBeamMethod::DirectionalAD)
+      .def_readonly("beam_method", &SolverOptions::beam_method)
+      .def_readonly("backend", &SolverOptions::backend)
+      .def_readonly("physical", &SolverOptions::physical);
+#ifdef SPECTRE_AUTODIFF
+  m.attr("compact_beams_available") = true;
+#else
+  m.attr("compact_beams_available") = false;
+#endif
   const TraceOptions default_options{};
   m.def(
       "trace_frame",
@@ -525,13 +583,15 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
          const std::optional<double> escape_radius, const double max_redshift,
          const std::optional<std::string>& output_file_name,
          const std::optional<std::string>& results_subfile_name,
-         const std::optional<std::string>& traces_subfile_name) {
+         const std::optional<std::string>& traces_subfile_name,
+         const SolverOptions& solver) {
         initialize_kokkos(std::nullopt);
         const TraceOptions options{.abs_tol = abs_tol,
                                    .rel_tol = rel_tol,
                                    .num_output_steps = num_output_steps,
                                    .escape_radius = escape_radius,
-                                   .max_redshift = max_redshift};
+                                   .max_redshift = max_redshift,
+                                   .solver = solver};
         const auto [start, num_rays_this_rank] =
             partition_ranks(ray_source.num_rays(frame), rank, num_ranks);
         if (output_file_name and results_subfile_name and
@@ -572,6 +632,7 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
       py::arg("output_file_name") = std::nullopt,
       py::arg("results_subfile_name") = std::nullopt,
       py::arg("traces_subfile_name") = std::nullopt,
+      py::arg("solver") = SolverOptions{},
       "Trace the rays of a frame on this rank. Returns the final state of each "
       "ray (an array of shape (num_rays, 7) with columns X, Y, Z, Px, Py, Pz, "
       "Redshift) and why each ray stopped (an array of RayStatus values).");
@@ -614,12 +675,14 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
          const double angular_step, const double abs_tol, const double rel_tol,
          const std::optional<double> escape_radius, const double max_redshift,
          const double pole_tolerance, const double grazing_tolerance,
-         const size_t num_crossing_samples, const double smoothness_tolerance) {
+         const size_t num_crossing_samples, const double smoothness_tolerance,
+         const SolverOptions& solver) {
         initialize_kokkos(std::nullopt);
         const TraceOptions options{.abs_tol = abs_tol,
                                    .rel_tol = rel_tol,
                                    .escape_radius = escape_radius,
-                                   .max_redshift = max_redshift};
+                                   .max_redshift = max_redshift,
+                                   .solver = solver};
         const BeamOptions beam_options{
             .target_radius = target_radius,
             .angular_step = angular_step,
@@ -644,6 +707,7 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
           default_beam_options.num_crossing_samples,
       py::arg("smoothness_tolerance") =
           default_beam_options.smoothness_tolerance,
+      py::arg("solver") = SolverOptions{},
       "Trace five-ray reference beams at the given (possibly fractional) "
       "pixel indices [i_right, i_down] of a perspective or spherical camera. "
       "Each beam launches the central ray and rays perturbed by the angular "
@@ -688,12 +752,14 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
          const size_t max_stencil_retries, const double abs_tol,
          const double rel_tol, const std::optional<double> escape_radius,
          const double max_redshift, const double pole_tolerance,
-         const double grazing_tolerance, const size_t num_crossing_samples) {
+         const double grazing_tolerance, const size_t num_crossing_samples,
+         const SolverOptions& solver) {
         initialize_kokkos(std::nullopt);
         const TraceOptions options{.abs_tol = abs_tol,
                                    .rel_tol = rel_tol,
                                    .escape_radius = escape_radius,
-                                   .max_redshift = max_redshift};
+                                   .max_redshift = max_redshift,
+                                   .solver = solver};
         const LightBeamOptions beam_options{
             .target_radius = target_radius,
             .length_scale = length_scale.value_or(target_radius),
@@ -721,6 +787,7 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
           default_light_beam_options.grazing_tolerance,
       py::arg("num_crossing_samples") =
           default_light_beam_options.num_crossing_samples,
+      py::arg("solver") = SolverOptions{},
       "Trace light beams at the given (possibly fractional) pixel indices "
       "[i_right, i_down] of a perspective or spherical camera. Each beam "
       "integrates the central ray together with its variations along the two "
@@ -751,12 +818,14 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
          const size_t max_stencil_retries, const double abs_tol,
          const double rel_tol, const std::optional<double> escape_radius,
          const double max_redshift, const double pole_tolerance,
-         const double grazing_tolerance, const size_t num_crossing_samples) {
+         const double grazing_tolerance, const size_t num_crossing_samples,
+         const SolverOptions& solver) {
         initialize_kokkos(std::nullopt);
         const TraceOptions options{.abs_tol = abs_tol,
                                    .rel_tol = rel_tol,
                                    .escape_radius = escape_radius,
-                                   .max_redshift = max_redshift};
+                                   .max_redshift = max_redshift,
+                                   .solver = solver};
         const LightBeamOptions beam_options{
             .target_radius = target_radius,
             .length_scale = length_scale.value_or(target_radius),
@@ -795,6 +864,7 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
           default_light_beam_options.grazing_tolerance,
       py::arg("num_crossing_samples") =
           default_light_beam_options.num_crossing_samples,
+      py::arg("solver") = SolverOptions{},
       "Trace the beams of a frame on this rank (opt-in; 'trace_frame' is "
       "unchanged). Without 'ray_indices', every output pixel is one sample "
       "with zero offset. Otherwise 'ray_indices' (shape (n,)) and "
@@ -826,12 +896,13 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
                       const std::optional<double> escape_radius,
                       const double max_redshift, const double pole_tolerance,
                       const double grazing_tolerance,
-                      const size_t num_crossing_samples) {
+                      const size_t num_crossing_samples,
+                      const SolverOptions& solver) {
             initialize_kokkos(std::nullopt);
             const auto [options, beam_options] = make_beam_options(
                 target_radius, length_scale, stencil_scale, max_stencil_retries,
                 abs_tol, rel_tol, escape_radius, max_redshift, pole_tolerance,
-                grazing_tolerance, num_crossing_samples);
+                grazing_tolerance, num_crossing_samples, solver);
             return std::make_unique<TraceSession>(background_spacetime, camera,
                                                   frame, options, beam_options);
           }),
@@ -849,7 +920,8 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
           py::arg("grazing_tolerance") =
               default_light_beam_options.grazing_tolerance,
           py::arg("num_crossing_samples") =
-              default_light_beam_options.num_crossing_samples)
+              default_light_beam_options.num_crossing_samples,
+          py::arg("solver") = SolverOptions{})
       .def_property_readonly(
           "metadata",
           [](const TraceSession& session) {
@@ -923,12 +995,13 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
          const size_t max_stencil_retries, const double abs_tol,
          const double rel_tol, const std::optional<double> escape_radius,
          const double max_redshift, const double pole_tolerance,
-         const double grazing_tolerance, const size_t num_crossing_samples) {
+         const double grazing_tolerance, const size_t num_crossing_samples,
+         const SolverOptions& solver) {
         initialize_kokkos(std::nullopt);
         const auto [options, beam_options] = make_beam_options(
             target_radius, length_scale, stencil_scale, max_stencil_retries,
             abs_tol, rel_tol, escape_radius, max_redshift, pole_tolerance,
-            grazing_tolerance, num_crossing_samples);
+            grazing_tolerance, num_crossing_samples, solver);
         return metadata_to_dict(beam_metadata(
             make_not_null(&background_spacetime), make_not_null(&camera), frame,
             options, beam_options, background_id));
@@ -948,6 +1021,7 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
           default_light_beam_options.grazing_tolerance,
       py::arg("num_crossing_samples") =
           default_light_beam_options.num_crossing_samples,
+      py::arg("solver") = SolverOptions{},
       "The metadata that 'trace_beams' writes for this configuration, from "
       "the initialized background and camera, without tracing. The partition "
       "entries are those of one rank without samples.");
@@ -960,12 +1034,14 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
          const double target_radius, const size_t frame, const double abs_tol,
          const double rel_tol, const std::optional<double> escape_radius,
          const double max_redshift, const double pole_tolerance,
-         const double grazing_tolerance, const size_t num_crossing_samples) {
+         const double grazing_tolerance, const size_t num_crossing_samples,
+         const SolverOptions& solver) {
         initialize_kokkos(std::nullopt);
         const TraceOptions options{.abs_tol = abs_tol,
                                    .rel_tol = rel_tol,
                                    .escape_radius = escape_radius,
-                                   .max_redshift = max_redshift};
+                                   .max_redshift = max_redshift,
+                                   .solver = solver};
         LightBeamOptions beam_options{};
         beam_options.target_radius = target_radius;
         beam_options.pole_tolerance = pole_tolerance;
@@ -991,6 +1067,7 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
           default_light_beam_options.grazing_tolerance,
       py::arg("num_crossing_samples") =
           default_light_beam_options.num_crossing_samples,
+      py::arg("solver") = SolverOptions{},
       "Trace independent ordinary rays (diagnostic, opt-in) at the parent "
       "pixels 'ray_indices' (shape (n,)) displaced by 'pixel_offsets' (shape "
       "(n, 2), right and down in output pixels), launched exactly as "
@@ -1031,12 +1108,13 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
          const size_t max_stencil_retries, const double abs_tol,
          const double rel_tol, const std::optional<double> escape_radius,
          const double max_redshift, const double pole_tolerance,
-         const double grazing_tolerance, const size_t num_crossing_samples) {
+         const double grazing_tolerance, const size_t num_crossing_samples,
+         const SolverOptions& solver) {
         initialize_kokkos(std::nullopt);
         const auto [options, beam_options] = make_beam_options(
             target_radius, length_scale, stencil_scale, max_stencil_retries,
             abs_tol, rel_tol, escape_radius, max_redshift, pole_tolerance,
-            grazing_tolerance, num_crossing_samples);
+            grazing_tolerance, num_crossing_samples, solver);
         const auto beams = execute_beam_request(
             make_not_null(&background_spacetime), make_not_null(&camera), rank,
             num_ranks, options, beam_options, read_beam_request(request_file),
@@ -1061,6 +1139,7 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
           default_light_beam_options.grazing_tolerance,
       py::arg("num_crossing_samples") =
           default_light_beam_options.num_crossing_samples,
+      py::arg("solver") = SolverOptions{},
       "Execute a beam request with the C++ consumer "
       "('ray_tracing::execute_beam_request'): check the live configuration "
       "and the baseline files, then trace the requested samples of this rank "

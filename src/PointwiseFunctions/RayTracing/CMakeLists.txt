@@ -8,6 +8,7 @@ add_spectre_library(${LIBRARY})
 spectre_target_sources(
   ${LIBRARY}
   PRIVATE
+  InternalKerrBeamRates.cpp
   KerrSchild.cpp
   )
 
@@ -22,6 +23,7 @@ spectre_target_headers(
   GhBeamRates.hpp
   GhFields.hpp
   GhGeodesicRates.hpp
+  InternalKerrBeamRates.hpp
   KerrSchild.hpp
   ThreePlusOneBeamRates.hpp
   ThreePlusOneFields.hpp

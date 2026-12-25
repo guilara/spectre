@@ -13,6 +13,7 @@ set(LIBRARY_SOURCES
   Test_BeamRequest.cpp
   Test_DiffuseFilter.cpp
   Test_DiffuseSession.cpp
+  Test_KerrSolver.cpp
   Test_IntegrateRay.cpp
   Test_LightBeams.cpp
   Test_OdeControl.cpp
@@ -36,7 +37,7 @@ add_test_library(${LIBRARY} "${LIBRARY_SOURCES}")
 target_link_libraries(
   ${LIBRARY}
   PRIVATE
-  RayTracer
+  RayTracerCore
   )
 
 add_subdirectory(BackgroundSpacetimes)
@@ -47,7 +48,7 @@ add_subdirectory(Research)
 # This process must start before the normal test main initializes Kokkos.
 add_spectre_executable(Test_TraceSessionRuntime EXCLUDE_FROM_ALL
   Test_TraceSessionRuntime.cpp)
-target_link_libraries(Test_TraceSessionRuntime PRIVATE RayTracer)
+target_link_libraries(Test_TraceSessionRuntime PRIVATE RayTracerCore)
 add_dependencies(Test_RayTracer Test_TraceSessionRuntime)
 add_test(NAME Unit.ParallelAlgorithms.RayTracer.TraceSessionRuntime
   COMMAND Test_TraceSessionRuntime)
@@ -70,7 +71,7 @@ if (ENABLE_PYTHON)
   set(dependency_file
     "${CMAKE_CURRENT_BINARY_DIR}/RayTracerDependencies-$<CONFIG>.txt")
   set(dependencies "")
-  foreach(target RayTracer PyRayTracer Test_RayTracer
+  foreach(target RayTracer RayTracerCore PyRayTracer Test_RayTracer
       Test_RayTracerBackgroundSpacetimes Test_RayTracerSources
       Test_TraceSessionRuntime)
     if (TARGET ${target})

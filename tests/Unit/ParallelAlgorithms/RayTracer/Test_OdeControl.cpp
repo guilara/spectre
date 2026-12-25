@@ -108,6 +108,45 @@ void check_normalization() {
   }
 }
 
+// Calibrate an embedded error with zero initial value and rate. Its absolute
+// floor then sets the exact threshold seen by the actual Boost controller.
+void check_physical_trials() {
+  using Stepper = ode::runge_kutta_dopri5<Vars>;
+  const auto system = [](const Vars&, Vars& rate, const double time) {
+    rate.fill(0.);
+    rate[6] = time * time * time * time;
+  };
+  for (const double sign : {-1., 1.}) {
+    Vars start{}, result{}, rate{}, next_rate{}, error{};
+    Stepper{}.do_step(system, start, rate, 0., result, next_rate, sign, error);
+    const double floor = std::abs(error[6]);
+    REQUIRE(floor > 0.);
+    for (const double absolute :
+         {std::nextafter(floor, 0.), floor, 2. * floor, 4. * floor}) {
+      ode::controlled_runge_kutta<Stepper, RayErrorChecker> controller{
+          RayErrorChecker{absolute, 1., 1.}};
+      Vars state{}, derivative{};
+      double time = 0.;
+      double step = sign;
+      const auto outcome =
+          controller.try_step(system, state, derivative, time, step);
+      if (absolute < floor) {
+        CHECK(outcome == ode::fail);
+        CHECK(time == 0.);
+        CHECK(state == start);
+        CHECK(derivative == rate);
+        CHECK(sign * step < 1.);
+      } else {
+        CHECK(outcome == ode::success);
+        CHECK(time == sign);
+        CHECK(state == result);
+        CHECK(derivative == next_rate);
+        CHECK((sign * step > 1.) == (absolute > 2. * floor));
+      }
+    }
+  }
+}
+
 void check_time() {
   for (const double sign : {-1., 1.}) {
     const double t = sign * 0x1p53;
@@ -137,6 +176,7 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.OdeControls",
   check_normalization<Vars>();
   check_normalization<BeamVars>();
   check_time();
+  check_physical_trials();
   ode::array_algebra algebra{};
   Vars y{}, f{}, error{};
   {

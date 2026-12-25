@@ -21,6 +21,11 @@ struct RayErrorChecker {
   double abs_tol;
   /// Relative tolerance shared by all components.
   double rel_tol;
+  // Zero selects the original component checker.
+  double length = 0.;
+  double angular_abs = 0.;
+  double angular_rel = 0.;
+  double storage_length = 1.;
 
   /// Preserve the default unit coefficients and infinity norm. A plain
   /// runtime_error fails this trajectory before the step adjuster runs.
@@ -33,6 +38,33 @@ struct RayErrorChecker {
       throw std::runtime_error("Invalid ray error-control step");
     }
     double maximum = 0.;
+    if (length != 0.) {
+      for (size_t i = 0; i < (state.size() == 7 ? 7 : 14); ++i) {
+        const bool angular = i >= 7;
+        const auto magnitude = [i, angular](const State& values) {
+          return angular
+                     ? std::hypot(gsl::at(values, i), gsl::at(values, i + 7))
+                     : std::abs(gsl::at(values, i));
+        };
+        double floor = angular ? angular_abs : abs_tol;
+        if (i % 7 < 3)
+          floor *= length / (angular ? storage_length : 1.);
+        if (angular)
+          floor *= std::sqrt(2.);
+        const double scale =
+            floor + (angular ? angular_rel : rel_tol) *
+                        (magnitude(state) + std::abs(step) * magnitude(rate));
+        const double value = magnitude(difference) / scale;
+        if (!(floor > 0.) || !(scale > 0.) || !std::isfinite(scale) ||
+            !std::isfinite(value))
+          throw std::runtime_error("Invalid physical ray error");
+        gsl::at(difference, i) = value;
+        if (angular)
+          gsl::at(difference, i + 7) = value;
+        maximum = std::max(maximum, value);
+      }
+      return maximum;
+    }
     for (size_t i = 0; i < state.size(); ++i) {
       const double scale =
           abs_tol + rel_tol * (std::abs(gsl::at(state, i)) +

@@ -13,7 +13,11 @@ TRACER = Path("ParallelAlgorithms/RayTracer")
 
 def check_dependencies(root, target, sources, dependencies):
     """Check direct build edges and follow literal project includes."""
-    production = target in {"RayTracer", "PyRayTracer"}
+    production = target in {
+        "RayTracer",
+        "PyRayTracer",
+        "RayTracerCore",
+    }
     for dependency in dependencies:
         if dependency == "Test_RayTracerResearch" or (
             production and dependency.startswith("Test_")
@@ -50,10 +54,13 @@ class TestNativeDependencies(unittest.TestCase):
     def test_targets(self):
         root = Path(__file__).resolve().parents[5]
         manifest = Path(os.environ["RAY_TRACER_DEPENDENCIES"])
+        # CMake lists the shared generated PCH as a source for each target.
+        pch = manifest.parents[4] / "CMakeFiles/SpectrePch.dir/cmake_pch.hxx"
         checked = set()
         for row in manifest.read_text().splitlines():
             target, directory, files, links, manual = row.split("|")
             sources = [Path(directory) / f for f in files.split(";") if f]
+            sources = [source for source in sources if source != pch]
             if target == "RayTracer":
                 sources.extend((root / "src" / TRACER).rglob("*.hpp"))
             with self.subTest(target=target):
@@ -62,7 +69,9 @@ class TestNativeDependencies(unittest.TestCase):
                     root, target, sources, links.split(";") + manual.split(";")
                 )
             checked.add(target)
-        self.assertTrue({"RayTracer", "Test_RayTracer"} <= checked)
+        self.assertTrue(
+            {"RayTracer", "RayTracerCore", "Test_RayTracer"} <= checked
+        )
 
     def test_controls(self):
         with tempfile.TemporaryDirectory() as directory:

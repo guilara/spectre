@@ -5,7 +5,8 @@ if (NOT TARGET Kokkos::kokkos)
   return()
 endif()
 
-set(LIBRARY RayTracer)
+# Keep the concrete volume provider out of analytic clients.
+set(LIBRARY RayTracerCore)
 
 add_spectre_library(${LIBRARY})
 
@@ -16,6 +17,7 @@ spectre_target_sources(
   BeamRequest.cpp
   DiffuseFilter.cpp
   DiffuseSession.cpp
+  KerrSolver.cpp
   IntegrateRay.cpp
   LightBeams.cpp
   RayTracer.cpp
@@ -49,6 +51,7 @@ spectre_target_headers(
   BeamRequest.hpp
   DiffuseFilter.hpp
   DiffuseSession.hpp
+  KerrSolver.hpp
   IntegrateRay.hpp
   LightBeams.hpp
   OdeControl.hpp
@@ -69,7 +72,7 @@ spectre_target_headers(
 target_link_libraries(
   ${LIBRARY}
   PUBLIC
-  Exporter
+  RayTracing
   GeneralRelativity
   GeneralRelativitySolutions
   H5
@@ -82,5 +85,9 @@ target_link_libraries(
   )
 
 add_subdirectory(BackgroundSpacetimes)
+add_spectre_library(RayTracer)
+spectre_target_sources(RayTracer PRIVATE BackgroundSpacetimes/NumericData.cpp)
+target_link_libraries(RayTracer PUBLIC RayTracerCore Exporter)
+
 add_subdirectory(Python)
 add_subdirectory(RaySources)

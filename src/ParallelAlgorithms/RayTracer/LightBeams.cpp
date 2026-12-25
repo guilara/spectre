@@ -18,6 +18,7 @@
 #include "Parallel/Printf/Printf.hpp"
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/Factory.hpp"
 #include "ParallelAlgorithms/RayTracer/IntegrateRay.hpp"
+#include "ParallelAlgorithms/RayTracer/KerrSolver.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/Camera.hpp"
 #include "ParallelAlgorithms/RayTracer/TraceBatch.hpp"
 #include "PointwiseFunctions/GeneralRelativity/Tags.hpp"
@@ -93,6 +94,7 @@ template <typename DerivedBackground>
 void read_out(const gsl::not_null<LightBeam*> beam, const BeamVars& state,
               const RayTracer_detail::CrossingSearch& search,
               const bool side_unavailable,
+              const std::optional<KerrSchild>& hole,
               const DerivedBackground& background_spacetime) {
   if (not search.time.has_value()) {
     beam->status = LightBeamStatus::Missing;
@@ -130,8 +132,13 @@ void read_out(const gsl::not_null<LightBeam*> beam, const BeamVars& state,
     return;
   }
   std::vector<size_t> block_order{};
-  const auto rates = RayTracer_detail::geodesic_rhs(
-      background_spacetime, center, time, make_not_null(&block_order));
+  std::optional<RayTracer_detail::Vars> rates{};
+  if (hole) {
+    RayTracer_detail::KerrEquation{*hole, 1.}(center, rates.emplace(), time);
+  } else {
+    rates = RayTracer_detail::geodesic_rhs(background_spacetime, center, time,
+                                           make_not_null(&block_order));
+  }
   if (not rates.has_value()) {
     beam->status = LightBeamStatus::Missing;
     return;
@@ -159,6 +166,7 @@ std::vector<LightBeam> trace_light_beams(
     const std::vector<std::array<double, 2>>& pixel_indices,
     const TraceOptions& options, const LightBeamOptions& beam_options) {
   RayTracer_detail::validate_options(options);
+  RayTracer_detail::resolve_solver(*background_spacetime_ptr, options, true);
   RayTracer_detail::validate_crossing(*camera_ptr, frame, beam_options);
   if (not(beam_options.target_radius > 0.0) or
       not std::isfinite(beam_options.target_radius)) {
@@ -196,6 +204,7 @@ void RayTracer_detail::trace_initialized_beams(
     const TraceOptions& options, const LightBeamOptions& beam_options,
     const gsl::not_null<std::vector<BeamVars>*> scratch,
     const gsl::not_null<std::vector<LightBeam>*> output) {
+  const auto solver = resolve_solver(background_spacetime, options, true);
   TraceOptions ray_options = options;
   ray_options.num_output_steps = 0;
   const StencilOptions stencil{beam_options.length_scale,
@@ -252,7 +261,7 @@ void RayTracer_detail::trace_initialized_beams(
 
   const double start_time = camera.time();
   const double integration_time = -camera.integration_time();
-  with_scene<all_background_spacetimes>(
+  with_scene<analytic_background_spacetimes>(
       background_spacetime, [&](const auto& derived_background) {
         RayTracer_detail::trace_on_host(
             "Trace light beams", num_beams, [&](const size_t p) {
@@ -328,7 +337,7 @@ void RayTracer_detail::trace_initialized_beams(
               beam.ray_status = ray_status;
               try {
                 read_out(make_not_null(&beam), state, search, side_unavailable,
-                         derived_background);
+                         solver.hole, derived_background);
               } catch (const std::runtime_error& e) {
                 if (not RayTracer_detail::is_recoverable(e)) {
                   throw;

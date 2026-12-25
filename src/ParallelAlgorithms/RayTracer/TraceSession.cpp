@@ -67,15 +67,18 @@ TraceSession::TraceSession(const BackgroundSpacetime& background, Camera camera,
 
 std::string TraceSession::ray_key() const {
   auto metadata = metadata_;
+  metadata.text.erase("DerivativeMethod");
   metadata.text["Solver"] = "Bohn DOPRI5 ordinary 7, dense crossing";
-  for (const auto* field :
-       {"LengthScale", "StencilScale", "MaxStencilRetries"}) {
+  for (const auto* field : {"LengthScale", "StencilScale", "MaxStencilRetries",
+                            "AngularAbsTol", "AngularRelTol"}) {
     metadata.numbers.erase(field);
   }
   return "TraceSession/v1/ray\n" + beam_cache_key(metadata);
 }
 
 std::string TraceSession::beam_key() const {
+  if (metadata_.text.contains("RateBackend"))
+    return "TraceSession/v2/beam\n" + beam_cache_key(metadata_);
   return "TraceSession/v1/beam/Bohn21/centered-stencil\n" +
          beam_cache_key(metadata_);
 }

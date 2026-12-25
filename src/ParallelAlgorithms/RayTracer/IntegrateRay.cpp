@@ -20,6 +20,7 @@
 #include "DataStructures/Tensor/Tensor.hpp"
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/BackgroundSpacetime.hpp"
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/Factory.hpp"
+#include "ParallelAlgorithms/RayTracer/KerrSolver.hpp"
 #include "ParallelAlgorithms/RayTracer/OdeControl.hpp"
 #include "ParallelAlgorithms/RayTracer/ReferenceBeams.hpp"
 #include "PointwiseFunctions/GeneralRelativity/GeodesicEquation.hpp"
@@ -217,18 +218,26 @@ class RayController
   using State = typename Stepper::state_type;
 
  public:
-  RayController(const RayErrorChecker& checker, const double direction)
-      : Base(checker), direction_(direction) {}
+  RayController(const RayErrorChecker& checker, const double direction,
+                IntegrationHistory* history)
+      : Base(checker), direction_(direction), history_(history) {}
 
   template <typename System>
   auto try_step(System system, const State& state, const State& rate,
                 double& time, State& next, State& next_rate, double& step) {
     check_progress(time, time + step, direction_);
-    return Base::try_step(system, state, rate, time, next, next_rate, step);
+    if (history_)
+      history_->trial_steps.push_back(step);
+    auto outcome =
+        Base::try_step(system, state, rate, time, next, next_rate, step);
+    if (history_)
+      history_->accepted.push_back(outcome == boost::numeric::odeint::success);
+    return outcome;
   }
 
  private:
   double direction_;
+  IntegrationHistory* history_;
 };
 
 // Integrate a ray or a light beam with the RHS `rhs`. See `integrate_ray`.
@@ -237,12 +246,27 @@ RayStatus integrate(
     const gsl::not_null<State*> ray, const double start_time,
     const double integration_time, const Rhs& rhs, const TraceOptions& options,
     const std::optional<RayTraces>& ray_traces, const size_t trace_index,
-    const std::optional<gsl::not_null<CrossingSearch*>> crossing_search) {
+    const std::optional<gsl::not_null<CrossingSearch*>> crossing_search,
+    const ResolvedSolver& solver, double storage_length = 1.) {
   namespace odeint = boost::numeric::odeint;
   using OdeState = odeint::runge_kutta_dopri5<State>;
   using Controller = RayController<OdeState>;
+  auto* history = crossing_search ? (*crossing_search)->history : nullptr;
+  if (history) {
+    history->samples.clear();
+    history->accepted_times.clear();
+    history->accepted_states.clear();
+    history->event_samples = 0;
+    history->bisections = 0;
+    history->trial_steps.clear();
+    history->accepted.clear();
+    history->rhs_calls = 0;
+  }
   odeint::dense_output_runge_kutta<Controller> stepper{
-      Controller{{options.abs_tol, options.rel_tol}, integration_time}};
+      Controller{{options.abs_tol, options.rel_tol, solver.length,
+                  solver.angular_abs, solver.angular_rel, storage_length},
+                 integration_time,
+                 history}};
   const double end_time = ray_end_time(start_time, integration_time);
   const double direction = integration_time < 0.0 ? -1.0 : 1.0;
 
@@ -271,9 +295,18 @@ RayStatus integrate(
   double initial_dt = 0.;
   {
     const ScopedFpeState no_traps(false);
-    initial_dt =
-        sqrt(options.abs_tol + options.rel_tol * abs(integration_time)) *
-        direction;
+    if (solver.length > 0.) {
+      const double duration = abs(integration_time);
+      const double step =
+          solver.length *
+          sqrt(options.abs_tol + options.rel_tol * (duration / solver.length));
+      if (!std::isfinite(step) || step <= 0.)
+        throw std::runtime_error("Invalid physical initial step");
+      initial_dt = direction * std::min(duration, step);
+    } else
+      initial_dt =
+          sqrt(options.abs_tol + options.rel_tol * abs(integration_time)) *
+          direction;
   }
   // Find the first outward crossing of the target sphere in the last accepted
   // step, which started at `step_start_time` in `step_start_state`. Returns
@@ -302,6 +335,9 @@ RayStatus integrate(
         times[j] = step_start_time + static_cast<double>(j) *
                                          (step_end_time - step_start_time) /
                                          static_cast<double>(num_samples - 1);
+        if (history != nullptr) {
+          ++history->event_samples;
+        }
         stepper.calc_state(times[j], state);
       }
       samples[j] = radius_function(state);
@@ -319,6 +355,10 @@ RayStatus integrate(
       if (mid_time == inside_time or mid_time == outside_time) {
         break;
       }
+      if (history != nullptr) {
+        ++history->event_samples;
+        ++history->bisections;
+      }
       stepper.calc_state(mid_time, state);
       if (radius_function(state) < 0.0) {
         inside_time = mid_time;
@@ -326,9 +366,14 @@ RayStatus integrate(
         outside_time = mid_time;
       }
     }
+    if (history != nullptr) {
+      ++history->event_samples;
+    }
     stepper.calc_state(outside_time, state);
     // Flag crossings where the ray is almost tangent to the sphere
     State dt_state{};
+    if (history)
+      ++history->rhs_calls;
     rhs(state, dt_state, outside_time);
     const double radial_velocity = state[0] * dt_state[0] +
                                    state[1] * dt_state[1] +
@@ -359,10 +404,33 @@ RayStatus integrate(
     if (crossing_search.has_value()) {
       step_start_state = *ray;
     }
-    stepper.do_step(std::cref(rhs));
+    if (history) {
+      stepper.do_step([&](const State& y, State& dy, double time) {
+        ++history->rhs_calls;
+        rhs(y, dy, time);
+      });
+    } else
+      stepper.do_step(std::cref(rhs));
     // Do not publish state or interpolate a degenerate dense interval.
     check_progress(step_start_time, stepper.current_time(), direction);
     *ray = stepper.current_state();
+    if (history) {
+      history->accepted_times.push_back(stepper.current_time());
+      auto& endpoint = history->accepted_states.emplace_back();
+      std::copy(ray->begin(), ray->end(), endpoint.begin());
+      while (history->samples.size() < history->sample_times.size()) {
+        const double t = history->sample_times[history->samples.size()];
+        if (direction * (t - stepper.current_time()) > 0.)
+          break;
+        if (!std::isfinite(t) || direction * (t - step_start_time) < 0.)
+          throw std::invalid_argument(
+              "Dense samples must follow integration order");
+        State value{};
+        stepper.calc_state(t, value);
+        auto& sample = history->samples.emplace_back();
+        std::copy(value.begin(), value.end(), sample.begin());
+      }
+    }
     // Record output steps that were covered by this step
     while (num_recorded < num_output_steps and
            direction * (output_time(num_recorded) - stepper.current_time()) <=
@@ -406,11 +474,16 @@ RayStatus integrate_ray(
     const TraceOptions& options, const std::optional<RayTraces>& ray_traces,
     const size_t trace_index,
     const std::optional<gsl::not_null<CrossingSearch*>> crossing_search) {
+  const auto solver = resolve_solver(background_spacetime, options, false);
+  if (solver.hole)
+    return integrate(ray, start_time, integration_time,
+                     KerrEquation{*solver.hole, 1.}, options, ray_traces,
+                     trace_index, crossing_search, solver);
   std::vector<size_t> block_order{};
   return integrate(ray, start_time, integration_time,
                    GeodesicEquation<BackgroundSpacetime>{
                        &background_spacetime, make_not_null(&block_order)},
-                   options, ray_traces, trace_index, crossing_search);
+                   options, ray_traces, trace_index, crossing_search, solver);
 }
 
 template <typename BackgroundSpacetime>
@@ -420,6 +493,9 @@ RayStatus integrate_light_beam(
     const BackgroundSpacetime& background_spacetime,
     const TraceOptions& options, const StencilOptions& stencil,
     const gsl::not_null<CrossingSearch*> crossing_search) {
+  const auto solver = resolve_solver(background_spacetime, options, true);
+  if (!std::isfinite(stencil.length_scale) || stencil.length_scale <= 0.)
+    throw std::invalid_argument("Invalid beam storage length");
   TraceOptions beam_options = options;
   beam_options.num_output_steps = 0;
   BeamVars scaled_beam =
@@ -431,9 +507,16 @@ RayStatus integrate_light_beam(
   const LightBeamEquation<BackgroundSpacetime> rhs{
       &background_spacetime, stencil, make_not_null(&block_order),
       make_not_null(&side_block_orders)};
+  const auto solve = [&](const auto& equation) {
+    return integrate(make_not_null(&scaled_beam), start_time, integration_time,
+                     equation, beam_options, std::nullopt, 0,
+                     std::optional{crossing_search}, solver,
+                     stencil.length_scale);
+  };
   const RayStatus status =
-      integrate(make_not_null(&scaled_beam), start_time, integration_time, rhs,
-                beam_options, std::nullopt, 0, std::optional{crossing_search});
+      solver.hole ? solve(KerrEquation{*solver.hole, stencil.length_scale,
+                                       options.solver.beam_method})
+                  : solve(rhs);
   *beam = scale_column_positions(scaled_beam, stencil.length_scale);
   return status;
 }
@@ -441,12 +524,12 @@ RayStatus integrate_light_beam(
 // Instantiate for all backgrounds that `trace_frame`, `trace_reference_beams`
 // and `trace_light_beams` dispatch to. The light beams also dispatch to the
 // base class for other backgrounds.
-static_assert(std::is_same_v<all_background_spacetimes,
-                             tmpl::list<WrappedGr<gr::Solutions::KerrSchild>,
-                                        WrappedGr<gr::Solutions::Minkowski<3>>,
-                                        NumericData>>,
-              "Update the explicit instantiations of 'integrate_ray' to match "
-              "'all_background_spacetimes'.");
+static_assert(
+    std::is_same_v<analytic_background_spacetimes,
+                   tmpl::list<WrappedGr<gr::Solutions::KerrSchild>,
+                              WrappedGr<gr::Solutions::Minkowski<3>>>>,
+    "Update the explicit instantiations of 'integrate_ray' to match "
+    "'analytic_background_spacetimes'.");
 #define BACKGROUND(data) BOOST_PP_TUPLE_ELEM(0, data)
 #define INSTANTIATE(r, data)                                                   \
   template RayStatus integrate_ray(                                            \

@@ -11,6 +11,11 @@
 
 namespace ray_tracing {
 
+/// Specialize analytic dispatch. Other providers use the virtual interface.
+using analytic_background_spacetimes =
+    tmpl::list<WrappedGr<gr::Solutions::KerrSchild>,
+               WrappedGr<gr::Solutions::Minkowski<3>>>;
+
 /// Registered concrete types for factory creation and host dispatch.
 using all_background_spacetimes =
     tmpl::list<WrappedGr<gr::Solutions::KerrSchild>,

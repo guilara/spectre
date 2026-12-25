@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <optional>
 #include <ostream>
@@ -42,6 +43,25 @@ enum class RayStatus : int {
 /// Write the termination reason to a stream.
 std::ostream& operator<<(std::ostream& os, RayStatus status);
 
+/// Select the rate provider independently of the adaptive norm.
+enum class RayBackend { Legacy, CompactKerr };
+/// Differentiate the compact Kerr rates in two external passes (default)
+/// or in one internal pass. Does not affect ordinary rays.
+enum class KerrBeamMethod { DirectionalAD, Internal };
+
+/// Physical angular-row norm and length-covariant startup. The absolute
+/// and relative angular tolerances default to the central pair.
+struct PhysicalErrorControl {
+  std::optional<double> length{};
+  std::optional<std::array<double, 2>> angular_tolerances{};
+};
+/// Per-solve settings, copied by TraceSession.
+struct SolverOptions {
+  RayBackend backend = RayBackend::Legacy;
+  std::optional<PhysicalErrorControl> physical{};
+  KerrBeamMethod beam_method = KerrBeamMethod::DirectionalAD;
+};
+
 /// Parameters that control how rays are traced
 struct TraceOptions {
   /// Absolute tolerance of the adaptive ODE integrator
@@ -63,6 +83,7 @@ struct TraceOptions {
   double max_redshift = 5.0;
   /// Control diagnostic output during integration.
   ::Verbosity verbosity = ::Verbosity::Silent;
+  SolverOptions solver{};
 };
 
 /// Final state of each ray, indexed by (ray, var). Lives in host memory

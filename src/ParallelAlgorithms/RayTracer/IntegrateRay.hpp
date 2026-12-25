@@ -97,6 +97,20 @@ std::optional<Vars> numerical_column_rates(
     const Vars& column, double time, const StencilOptions& stencil,
     gsl::not_null<std::array<std::vector<size_t>, 2>*> side_block_orders);
 
+/// Optional per-solve diagnostics for native single-ray callers. State
+/// samples use the internal storage convention of the integrator.
+struct IntegrationHistory {
+  std::vector<double> sample_times{};
+  std::vector<BeamVars> samples{};
+  std::vector<double> accepted_times{};
+  std::vector<BeamVars> accepted_states{};
+  size_t event_samples = 0;
+  size_t bisections = 0;
+  std::vector<double> trial_steps{};
+  std::vector<bool> accepted{};
+  size_t rhs_calls = 0;
+};
+
 /// Search for the first outward crossing of the sphere $x \cdot x = R^2$ along
 /// a ray. The results are filled by `integrate_ray` if the ray crosses.
 struct CrossingSearch {
@@ -112,6 +126,7 @@ struct CrossingSearch {
   bool ambiguous = false;
   /// See `BeamStatus::Grazing`
   bool grazing = false;
+  IntegrationHistory* history = nullptr;
 };
 
 /// Integrate a single ray from `start_time` for `integration_time` (which can
