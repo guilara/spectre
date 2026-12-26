@@ -17,11 +17,14 @@
 #include <typeinfo>
 #include <vector>
 
+#include "DataStructures/Tensor/EagerMath/Determinant.hpp"
 #include "DataStructures/Tensor/Tensor.hpp"
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/BackgroundSpacetime.hpp"
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/Factory.hpp"
+#include "ParallelAlgorithms/RayTracer/EventTrace.hpp"
 #include "ParallelAlgorithms/RayTracer/KerrSolver.hpp"
 #include "ParallelAlgorithms/RayTracer/OdeControl.hpp"
+#include "ParallelAlgorithms/RayTracer/PhotonEvents.hpp"
 #include "ParallelAlgorithms/RayTracer/ReferenceBeams.hpp"
 #include "PointwiseFunctions/GeneralRelativity/GeodesicEquation.hpp"
 #include "Utilities/GenerateInstantiations.hpp"
@@ -207,6 +210,252 @@ double coordinate_radius(const State& state) {
   return sqrt(square(state[0]) + square(state[1]) + square(state[2]));
 }
 
+// Validation and counters belong to this solve. Feed the checked fields
+// straight into geodesic_rhs, including on internal step retries.
+struct PhotonEquation {
+  const BackgroundSpacetime& background;
+  const PhotonOptions& settings;
+  const Vars& launch;
+  // A constant stage rate gives an independent affine endpoint witness.
+  // Discard it permanently on any variation, even on rejected trials.
+  std::optional<Vars>& affine_rate;
+  PhotonResult& result;
+  gsl::not_null<std::vector<size_t>*> order;
+
+  const KerrEquation* compact = nullptr;
+  EventMember* member = nullptr;
+  StencilOptions stencil{};
+  std::array<std::array<std::vector<size_t>, 2>, 2>* sides = nullptr;
+  BeamVars* winning = nullptr;
+
+  void charge(double time) const {
+    result.diagnostic_epoch = time;
+    if (result.queries >= settings.max_queries)
+      throw PhotonStop::QueryLimit;
+    ++result.queries;
+  }
+
+  auto variables(const tnsr::I<double, 3>& x, double time,
+                 gsl::not_null<std::vector<size_t>*> hints) const {
+    result.diagnostic_epoch = time;
+    if (result.queries >= settings.max_queries)
+      throw PhotonStop::QueryLimit;
+    const auto bounds = background.time_bounds();
+    if (!(bounds[0] <= bounds[1]))
+      throw PhotonStop::InvalidData;
+    if (time < bounds[0] || time > bounds[1])
+      throw PhotonStop::Unavailable;
+    const bool side = hints.get() != order.get();
+    if (side)
+      ++member->probes;
+    ++result.queries;
+    auto fields = background.variables(x, time, hints);
+    if (!fields) {
+      if (side)
+        return fields;
+      throw PhotonStop::Unavailable;
+    }
+    tmpl::for_each<BackgroundSpacetime::tags>([&](auto tag) {
+      using Tag = tmpl::type_from<decltype(tag)>;
+      for (const double a : get<Tag>(*fields)) {
+        if (!std::isfinite(a))
+          throw PhotonStop::InvalidData;
+      }
+    });
+    const auto& h = get<gr::Tags::InverseSpatialMetric<double, 3>>(*fields);
+    const double det = get(determinant(h));
+    if (!(get(get<gr::Tags::Lapse<double>>(*fields)) > 0. && h.get(0, 0) > 0. &&
+          h.get(0, 0) * h.get(1, 1) > square(h.get(0, 1)) && det > 0. &&
+          std::isfinite(det)))
+      throw PhotonStop::InvalidData;
+    if (!result.safe) {
+      double norm = 0.;
+      for (size_t i = 0; i < 3; ++i) {
+        for (size_t j = 0; j < 3; ++j) {
+          norm += launch[i + 3] * h.get(i, j) * launch[j + 3];
+        }
+      }
+      if (!std::isfinite(norm) || std::abs(norm - 1.) > 1.e-9)
+        throw PhotonStop::InvalidData;
+    }
+    return fields;
+  }
+
+  void operator()(const Vars& y, Vars& dy, double time) const {
+    result.diagnostic_epoch = time;
+    if (!std::isfinite(time) || !finite(y))
+      throw PhotonStop::InvalidData;
+    if (compact) {
+      if (!result.safe)
+        variables(tnsr::I<double, 3>{{{y[0], y[1], y[2]}}}, time, order);
+      charge(time);
+      (*compact)(y, dy, time);
+    } else
+      dy = geodesic_rhs(*this, y, time, order).value();
+    if (!finite(dy))
+      throw PhotonStop::InvalidData;
+    if (!result.safe)
+      affine_rate = dy;
+    else if (affine_rate && *affine_rate != dy)
+      affine_rate.reset();
+    result.diagnostic_epoch.reset();
+    if (!result.safe) {
+      result.safe = PhotonPoint{time, y};
+      if (settings.emission && time < settings.emission->front()) {
+        result.evidence = SourceEvidence::EmptySupport;
+        result.visibility = SourceVisibility::Excluded;
+        throw PhotonStop::SupportEnd;
+      }
+      const double radius = std::hypot(y[0], y[1], y[2]);
+      const double radial = -(y[0] * dy[0] + y[1] * dy[1] + y[2] * dy[2]);
+      const bool emitting =
+          !settings.emission || time <= settings.emission->back();
+      const bool source = emitting && radius == settings.radius;
+      const bool escape =
+          settings.escape_radius && radius == *settings.escape_radius;
+      if ((source || escape) && radial == 0.) {
+        result.grazing = true;
+        throw PhotonStop::Ambiguous;
+      }
+      result.at_source = source && radial > 0.;
+      result.at_energy = settings.energy_limit && y[6] > *settings.energy_limit;
+      result.at_escape =
+          settings.escape_radius &&
+          (radius > *settings.escape_radius || (escape && radial > 0.));
+      result.outward = result.at_source || (escape && radial > 0.);
+      if (result.outward) {
+        result.grazing =
+            radial < .001 * radius * std::hypot(dy[0], dy[1], dy[2]);
+      }
+      if (result.at_source || result.at_energy || result.at_escape ||
+          (settings.emission && time == settings.emission->front())) {
+        result.event = result.safe;
+        throw result.at_source ? PhotonStop::Source
+        : result.at_energy     ? PhotonStop::EnergyLimit
+        : result.at_escape     ? PhotonStop::EscapeRadius
+                               : PhotonStop::SupportEnd;
+      }
+    }
+  }
+
+  void operator()(const BeamVars& y, BeamVars& dy, double time) const {
+    result.diagnostic_epoch = time;
+    if (!finite(y))
+      throw PhotonStop::InvalidData;
+    // Resolve launch events before requesting any side data.
+    if (!result.safe) {
+      Vars initial{};
+      (*this)(launch, initial, time);
+    }
+    if (compact) {
+      charge(time);
+      (*compact)(y, dy, time);
+    } else {
+      LightBeamEquation<PhotonEquation>{this, stencil, order,
+                                        make_not_null(sides)}(y, dy, time);
+    }
+    if (!finite(dy))
+      throw BeamSideUnavailable{};
+    if (affine_rate &&
+        !std::equal(affine_rate->begin(), affine_rate->end(), dy.begin()))
+      affine_rate.reset();
+    result.diagnostic_epoch.reset();
+  }
+
+  template <class State>
+  static bool finite(const State& y) {
+    return std::all_of(y.begin(), y.end(),
+                       [](double x) { return std::isfinite(x); });
+  }
+
+  template <class Stepper>
+  void search(const Stepper& stepper, double start, double end) const {
+    using namespace PhotonEvents_detail;
+    DenseStep step{};
+    // Boost advances by h but evaluates its polynomial using the
+    // representable difference of the endpoint epochs.
+    step.spacing_error = 2. * std::numeric_limits<double>::epsilon() *
+                         std::max(std::abs(start), std::abs(end)) /
+                         (start - end);
+    if (step.spacing_error > 1.e-6)
+      throw PhotonStop::Ambiguous;
+    step.state.front() = result.safe->state;
+    using State = std::decay_t<decltype(stepper.current_state())>;
+    const auto central = [](const State& full) {
+      Vars center{};
+      std::copy_n(full.begin(), 7, center.begin());
+      return center;
+    };
+    step.state.back() = central(stepper.current_state());
+    if (affine_rate) {
+      for (size_t i = 0; i < 7; ++i) {
+        const double endpoint =
+            launch[i] + (end - result.searched[0]) * (*affine_rate)[i];
+        if (!std::isfinite(endpoint))
+          throw PhotonStop::InvalidData;
+        step.state.back()[i] = endpoint;
+      }
+    }
+    step.fraction.back() = 1.;
+    if (!finite(stepper.current_state()))
+      throw PhotonStop::InvalidData;
+    for (size_t i = 1; i < 8; ++i) {
+      const double t = start + (end - start) * (static_cast<double>(i) / 8.);
+      step.fraction[i] = (t - start) / (end - start);
+      if (!(end < t && t < start))
+        throw PhotonStop::Ambiguous;
+      State sampled{};
+      stepper.calc_state(t, sampled);
+      step.state[i] = central(sampled);
+      if (!finite(step.state[i]))
+        throw PhotonStop::InvalidData;
+    }
+    const auto& window = settings.emission;
+    const auto event =
+        resolve(step, settings, !window || start <= window->back(),
+                window && start > window->back() && end == window->back(),
+                result.root_work);
+    if (event) {
+      result.grazing = event->grazing;
+      if (event->stop == PhotonStop::Ambiguous ||
+          event->stop == PhotonStop::RootLimit)
+        throw event->stop;
+      const double t =
+          event->fraction == 1. ? end : start + (end - start) * event->fraction;
+      if (event->fraction > 0. && event->fraction < 1. &&
+          !(end < t && t < start))
+        throw PhotonStop::Ambiguous;
+      State full{};
+      if (t == start)
+        full = stepper.previous_state();
+      else if (t == end)
+        full = stepper.current_state();
+      else
+        stepper.calc_state(t, full);
+      if (!finite(full))
+        throw PhotonStop::InvalidData;
+      if constexpr (std::is_same_v<State, BeamVars>)
+        *winning = full;
+      // Only the center has an affine endpoint witness.
+      const auto state = t == end ? step.state.back() : central(full);
+      result.event = PhotonPoint{t, state};
+      result.at_source = event->source;
+      result.at_escape = event->escape;
+      result.at_energy = event->energy;
+      result.outward = event->source || event->escape;
+      result.time_uncertainty = event->uncertainty * (start - end) +
+                                2. * std::numeric_limits<double>::epsilon() *
+                                    std::max(std::abs(start), std::abs(end));
+      throw event->stop;
+    }
+    result.safe = PhotonPoint{end, central(stepper.current_state())};
+    if (window && end == window->front()) {
+      result.event = result.safe;
+      throw PhotonStop::SupportEnd;
+    }
+  }
+};
+
 // Dense output retries inside do_step. Check the actual attempted step
 // before each trial, including any reduction made by the Boost adjuster.
 template <typename Stepper>
@@ -219,12 +468,22 @@ class RayController
 
  public:
   RayController(const RayErrorChecker& checker, const double direction,
-                IntegrationHistory* history)
-      : Base(checker), direction_(direction), history_(history) {}
+                IntegrationHistory* history, PhotonResult* counts,
+                size_t trial_limit)
+      : Base(checker),
+        direction_(direction),
+        history_(history),
+        counts_(counts),
+        trial_limit_(trial_limit) {}
 
   template <typename System>
   auto try_step(System system, const State& state, const State& rate,
                 double& time, State& next, State& next_rate, double& step) {
+    if (counts_) {
+      if (counts_->trials >= trial_limit_)
+        throw PhotonStop::TrialLimit;
+      ++counts_->trials;
+    }
     check_progress(time, time + step, direction_);
     if (history_)
       history_->trial_steps.push_back(step);
@@ -232,12 +491,20 @@ class RayController
         Base::try_step(system, state, rate, time, next, next_rate, step);
     if (history_)
       history_->accepted.push_back(outcome == boost::numeric::odeint::success);
+    if (counts_) {
+      if (outcome == boost::numeric::odeint::success)
+        ++counts_->accepted;
+      else
+        ++counts_->rejected;
+    }
     return outcome;
   }
 
  private:
   double direction_;
   IntegrationHistory* history_;
+  PhotonResult* counts_;
+  size_t trial_limit_;
 };
 
 // Integrate a ray or a light beam with the RHS `rhs`. See `integrate_ray`.
@@ -251,6 +518,13 @@ RayStatus integrate(
   namespace odeint = boost::numeric::odeint;
   using OdeState = odeint::runge_kutta_dopri5<State>;
   using Controller = RayController<OdeState>;
+  constexpr bool source_aware = std::is_same_v<Rhs, PhotonEquation>;
+  PhotonResult* counts = nullptr;
+  size_t trial_limit = 0;
+  if constexpr (source_aware) {
+    counts = &rhs.result;
+    trial_limit = rhs.settings.max_trials;
+  }
   auto* history = crossing_search ? (*crossing_search)->history : nullptr;
   if (history) {
     history->samples.clear();
@@ -266,7 +540,9 @@ RayStatus integrate(
       Controller{{options.abs_tol, options.rel_tol, solver.length,
                   solver.angular_abs, solver.angular_rel, storage_length},
                  integration_time,
-                 history}};
+                 history,
+                 counts,
+                 trial_limit}};
   const double end_time = ray_end_time(start_time, integration_time);
   const double direction = integration_time < 0.0 ? -1.0 : 1.0;
 
@@ -395,11 +671,20 @@ RayStatus integrate(
   while (direction > 0. ? stepper.current_time() < end_time
                         : stepper.current_time() > end_time) {
     const double step_start_time = stepper.current_time();
-    if (needs_clipping(step_start_time, stepper.current_time_step(), end_time,
+    double boundary = end_time;
+    if constexpr (source_aware) {
+      if (rhs.settings.emission) {
+        for (double t : *rhs.settings.emission) {
+          if (t < step_start_time && t > boundary)
+            boundary = t;
+        }
+      }
+    }
+    if (needs_clipping(step_start_time, stepper.current_time_step(), boundary,
                        direction)) {
       const State current_state = stepper.current_state();
       stepper.initialize(current_state, step_start_time,
-                         end_time - step_start_time);
+                         boundary - step_start_time);
     }
     if (crossing_search.has_value()) {
       step_start_state = *ray;
@@ -413,6 +698,12 @@ RayStatus integrate(
       stepper.do_step(std::cref(rhs));
     // Do not publish state or interpolate a degenerate dense interval.
     check_progress(step_start_time, stepper.current_time(), direction);
+    if constexpr (source_aware) {
+      if (stepper.current_time() < boundary)
+        throw PhotonStop::Ambiguous;
+      rhs.search(stepper, step_start_time, stepper.current_time());
+      continue;
+    }
     *ray = stepper.current_state();
     if (history) {
       history->accepted_times.push_back(stepper.current_time());
@@ -557,3 +848,188 @@ GENERATE_INSTANTIATIONS(INSTANTIATE, (WrappedGr<gr::Solutions::KerrSchild>,
 #undef BACKGROUND
 
 }  // namespace ray_tracing::RayTracer_detail
+
+namespace ray_tracing {
+void RayTracer_detail::validate_events(double epoch, double duration,
+                                       const PhotonOptions& options) {
+  const auto positive = [](double x) { return std::isfinite(x) && x > 0.; };
+  const double end = epoch - duration;
+  if (!positive(duration) || !positive(options.radius) ||
+      !positive(options.abs_tol) || !positive(options.rel_tol) ||
+      !std::isfinite(epoch) || !std::isfinite(end) || !(end < epoch) ||
+      (options.escape_radius && !positive(*options.escape_radius)) ||
+      (options.energy_limit && !std::isfinite(*options.energy_limit)) ||
+      (options.emission &&
+       (!std::isfinite(options.emission->front()) ||
+        !std::isfinite(options.emission->back()) ||
+        options.emission->front() > options.emission->back()))) {
+    throw std::invalid_argument("Invalid photon interval, tolerance or source");
+  }
+}
+void RayTracer_detail::evolve_member(
+    EventMember& member, EventSample& sample,
+    const BackgroundSpacetime& background, double epoch, double duration,
+    const PhotonOptions& options, const TraceOptions& controls,
+    const LightBeamOptions& beam,
+    const std::optional<std::array<PhotonState, 2>>& columns) {
+  const ScopedFpeState no_traps(false);
+  const double end = epoch - duration;
+  auto& result = member.result;
+  const auto& launch = member.launch;
+  const auto solver = resolve_solver(background, controls, columns.has_value());
+  const StencilOptions stencil{beam.length_scale, beam.stencil_scale,
+                               beam.max_stencil_retries};
+  std::optional<KerrEquation> compact{};
+  if (solver.hole)
+    compact = KerrEquation{*solver.hole, beam.length_scale,
+                           controls.solver.beam_method};
+  std::vector<size_t> hints{};
+  std::optional<Vars> affine_rate{};
+  std::array<std::array<std::vector<size_t>, 2>, 2> sides{};
+  BeamVars winning{};
+  const PhotonEquation equation{background,
+                                options,
+                                launch,
+                                affine_rate,
+                                result,
+                                make_not_null(&hints),
+                                compact ? &*compact : nullptr,
+                                &member,
+                                stencil,
+                                &sides,
+                                &winning};
+  result.searched = {epoch, epoch};
+  ++member.attempts;
+  try {
+    if (columns) {
+      std::copy(launch.begin(), launch.end(), winning.begin());
+      for (size_t i = 0; i < 2; ++i)
+        std::copy((*columns)[i].begin(), (*columns)[i].end(),
+                  winning.begin() + 7 * (i + 1));
+      winning = scale_column_positions(winning, 1. / beam.length_scale);
+      auto y = winning;
+      integrate(make_not_null(&y), epoch, -duration, equation, controls,
+                std::nullopt, 0, std::nullopt, solver, beam.length_scale);
+    } else {
+      Vars y = launch;
+      integrate(make_not_null(&y), epoch, -duration, equation, controls,
+                std::nullopt, 0, std::nullopt, solver);
+    }
+    result.stop = PhotonStop::TimeLimit;
+    result.event = result.safe;
+  } catch (const BeamSideUnavailable&) {
+    sample.reason = DerivativeReason::SideFailure;
+    auto previous = result;
+    result = PhotonResult{};
+    result.trials = previous.trials;
+    result.accepted = previous.accepted;
+    result.rejected = previous.rejected;
+    result.queries = previous.queries;
+    result.root_work = previous.root_work;
+    evolve_member(member, sample, background, epoch, duration, options,
+                  controls, beam, std::nullopt);
+    return;
+  } catch (const BackgroundUnavailable&) {
+    result.stop = PhotonStop::Unavailable;
+  } catch (PhotonStop stop) {
+    result.stop = stop;
+  } catch (const std::runtime_error& error) {
+    if (!is_recoverable(error))
+      throw;
+    result.stop = PhotonStop::Failed;
+  }
+  result.ambiguous = result.stop == PhotonStop::Ambiguous;
+  if (result.event) {
+    result.at_time_limit = result.event->epoch == end;
+    result.at_support_end =
+        options.emission && result.event->epoch == options.emission->front();
+  }
+  if (result.stop == PhotonStop::Source) {
+    result.visibility = SourceVisibility::Reached;
+    result.evidence = SourceEvidence::Crossing;
+  } else if (result.stop == PhotonStop::SupportEnd) {
+    result.visibility = SourceVisibility::Excluded;
+    if (result.event)
+      result.evidence = SourceEvidence::SearchedSupport;
+  }
+  if (result.safe) {
+    result.searched[1] =
+        result.event ? result.event->epoch : result.safe->epoch;
+    result.elapsed = epoch - result.searched[1];
+  }
+
+  if (result.stop != PhotonStop::Source)
+    return;
+  const auto& point = *result.event;
+  const auto& y = point.state;
+  const double norm = std::hypot(y[3], y[4], y[5]);
+  member.boundary =
+      result.at_escape || result.at_energy || result.at_time_limit ||
+      point.epoch == epoch ||
+      (options.emission && (std::abs(point.epoch - options.emission->front()) <=
+                                result.time_uncertainty ||
+                            std::abs(point.epoch - options.emission->back()) <=
+                                result.time_uncertainty));
+  if (!(norm > 0. && std::isfinite(norm)))
+    return;
+  member.sky = std::array{-y[3] / norm, -y[4] / norm, -y[5] / norm};
+  if (!columns || member.boundary || result.grazing)
+    return;
+  Vars rate{};
+  sample.reason = DerivativeReason::ReadoutFailure;
+  try {
+    equation(y, rate, point.epoch);
+  } catch (PhotonStop) {
+    return;
+  } catch (const BackgroundUnavailable&) {
+    return;
+  } catch (const std::runtime_error& error) {
+    if (!is_recoverable(error))
+      throw;
+    return;
+  }
+  const double radial = y[0] * rate[0] + y[1] * rate[1] + y[2] * rate[2];
+  sample.reason = DerivativeReason::IllConditioned;
+  if (!(-radial > beam.grazing_tolerance * options.radius *
+                      std::hypot(rate[0], rate[1], rate[2])))
+    return;
+  auto physical = scale_column_positions(winning, beam.length_scale);
+  std::array<Vars, 2> projected{};
+  std::array<double, 2> times{};
+  std::array<std::array<double, 3>, 2> jac{};
+  for (size_t a = 0; a < 2; ++a) {
+    auto& z = projected[a];
+    std::copy_n(physical.begin() + 7 * (a + 1), 7, z.begin());
+    times[a] = -(y[0] * z[0] + y[1] * z[1] + y[2] * z[2]) / radial;
+    for (size_t j = 0; j < 7; ++j)
+      z[j] += times[a] * rate[j];
+    const auto& n = *member.sky;
+    const double parallel = n[0] * z[3] + n[1] * z[4] + n[2] * z[5];
+    for (size_t i = 0; i < 3; ++i)
+      jac[a][i] = (n[i] * parallel - z[i + 3]) / norm;
+    if (!PhotonEquation::finite(z) || !PhotonEquation::finite(jac[a]) ||
+        !std::isfinite(times[a]))
+      return;
+  }
+  sample.time_columns = times;
+  sample.sphere_columns = projected;
+  sample.jacobian = jac;
+  sample.reason = DerivativeReason::Valid;
+}
+PhotonResult trace_photon(const BackgroundSpacetime& background,
+                          const PhotonState& launch, double epoch,
+                          double duration, const PhotonOptions& options) {
+  using namespace RayTracer_detail;
+  const ScopedFpeState no_traps(false);
+  validate_events(epoch, duration, options);
+  EventMember member{};
+  member.launch = launch;
+  EventSample sample{};
+  TraceOptions controls{};
+  controls.abs_tol = options.abs_tol;
+  controls.rel_tol = options.rel_tol;
+  evolve_member(member, sample, background, epoch, duration, options, controls,
+                {}, std::nullopt);
+  return member.result;
+}
+}  // namespace ray_tracing

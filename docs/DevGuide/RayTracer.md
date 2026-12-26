@@ -220,6 +220,223 @@ status alone cannot locate a horizon. Inferring a physical source
 redshift also requires the emitter's motion. Bare frame rows omit
 the launch energy and the full configuration needed to identify a run.
 
+### Tracing one photon to a source in C++
+
+Use `trace_photon` with an already initialized background and a positive
+backward duration. The caller keeps the background valid during the call.
+Supply inertial position, normalized covariant spatial momentum and L.
+The photon below moves toward negative x in forward time. Tracing into
+its past from epoch 1 reaches x = 2 at epoch -1.
+
+~~~cpp
+#include <cmath>
+#include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/WrappedGr.hpp"
+#include "ParallelAlgorithms/RayTracer/PhotonEvents.hpp"
+#include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/Minkowski.hpp"
+
+int main() {
+  using namespace ray_tracing;
+  WrappedGr<gr::Solutions::Minkowski<3>> flat{};
+  flat.initialize({-3., 1.});
+  PhotonOptions options{2.};
+  options.energy_limit.reset();
+  options.emission = std::array{-2., 0.};
+  const PhotonState launch{0., 0., 0., -1., 0., 0., 0.};
+  const auto result = trace_photon(flat, launch, 1., 4., options);
+  return result.visibility == SourceVisibility::Reached and result.event and
+                 std::abs(result.event->epoch + 1.) < 1.e-12
+             ? 0
+             : 1;
+}
+~~~
+
+`PhotonOptions` takes a positive coordinate radius. The source emits
+continuously unless given a closed interval of absolute coordinate times.
+The sphere is transparent outside that interval. An outward crossing in
+tracing order counts even at launch or exactly at an emission or duration
+endpoint. A proven simultaneous source wins over an independent escape
+radius or energy limit. Inspect all the event flags. Escape is an outward
+crossing, or immediate at launch outside the escape radius. Energy stops
+at the onset of strict exceedance, immediately if already above. Equality
+alone does not suffice. The default limit is 5. Reset it to disable it.
+
+`Reached` requires an admissible crossing. `Excluded` means the relevant
+emission interval was empty or completely searched to numerical accuracy.
+For continuous emission a finite search without a hit leaves `Unknown`.
+Check `stop` and `evidence` before consuming an optional event. Limits,
+missing data, failures and unresolved order leave visibility unknown.
+An event at an energy limit has no associated sky derivative.
+
+`searched` runs from the launch epoch to the event or last safe progress.
+`elapsed` is positive toward the past. Inspect `safe` separately from
+`event` and the failed query's `diagnostic_epoch`. A later driver could
+restart from a fully searched state with the same launch energy convention.
+Preserve remaining work limits and the source interval across restarts.
+There is no history, automatic retry or restart in this API.
+
+Set `abs_tol` and `rel_tol` for trajectory accuracy. The dense root time
+uncertainty estimates interpolation roundoff only. Refine the trajectory
+independently near a visibility boundary. Separate budgets bound trials,
+field queries and root work. Root work counts step checks, isolation nodes
+and bisections. No frame, reference ray, beam, session or file reader
+selects this API implicitly. Legacy Captured remains a heuristic.
+
+### Chronological rays, fans and tangent beams
+
+Choose this policy explicitly. Legacy tracing, calibration and display
+keep their old contracts. The raw visibility code alone is insufficient.
+Use `assess_source(result)` in C++ or `assessment(evidence)` in Python.
+A Crossing is a numerical arrival with finite accuracy. Only ModelAbsent
+establishes absence under the emission model. A NumericalMiss means the
+computed ray exhausted support. Accumulated trajectory error can change
+that answer. Treat both NumericalMiss and Incomplete as unresolved when
+asking for physical classification. A cap says nothing about darkness.
+
+This C++ program prints stop, elapsed time and derivative availability.
+It first encounters a launch limit and then reaches the source.
+
+~~~cpp
+#include <iostream>
+#include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/WrappedGr.hpp"
+#include "ParallelAlgorithms/RayTracer/EventTrace.hpp"
+#include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/Minkowski.hpp"
+
+int main() {
+  using namespace ray_tracing;
+  WrappedGr<gr::Solutions::Minkowski<3>> flat{};
+  flat.initialize({-4., 0.});
+  Camera camera{{{0., 0., 0.}}, {{1., 0., 0.}}, {{0., 0., 1.}},
+                PerspectiveProjection{{60., 60.}}, {3, 3}, true,
+                0., 0., 1, 4.};
+  camera.initialize(0, flat);
+  TraceOptions controls{};
+  controls.max_redshift = -1.;  // Artificial launch limit for this example
+  EventPolicy policy{EventMethod::Tangent};
+  for (bool enabled : {true, false}) {
+    policy.limit_energy = enabled;
+    auto row = trace_event_sample(flat, camera, {1., 1.}, controls,
+                                  LightBeamOptions{2., 2.}, policy);
+    const auto& r = row.members.front().result;
+    std::cout << static_cast<int>(r.stop) << " " << r.elapsed << " "
+              << row.jacobian.has_value() << "\n";
+  }
+}
+~~~
+
+For batches initialize Kokkos and construct a TraceSession as for legacy
+beams. A resolved CameraSequence camera needs the original global frame
+index. Set `EventRequest::policy`, a batch number and the complete ordered
+`samples` with explicit IDs. Set `request.key` once with
+`beam_cache_key(session.event_metadata(request.policy))`. Pass the request
+to `session.trace_events(request, rank, ranks)`. Returned rows start at
+`first` in the request. Each rank receives the quotient in request order,
+plus one on the first remainder ranks. The session checks the live key
+even for empty ranks. Only identified analytic scenes are reusable.
+Use new requests for this independent sampling path. Existing calibrated
+refinement plans cannot select it.
+
+The policy inherits session duration, target, tolerances, solver, stencil,
+escape radius and energy threshold. Set limit_energy false to disable the
+threshold. Emission is an optional closed pair of absolute coordinate
+epochs. Trial, query and root limits default to 100000, 1000000 and
+10000000 per independent member. An interrupted trial can leave trials
+above accepted plus rejected. Queries count provider calls and compact
+rate evaluations including launch validation and derivative readout.
+Probes are included in queries. A missing side can trigger one ordinary
+restart using only remaining work. Root units count step checks, isolation
+nodes and bisections. There is no shared rank budget.
+
+Python supplies HDF5 persistence for the same C++ results. This example
+prints stop, elapsed time and derivative reason. For separate jobs use
+`write_request(path, req)` once and `read_request(path, s, p)` on each
+rank. Submit the unchanged plan with rank and ranks to execute. Write a
+fresh path per rank, including empty parts.
+
+~~~py
+from tempfile import TemporaryDirectory
+from pathlib import Path
+
+import spectre.RayTracer as rt
+from spectre.RayTracer import ReadEvents as ev
+
+rt.initialize(num_threads=1)
+cam = rt.Camera(position=[0., 0., 0.], focus=[1., 0., 0.], up=[0., 0., 1.],
+                projection=rt.PerspectiveProjection([60., 60.]),
+                resolution=[3, 3], center_rays=True, start_time=0.,
+                interval=0., num_frames=1, integration_time=4.)
+s = rt.TraceSession(rt.Minkowski(), cam, 2., max_redshift=-1.)
+p = rt.EventPolicy()
+p.method = rt.EventMethod.Tangent
+with TemporaryDirectory() as tmp:
+    for enabled in (True, False):
+        p.limit_energy = enabled
+        req = ev.plan(s, p, [[4, 7, 0., 0.]])
+        path = Path(tmp) / f"rank-{enabled}.h5"
+        ev.write_events(path, ev.execute(s, p, req))
+        d = ev.read_events([path], req.key).arrays
+        print(d["Stop"][0, 0], d["Elapsed"][0, 0], d["Reason"][0])
+~~~
+
+#### PhotonEvents schema 1
+
+The standalone ReadEvents module also works alongside ReadBeams on the
+Python search path with only h5py and NumPy. PhotonRequest stores Version,
+Key, Batch, Digest and the ordered Manifest. PhotonEvents adds Rank, Ranks,
+Scene attributes and Rows. Each manifest row is parent, sample ID, right
+and down offsets in pixels. Indices and counters are exact integers below
+2^53. The key uses the sorted scene entries, 17 significant digits and
+the policy version. Presence of MaxRedshift enables the cutoff. EmitFirst
+and EmitLast occur together. The digest covers the key, partition, batch,
+manifest and named arrays for accidental corruption detection. Use
+`read_events(paths, expected_key)` for complete batches. Pass requests in
+batch order as the third argument to check every manifest. Rows concatenate
+by batch then request order. Inspect batches for the original counts.
+Use `lookup(samples, key)` for exact ID and offset joins. Use `work()`
+for sample and batch totals. Legacy beam files use a separate group.
+
+All row datasets are binary64. The leading dimension is local sample.
+An absent floating field is all NaN. Row fields are Direction (3), Axes
+(2 by 3) in right, forward, up components, PixelJacobian (2 by 2),
+Reason, Jacobian (2 by 3), SphereColumns (2 by 7) and TimeColumns (2).
+The angular axis comes first. Only Reason 0 supplies Jacobian. The last
+two fields require a valid tangent solve. At a regular source the fixed
+time variation Z with position X becomes Z plus the coordinate-time RHS
+times dt, with dt = -(x dot X)/(x dot dx/dt). Differentiate the normalized
+negative momentum after that projection. The angular determinant is the
+sky direction dotted into the cross product of Jacobian rows. Multiply by
+the determinant of PixelJacobian for pixel parity. No derivative certifies
+a whole pixel.
+
+Other fields have a second dimension of one for Ray and Tangent or five
+for Fan in center, +1, -1, +2, -2 order. Fan offsets normalize direction
+plus or minus spacing times a rest axis. Each launch has its own solve.
+Reject a second difference above 0.1 times the first difference plus
+1e-14. Member fields are as follows.
+
+- Launch, Event and Safe have seven components in photon order. Energy
+  is the Eulerian launch energy in camera frequency units. Sky (3) is
+  normalized negative covariant momentum at a source. Check its finiteness
+  and quality separately from the presence of Event.
+- Searched (2), EventEpoch, SafeEpoch and DiagnosticEpoch use absolute
+  coordinate time. Elapsed and Uncertainty are intervals. Dense uncertainty
+  excludes global trajectory error. A diagnostic can come from readout.
+- Outward, Grazing, Ambiguous, AtSource, AtEnergy, AtEscape, AtSupportEnd,
+  AtTimeLimit and Boundary are binary. Boundary withholds derivatives at
+  launch, coincident limits and active emission or duration edges.
+- Attempts, Trials, Accepted, Rejected, Queries, Probes and RootWork count
+  work. Attempts zero means unlaunched, overriding the failed placeholder.
+- Stop codes 0 through 11 are Source, EnergyLimit, EscapeRadius, TimeLimit,
+  SupportEnd, TrialLimit, QueryLimit, RootLimit, Unavailable, InvalidData,
+  Failed and Ambiguous. Only the first five can have events. EmptySupport
+  has no event. Safe is absent before launch validation.
+- Visibility codes 0 through 2 are Reached, Excluded and Unknown. Evidence
+  codes 0 through 3 are Crossing, EmptySupport, SearchedSupport and
+  Incomplete. Assessment codes in that order are Crossing, ModelAbsent,
+  NumericalMiss and Incomplete.
+- Row Reason codes 0 through 11 are Valid, NotRequested, Pole, Missing,
+  Grazing, Boundary, SideFailure, ReadoutFailure, IllConditioned, Mixed,
+  NotSmooth and Ambiguous. Check each member even when Reason is nonzero.
+
 ### A supplied observer at one event
 
 Use an ObserverState to pass a single event from an external calculation.

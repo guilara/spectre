@@ -10,11 +10,14 @@ spectre_python_add_module(
   Bindings.cpp
   Diffuse.cpp
   Diffuse.hpp
+  Events.cpp
+  Events.hpp
   Screen.cpp
   Screen.hpp
   PYTHON_FILES
   __init__.py
   ReadBeams.py
+  ReadEvents.py
 )
 
 spectre_python_link_libraries(

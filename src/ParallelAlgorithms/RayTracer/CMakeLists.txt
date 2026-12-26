@@ -19,6 +19,8 @@ spectre_target_sources(
   DiffuseSession.cpp
   KerrSolver.cpp
   IntegrateRay.cpp
+  EventTrace.cpp
+  PhotonEvents.cpp
   LightBeams.cpp
   RayTracer.cpp
   ReferenceBeams.cpp
@@ -55,6 +57,8 @@ spectre_target_headers(
   DiffuseSession.hpp
   KerrSolver.hpp
   IntegrateRay.hpp
+  EventTrace.hpp
+  PhotonEvents.hpp
   LightBeams.hpp
   OdeControl.hpp
   RayTracer.hpp

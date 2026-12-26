@@ -23,6 +23,7 @@
 #include "ParallelAlgorithms/RayTracer/KerrSolver.hpp"
 #include "ParallelAlgorithms/RayTracer/LightBeams.hpp"
 #include "ParallelAlgorithms/RayTracer/Python/Diffuse.hpp"
+#include "ParallelAlgorithms/RayTracer/Python/Events.hpp"
 #include "ParallelAlgorithms/RayTracer/Python/Screen.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/CameraSequence.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/Factory.hpp"
@@ -1318,6 +1319,7 @@ PYBIND11_MODULE(_Pybindings, m) {  // NOLINT
       "and the baseline files, then trace the requested samples of this rank "
       "as the request's batch. Returns (arrays, metadata) like "
       "'trace_beams'.");
+  bind_events(m);
   m.def("reconstruct_c8", &screen::reconstruct_c8, py::arg("model"),
         py::arg("identity"), py::arg("first_row"), py::arg("count"),
         py::arg("threads") = 1, py::call_guard<py::gil_scoped_release>(),

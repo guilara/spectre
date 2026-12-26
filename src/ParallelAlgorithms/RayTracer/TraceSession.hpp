@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "ParallelAlgorithms/RayTracer/EventTrace.hpp"
 #include "ParallelAlgorithms/RayTracer/IntegrateRay.hpp"
 #include "ParallelAlgorithms/RayTracer/ReferenceRays.hpp"
 #include "ParallelAlgorithms/RayTracer/TraceBeams.hpp"
@@ -55,6 +56,10 @@ class TraceSession {
                const LightBeamOptions& beam_options);
 
   /// Return owned ordinary results. Submit sequentially on the host.
+  BeamMetadata event_metadata(const EventPolicy& policy) const;
+  EventBatch trace_events(const EventRequest& request, size_t rank = 0,
+                          size_t ranks = 1);
+
   RayBatch trace_rays(const std::vector<BeamSample>& samples);
   /// Return a new host table. Check beam validity before using derivatives.
   BeamTable trace_beams(const std::vector<BeamSample>& samples);

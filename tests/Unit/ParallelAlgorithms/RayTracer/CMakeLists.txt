@@ -15,6 +15,8 @@ set(LIBRARY_SOURCES
   Test_DiffuseSession.cpp
   Test_KerrSolver.cpp
   Test_IntegrateRay.cpp
+  Test_EventTrace.cpp
+  Test_PhotonEvents.cpp
   Test_LightBeams.cpp
   Test_OdeControl.cpp
   Test_RayTracer.cpp
