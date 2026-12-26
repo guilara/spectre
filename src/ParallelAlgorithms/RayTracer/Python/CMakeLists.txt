@@ -18,6 +18,7 @@ spectre_python_add_module(
   __init__.py
   ReadBeams.py
   ReadEvents.py
+  SourcePatch.py
 )
 
 spectre_python_link_libraries(

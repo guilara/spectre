@@ -82,3 +82,10 @@ spectre_add_python_bindings_test(
   "Unit;Python"
   PyRayTracer
   TIMEOUT 30)
+
+spectre_add_python_bindings_test(
+  "Unit.RayTracer.Python.SourcePatch"
+  Test_SourcePatch.py
+  "Unit;Python"
+  PyRayTracer
+  TIMEOUT 30)

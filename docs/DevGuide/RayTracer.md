@@ -437,6 +437,85 @@ Reject a second difference above 0.1 times the first difference plus
   Grazing, Boundary, SideFailure, ReadoutFailure, IllConditioned, Mixed,
   NotSmooth and Ambiguous. Check each member even when Reason is nonzero.
 
+### Source-aware diffuse patches
+
+Use `SourcePatch` for small **uncalibrated** centered perspective patches
+with square pixels. Supplied frames and resolved sequence frames are
+supported. Pass the global frame to the session for a resolved sequence.
+This interface gives no eligibility for calibrated screen reconstruction.
+The default directly integrates C8 points. It never retries.
+
+~~~python
+import spectre.RayTracer as rt
+from spectre.RayTracer import ReadEvents as ev
+from spectre.RayTracer import SourcePatch as sp
+
+rt.initialize(num_threads=1)
+camera = rt.Camera(
+    [0., 0., 0.], [1., 0., 0.], [0., 0., 1.],
+    rt.PerspectiveProjection([60., 60.]), [1, 1],
+    True, 3., 0., 1, 4.,
+)
+session = rt.TraceSession(rt.Minkowski(), camera, 1.)
+policy = rt.EventPolicy()
+patch = sp.plan(session, policy, [(0, 0)])
+table = ev.execute(session, policy, patch.request)
+pixel = sp.render(patch, table)[0, 0]
+assert pixel["known"][0] == pixel["flux"][0] == pixel["omega"]
+~~~
+
+Pass a parallel Boolean `mask` to plan. Only active pixels are returned.
+The radius-two disk includes halo cells outside the target set. Each
+cell contributes up to eight shared C8 samples, weighted by exp(−r²)
+in pixel coordinates. Use `ev.write_events` and `ev.read_events` with
+the original key and request list to replay complete ranks. The patch
+retains its mask and ordered targets. Reuse it for replay.
+
+For a Tangent or Fan policy, `reconstruct=True` selects one fixed
+cell-center owner per cell. Supply `fallback` as an explicit list of
+C8 keys for direct evaluations instead, under the same policy. The
+displaced estimate normalizes the central sky plus the pixel offset
+times PixelJacobian transposed times Jacobian. It requires a valid
+derivative and a regular center. Every estimate carries geometric
+uncertainty. An absent or missed owner leaves displaced nodes incomplete.
+A flagged direct crossing can provide light at that exact node.
+
+Each pixel contains `frame`, `epoch`, `key`, and parallel lists.
+Each `records` item gives the target and owner (parent, ID, right,
+down), route and raw event arrays. Treat shared owner records as
+read-only. Each `masks` item gives normalized weight, target assessment,
+usable crossing, geometric uncertainty and missing photometry.
+The four `assessment` fractions follow ReadEvents order. Independently,
+`partition` gives usable, established zero and unresolved fractions.
+Only direct EmptySupport establishes zero. A searched exclusion is a
+numerical miss. Use the raw owner flags to distinguish stop causes.
+
+The eight linear diffuse_skies channels have unit upper bounds. No
+redshift or other intensity transfer is applied. Divide weighted light
+by **all** kernel weight and multiply by C8 pixel solid angle to obtain
+`known`. Add solid angle times unresolved fraction to obtain `upper`.
+These are conditional discrete bounds assuming accepted contributions
+are correct. They exclude integration, reconstruction and quadrature
+error and do not apply to stars. Incomplete `flux` is NaN unless the
+caller explicitly requests `preview_zero=True`, which returns the known
+part for display. Inspect both masks and bounds even in preview mode.
+
+The C++ kernel accepts validated owner evidence. Supply right and down
+derivative vectors only for a valid differential. Direct nodes use
+zero displacement.
+
+~~~cpp
+#include "ParallelAlgorithms/RayTracer/SourceFilter.hpp"
+
+auto white_example() {
+  using namespace ray_tracing;
+  const screen::SourceNode node{1., SourceEvidence::Crossing,
+                                PhotonStop::Source, false, {},
+                                {{1., 0., 0.}}, {}};
+  return screen::filter_sources(.5, std::array{node}).flux[0]; // 0.5
+}
+~~~
+
 ### A supplied observer at one event
 
 Use an ObserverState to pass a single event from an external calculation.

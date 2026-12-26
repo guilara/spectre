@@ -16,6 +16,7 @@ spectre_target_sources(
   BeamReconstruction.cpp
   BeamRequest.cpp
   DiffuseFilter.cpp
+  SourceFilter.cpp
   DiffuseSession.cpp
   KerrSolver.cpp
   IntegrateRay.cpp
@@ -39,6 +40,7 @@ spectre_target_sources(
 set_property(SOURCE
   BeamReconstruction.cpp
   DiffuseFilter.cpp
+  SourceFilter.cpp
   DiffuseSession.cpp
   ScreenMesh.cpp
   ScreenPolicy.cpp
@@ -54,6 +56,7 @@ spectre_target_headers(
   BeamReconstruction.hpp
   BeamRequest.hpp
   DiffuseFilter.hpp
+  SourceFilter.hpp
   DiffuseSession.hpp
   KerrSolver.hpp
   IntegrateRay.hpp

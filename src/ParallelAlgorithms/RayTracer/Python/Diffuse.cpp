@@ -8,6 +8,7 @@
 #include <pybind11/stl.h>
 
 #include "ParallelAlgorithms/RayTracer/DiffuseFilter.hpp"
+#include "ParallelAlgorithms/RayTracer/SourceFilter.hpp"
 
 namespace ray_tracing {
 namespace py = pybind11;
@@ -71,6 +72,47 @@ py::dict filter(const DirectionId& id, const std::array<size_t, 4>& tile,
 }  // namespace
 void bind_diffuse(py::module_& m) {
   using namespace screen;
+  m.def("_source_nodes", [](const C8& grid, size_t x, size_t y) {
+    const double omega = grid.solid_angle(x, y);
+    if (grid.panorama)
+      throw py::value_error("Expected perspective grid");
+    py::list nodes;
+    for (size_t j = y - std::min(y, size_t{2});
+         j < std::min(grid.height, y + 3); ++j) {
+      for (size_t i = x - std::min(x, size_t{2});
+           i < std::min(grid.width, x + 3); ++i) {
+        const auto parent = j * grid.width + i;
+        for (size_t k = 8 * parent; k < 8 * parent + 8; ++k) {
+          const auto p = grid.position(k);
+          const double w = gaussian_weight(p[0] - (x + .5), p[1] - (y + .5));
+          if (w > 0.)
+            nodes.append(
+                py::make_tuple(parent, k, p[0] - (i + .5), p[1] - (j + .5), w));
+        }
+      }
+    }
+    return py::make_tuple(omega, nodes);
+  });
+  using Input =
+      std::tuple<double, int, int, bool, Point, Vector, std::optional<Basis>>;
+  m.def("_filter_sources", [](double omega, const std::vector<Input>& input,
+                              bool preview_zero) {
+    std::vector<SourceNode> nodes;
+    for (const auto& [weight, evidence, stop, flagged, delta, n, d] : input) {
+      nodes.push_back({weight, static_cast<SourceEvidence>(evidence),
+                       static_cast<PhotonStop>(stop), flagged, delta, n, d});
+    }
+    const auto pixel = filter_sources(omega, nodes, preview_zero);
+    py::list masks;
+    for (const auto& a : pixel.nodes) {
+      masks.append(py::make_tuple(a.fraction, static_cast<int>(a.evidence),
+                                  a.usable, a.uncertain, a.missing));
+    }
+    return py::dict(
+        py::arg("known") = pixel.known, py::arg("upper") = pixel.upper,
+        py::arg("flux") = pixel.flux, py::arg("assessment") = pixel.assessment,
+        py::arg("partition") = pixel.partition, py::arg("masks") = masks);
+  });
   py::class_<C8>(m, "C8",
                  "Positional width, height, panorama and focal length in image "
                  "widths. Eight samples per pixel.")

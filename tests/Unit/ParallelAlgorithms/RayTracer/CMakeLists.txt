@@ -12,6 +12,7 @@ set(LIBRARY_SOURCES
   Test_BeamRegression.cpp
   Test_BeamRequest.cpp
   Test_DiffuseFilter.cpp
+  Test_SourceFilter.cpp
   Test_DiffuseSession.cpp
   Test_KerrSolver.cpp
   Test_IntegrateRay.cpp
