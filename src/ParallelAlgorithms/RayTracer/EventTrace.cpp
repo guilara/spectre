@@ -123,7 +123,7 @@ EventSample trace_event_sample(const BackgroundSpacetime& background,
     }
     RayTracer_detail::evolve_member(member, row, background, camera.time(),
                                     camera.integration_time(), opt, trace, beam,
-                                    columns);
+                                    columns, policy.restart_center);
   }
   if (policy.method == EventMethod::Ray ||
       row.reason == DerivativeReason::SideFailure)
@@ -168,6 +168,8 @@ BeamMetadata TraceSession::event_metadata(const EventPolicy& policy) const {
                                                              : "Fan";
   if (policy.method == EventMethod::Fan)
     n["FanSpacing"] = policy.spacing;
+  if (policy.method == EventMethod::Tangent and not policy.restart_center)
+    n["RestartCenter"] = 0.;
   if (!opt.energy_limit)
     n.erase("MaxRedshift");
   if (opt.emission) {

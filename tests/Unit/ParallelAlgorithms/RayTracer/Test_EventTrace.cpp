@@ -101,6 +101,13 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.EventTrace",
   CHECK(m.sky);
   CHECK_FALSE(recovered.jacobian);
   CHECK(recovered.reason == DerivativeReason::SideFailure);
+  p.restart_center = false;
+  const auto single = run();
+  CHECK(single.reason == DerivativeReason::SideFailure);
+  CHECK(single.members.front().attempts == 1);
+  CHECK(single.members.front().result.stop == PhotonStop::Failed);
+  CHECK(single.members.front().result.evidence == SourceEvidence::Incomplete);
+  p.restart_center = true;
   p.max_queries = m.result.queries - 1;
   auto failed = run();
   CHECK(failed.members.front().result.stop == PhotonStop::QueryLimit);

@@ -89,3 +89,16 @@ spectre_add_python_bindings_test(
   "Unit;Python"
   PyRayTracer
   TIMEOUT 30)
+spectre_add_python_bindings_test(
+  "Unit.RayTracer.Python.SphericalFilter"
+  Test_SphericalFilter.py
+  "Unit;Python"
+  PyRayTracer
+  TIMEOUT 15)
+
+spectre_add_python_bindings_test(
+  "Unit.RayTracer.Python.SphericalCorrection"
+  Test_SphericalCorrection.py
+  "Unit;Python"
+  PyRayTracer
+  TIMEOUT 15)

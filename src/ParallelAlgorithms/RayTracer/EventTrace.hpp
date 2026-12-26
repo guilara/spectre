@@ -46,6 +46,8 @@ struct EventPolicy {
   size_t max_trials = 100000;
   size_t max_queries = 1000000;
   size_t max_root_work = 10000000;
+  /// Keep derivative failures as incomplete without tracing a second center.
+  bool restart_center = true;
 };
 
 struct EventMember {
@@ -97,6 +99,7 @@ void evolve_member(EventMember& member, EventSample& sample,
                    const BackgroundSpacetime& background, double epoch,
                    double duration, const PhotonOptions& settings,
                    const TraceOptions& options, const LightBeamOptions& beam,
-                   const std::optional<std::array<PhotonState, 2>>& columns);
+                   const std::optional<std::array<PhotonState, 2>>& columns,
+                   bool restart_center = true);
 }  // namespace RayTracer_detail
 }  // namespace ray_tracing

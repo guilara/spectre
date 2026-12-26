@@ -862,6 +862,54 @@ and docs/DiffuseFiltering.md for face ordering, C8 keys, row halos and
 filter outputs. Diffuse acceptance gives no guarantee of parity, point
 source magnification, critical curve completeness or filter convergence.
 
+### Uncalibrated full-sphere diffuse filter
+
+For a supplied observer, use a centered spherical camera with angular extent
+360 by 180 degrees, even width at least four and height at least two. This
+opt-in path is separate from calibrated patches. Validate the layout before
+tracing. This example traces one frame for the specified session and grid.
+
+```python
+import spectre.RayTracer as rt
+from spectre.RayTracer import ReadEvents as ev
+from spectre.RayTracer import SphericalFilter as sf
+
+policy = rt.EventPolicy()
+policy.method = rt.EventMethod.Tangent
+policy.restart_center = False
+meta, key = rt.event_metadata(session, policy)
+sf.layout(meta)
+samples = [(p, p, 0.0, 0.0) for p in range(width * height)]
+request = ev.plan(session, policy, samples)
+table = ev.execute(session, policy, request)
+grid, nodes = sf.reconstruct(table, (sf.VERSION, key))
+light = sf.render(grid, nodes, 0, width * height)
+```
+
+For offline use, merge the ordered batches with `ev.read_events` and keep
+the expected scene key and filter version with the frame. Disabling the
+default center restart records a derivative-side failure as incomplete
+and adds `RestartCenter=0` to the tangent request identity. This option
+does not select the backend or prevent stencil evaluations.
+
+Each row of `nodes` holds the launch direction, predicted inertial sky
+direction and unreduced excursion. Keep rows in canonical C8 order, eight
+per pixel. Use only the matching grid and frame. The spherical logarithm
+projects into the event's angular axes in radians. The predictor normalizes
+the central direction plus its first variation. Periodic and reflected
+halos reuse these embedded directions. A radius-two Gaussian in output
+pixels uses the spherical Jacobian at each occurrence. Exact target pixel
+area converts means to flux. This footprint is anisotropic near the poles.
+
+The final two arguments to `render` specify a contiguous output range.
+For repeated tiles or custom skies, precompute node channels once and use
+`grid.average(first, count, channels)` with all physical rows present.
+Include an unresolved indicator and zero-fill unknown light before this
+sum. In `render`, `preview_zero` is the known contribution to the mean.
+The strict mean is NaN for any unresolved weight. Flux bounds assume
+unit-bounded channels and correct inherited light. They cannot diagnose
+wrong visibility, inaccurate directions or insufficient quadrature.
+
 ## Python packages and dependencies
 
 The default installation includes both production and research code.

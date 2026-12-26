@@ -8,6 +8,7 @@
 #include <pybind11/stl.h>
 
 #include "ParallelAlgorithms/RayTracer/DiffuseFilter.hpp"
+#include "ParallelAlgorithms/RayTracer/Python/Spherical.hpp"
 #include "ParallelAlgorithms/RayTracer/SourceFilter.hpp"
 
 namespace ray_tracing {
@@ -71,6 +72,7 @@ py::dict filter(const DirectionId& id, const std::array<size_t, 4>& tile,
 }
 }  // namespace
 void bind_diffuse(py::module_& m) {
+  bind_spherical(m);
   using namespace screen;
   m.def("_source_nodes", [](const C8& grid, size_t x, size_t y) {
     const double omega = grid.solid_angle(x, y);

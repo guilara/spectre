@@ -10,6 +10,8 @@ spectre_python_add_module(
   Bindings.cpp
   Diffuse.cpp
   Diffuse.hpp
+  Spherical.cpp
+  Spherical.hpp
   Events.cpp
   Events.hpp
   Screen.cpp
@@ -19,6 +21,8 @@ spectre_python_add_module(
   ReadBeams.py
   ReadEvents.py
   SourcePatch.py
+  SphericalCorrection.py
+  SphericalFilter.py
 )
 
 spectre_python_link_libraries(

@@ -70,6 +70,7 @@ void bind_events(py::module_& m) {
   py::class_<EventPolicy>(m, "EventPolicy")
       .def(py::init<>())
       .def_readwrite("method", &EventPolicy::method)
+      .def_readwrite("restart_center", &EventPolicy::restart_center)
       .def_readwrite("emission", &EventPolicy::emission)
       .def_readwrite("limit_energy", &EventPolicy::limit_energy)
       .def_readwrite("spacing", &EventPolicy::spacing)

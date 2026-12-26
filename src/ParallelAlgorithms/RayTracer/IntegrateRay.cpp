@@ -871,7 +871,8 @@ void RayTracer_detail::evolve_member(
     const BackgroundSpacetime& background, double epoch, double duration,
     const PhotonOptions& options, const TraceOptions& controls,
     const LightBeamOptions& beam,
-    const std::optional<std::array<PhotonState, 2>>& columns) {
+    const std::optional<std::array<PhotonState, 2>>& columns,
+    bool restart_center) {
   const ScopedFpeState no_traps(false);
   const double end = epoch - duration;
   auto& result = member.result;
@@ -919,6 +920,12 @@ void RayTracer_detail::evolve_member(
     result.event = result.safe;
   } catch (const BeamSideUnavailable&) {
     sample.reason = DerivativeReason::SideFailure;
+    if (not restart_center) {
+      result.stop = PhotonStop::Failed;
+      result.searched[1] = result.safe ? result.safe->epoch : epoch;
+      result.elapsed = epoch - result.searched[1];
+      return;
+    }
     auto previous = result;
     result = PhotonResult{};
     result.trials = previous.trials;

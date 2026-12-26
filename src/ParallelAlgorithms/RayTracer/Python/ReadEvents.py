@@ -295,7 +295,12 @@ def validate(table):
     _check(reason <= Reason.Ambiguous)
     _check(d["Attempts"] <= (2 if method == "Tangent" else 1))
     _check((d["Attempts"] == 0) == pole[:, None])
-    _check((d["Attempts"] == 2) == (reason == 6)[:, None])
+    if "RestartCenter" in meta:
+        _check(method == "Tangent" and meta["RestartCenter"] == 0)
+        _check(d["Attempts"] <= 1)
+        _check(d["Stop"][reason == Reason.SideFailure] == Stop.Failed)
+    else:
+        _check((d["Attempts"] == 2) == (reason == 6)[:, None])
     for field in ("Trials", "RootWork", "Queries"):
         _check(d[field] <= meta["Max" + field])
     _check(d["Probes"] <= d["Queries"])
