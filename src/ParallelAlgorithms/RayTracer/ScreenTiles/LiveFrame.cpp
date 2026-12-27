@@ -92,7 +92,8 @@ FramePlan FramePlan::read(const Config& c) {
   return parse(c, text);
 }
 bool LiveFrame::selected(size_t q) const {
-  return ((mask.at(q / 64) >> (q % 64)) & 1UL) != 0;
+  require(mask.has_value());
+  return mask->selected(q);
 }
 void LiveFrame::authorize(const Message& msg, size_t tile) {
   require(pending.empty() && cursor == 0 && msg.data.empty() &&
@@ -115,16 +116,9 @@ void LiveFrame::authorize(const Message& msg, size_t tile) {
         pending.push_back(p);
     }
   } else {
-    // Each of 512 bitmap records describes 512 consecutive physical samples.
     require(msg.kind == Kind::Rays && records.size() == plan.side * plan.side &&
-            mask.empty() && msg.count == 512 && msg.ids.size() == 4096 &&
-            std::accumulate(msg.ids.begin(), msg.ids.end(), basis, update) ==
-                plan.mask);
-    size_t total = 0;
-    for (auto word : msg.ids)
-      total += static_cast<size_t>(std::popcount(word));
-    require(total == plan.count);
-    mask = msg.ids;
+            mask && msg.ids.empty() && msg.decisions.empty() && !msg.count);
+    pending.reserve(mask->count());
     for (auto p : layout.pixels(tile))
       for (size_t q = 8 * p; q < 8 * p + 8; ++q)
         if (selected(q))

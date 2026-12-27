@@ -42,7 +42,8 @@ enum class Kind {
   Scores,
   More,
   Rays,
-  Correct
+  Correct,
+  Install
 };
 enum class Stream { Boundary, Forward, Reverse, Direct };
 struct Totals {
@@ -68,6 +69,8 @@ struct Message {
   Ids ids{};
   std::vector<double> data{};
   Totals totals{};
+  std::vector<uint8_t> decisions{};
+  uint64_t checksum = 0;
   void pup(PUP::er& p);
   size_t bytes() const;
 };

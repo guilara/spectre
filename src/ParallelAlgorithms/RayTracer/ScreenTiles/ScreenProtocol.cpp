@@ -104,6 +104,21 @@ Center unpack(const double* v) {
           {vec(14), vec(17)},
           static_cast<DerivativeReason>(static_cast<int>(v[20]))};
 }
+// Bind a sparse terminal stream to the complete, ordered subscription.
+uint64_t reply_checksum(const Message& msg) {
+  uint64_t hash = mix(msg.config.frame);
+  for (auto x :
+       {msg.generation, msg.source, msg.destination, msg.ordinal, msg.count})
+    hash = mix(hash ^ x);
+  for (auto q : msg.ids)
+    hash = mix(hash ^ q);
+  for (auto b : msg.decisions)
+    hash = mix(hash ^ b);
+  for (auto v : msg.data)
+    hash = mix(hash ^ bits(v));
+  return hash;
+}
+
 void serve(const Partition& l, const TileState& state, Message& msg,
            const Provider& provider) {
   check(msg.ids.size() == msg.count && msg.count <= msg.config.chunk &&
@@ -112,7 +127,13 @@ void serve(const Partition& l, const TileState& state, Message& msg,
             std::adjacent_find(msg.ids.begin(), msg.ids.end()) == msg.ids.end(),
         "Malformed screen request");
   msg.data.reserve(stride(msg.stream) * msg.count);
-  for (auto k : msg.ids) {
+  const bool direct = state.live && msg.stream == Stream::Direct;
+  if (direct) {
+    check(state.next == Kind::Correct || state.next == Kind::Release);
+    msg.decisions.resize((msg.count + 7) / 8);
+  }
+  for (size_t j = 0; j < msg.ids.size(); ++j) {
+    const auto k = msg.ids[j];
     check((msg.stream == Stream::Direct ? l.sample_owner(k) : l.owner(k)) ==
               msg.destination,
           "Wrong screen owner");
@@ -123,6 +144,11 @@ void serve(const Partition& l, const TileState& state, Message& msg,
       msg.data.push_back(state.values.at(2 * i));
       msg.data.push_back(state.values.at(2 * i + 1));
     } else if (state.live) {
+      if (direct) {
+        if (!state.live->selected(k))
+          continue;
+        msg.decisions[j / 8] |= static_cast<uint8_t>(1U << (j % 8));
+      }
       const auto& row = state.live->payload(k, msg.stream);
       msg.data.insert(msg.data.end(), row.begin(),
                       row.begin() + static_cast<ptrdiff_t>(stride(msg.stream)));
@@ -147,6 +173,8 @@ void serve(const Partition& l, const TileState& state, Message& msg,
   msg.kind = Kind::Reply;
   std::swap(msg.source, msg.destination);
   msg.idle = !state.work;
+  if (direct)
+    msg.checksum = reply_checksum(msg);
 }
 }  // namespace
 void Config::pup(PUP::er& p) {
@@ -204,10 +232,34 @@ void Message::pup(PUP::er& p) {
   p | node;
   p | idle;
   p | service;
-  p | ids;
-  p | data;
+  if (kind == Kind::Install) {
+    check(ids.empty() && data.empty());
+  } else {
+    p | ids;
+    p | data;
+  }
   if (kind == Kind::Done)
     p | totals;
+  if (kind == Kind::Install ||
+      (kind == Kind::Reply && config.mode >= 4 && stream == Stream::Direct)) {
+    size_t n = decisions.size();
+    p | n;
+    if (kind == Kind::Install) {
+      check(config.mode >= 4 && config.width == 256 && config.height == 128 &&
+            config.side <= 128 &&
+            n == OwnerMask::payload_size(
+                     Partition(config.width, config.height, config.side),
+                     destination));
+    } else {
+      check(count <= 512 && n == (count + 7) / 8);
+    }
+    decisions.resize(n);
+    if (n)
+      p(decisions.data(), n);
+    p | checksum;
+  } else if (kind == Kind::Done &&
+             ordinal == static_cast<size_t>(Kind::Install))
+    p | checksum;
 }
 size_t Message::bytes() const {
   PUP::sizer p;
@@ -269,6 +321,13 @@ size_t Config::validate(size_t workers) const {
              (l.count() - active) * (slot / 2 + 1048576) + 67108864;
     check(capacity <= 2147483648UL);
   }
+  if (mode >= 4) {
+    // Retained decisions, in-flight install copies and one sparse direct
+    // subscription per active destination (including receipt indices).
+    budget +=
+        l.cells() + std::min(workers, l.count()) *
+                        (3 * side * side + 128 * 8 * (side + 4) * (side + 4));
+  }
   check(capacity >= budget,
         "ScreenTiles capacity insufficient for slots and boundary strips");
   return budget;
@@ -303,6 +362,7 @@ struct Workspace {
   size_t tile;
   double start = now();
   double issued = 0.;
+  size_t request_bytes = 0;
   Totals stats{};
   Stencil stencil;
   Ids keys{}, halo{};
@@ -356,16 +416,29 @@ struct Workspace {
                 node};
     msg.ids = r.keys;
     stats.request_buffers += !msg.ids.empty();
-    stats.bytes[static_cast<size_t>(stream)] += msg.bytes();
+    request_bytes = msg.bytes();
+    stats.bytes[static_cast<size_t>(stream)] += request_bytes;
     issued = now();
     return msg;
   }
   bool receive(const Message& msg, int pe, int node) {
     const auto& r = current(msg.config);
+    const bool sparse = stream == Stream::Direct && msg.config.mode >= 4;
+    size_t selected = msg.count;
+    if (sparse) {
+      check(msg.count == r.keys.size() &&
+            msg.decisions.size() == (msg.count + 7) / 8 &&
+            msg.checksum == reply_checksum(msg));
+      if (msg.count % 8)
+        check((msg.decisions.back() >> (msg.count % 8)) == 0);
+      selected = 0;
+      for (auto b : msg.decisions)
+        selected += static_cast<size_t>(std::popcount(b));
+    }
     check(msg.kind == Kind::Reply && msg.stream == stream &&
               msg.source == r.route.source && msg.ordinal == r.route.chunk &&
               msg.ids == r.keys && msg.count == r.keys.size() &&
-              msg.data.size() == stride(stream) * msg.count,
+              msg.data.size() == stride(stream) * selected,
           "Unexpected or duplicate screen reply");
     const size_t i = static_cast<size_t>(stream);
     stats.packets[i]++;
@@ -373,7 +446,7 @@ struct Workspace {
       std::printf("RECEIPT,%zu,%zu,%zu,%zu,%zu,%zu,%d,%d,%.12g,%.12g,%zu\n",
                   msg.generation, msg.source, tile, i, msg.ordinal, msg.count,
                   msg.pe, pe, now() - issued, msg.service,
-                  2 * msg.bytes() - msg.data.size() * sizeof(double));
+                  request_bytes + msg.bytes());
     stats.service += msg.service;
     stats.bytes[i] += msg.bytes();
     stats.records[i] += msg.count;
@@ -381,8 +454,7 @@ struct Workspace {
       stats.inactive[i] += msg.count;
     if (pe != msg.pe) {
       ++stats.cross_packets[i];
-      stats.cross_bytes[i] +=
-          2 * msg.bytes() - msg.data.size() * sizeof(double);
+      stats.cross_bytes[i] += request_bytes + msg.bytes();
     }
     if (pe != msg.pe && msg.count) {
       if ((msg.config.verify || tile == 0) && stats.remote[i] == 0)
@@ -393,8 +465,29 @@ struct Workspace {
       stats.remote[i] += msg.count;
     }
     size_t j = 0;
-    for (auto key : msg.ids) {
-      const auto offset = index_of(keys, key) * stride(stream);
+    if (sparse) {
+      // Record the exact subscription result, including negative decisions.
+      std::string flags;
+      flags.reserve(2 * msg.decisions.size());
+      for (auto b : msg.decisions) {
+        constexpr char hex[] = "0123456789abcdef";
+        flags.push_back(hex[b >> 4]);
+        flags.push_back(hex[b & 15]);
+      }
+      std::printf("SUBSET,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%s\n",
+                  msg.generation, msg.source, tile, msg.ordinal, selected,
+                  msg.decisions.capacity(), keys.capacity(), values.capacity(),
+                  request_bytes, msg.bytes(), flags.c_str());
+    }
+    for (size_t k = 0; k < msg.count; ++k) {
+      const auto offset = index_of(keys, msg.ids[k]) * stride(stream);
+      if (sparse && !(msg.decisions[k / 8] & (1U << (k % 8)))) {
+        // Outside the assessment enum. Incomplete is a real replacement.
+        values[offset] = -1.;
+        continue;
+      }
+      if (sparse)
+        check(msg.data[j] >= 0.);
       std::copy_n(msg.data.data() + j, stride(stream), values.data() + offset);
       j += stride(stream);
     }
@@ -516,6 +609,8 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
   const auto& ids = stencil.keys();
   std::vector<bool> changed(ids.size());
   for (size_t j = 0; j < keys.size(); ++j) {
+    if (live && values[5 * j] == -1.)
+      continue;
     auto k = index_of(ids, keys[j]);
     changed[k] = true;
     light[k] = replacement(
@@ -540,6 +635,9 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
   const auto r = layout.rectangle(tile);
   check(pixels.size() == r.width * r.height);
   bool traced = false;
+  std::string dirty_pixels;
+  if (live)
+    dirty_pixels.reserve(pixels.size());
   for (size_t i = 0; i < pixels.size(); ++i) {
     auto p = stencil.pixels()[i];
     auto x = p % c.width, y = p / c.width;
@@ -561,6 +659,8 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
     auto pixel = dirty ? stencil.filter(i, light) : pixels[i];
     stats.pixels++;
     stats.dirty += dirty;
+    if (live)
+      dirty_pixels.push_back(dirty ? '1' : '0');
     stats.strict += pixel.unknown == 0.;
     check(std::abs(pixel.preview_zero[0] + pixel.unknown - 1.) < 1.e-12 &&
           pixel.denominator == mixtures[i].denominator);
@@ -614,6 +714,8 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
       }
     }
   }
+  if (live)
+    std::printf("DIRTY,%zu,%zu,%s\n", gen, tile, dirty_pixels.c_str());
   if (c.mode >= 5) {
     const auto before = now();
     file.write(reinterpret_cast<const char*>(buffer.data()),
@@ -633,6 +735,9 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
         "Wrong screen configuration or destination");
   if (c.mode >= 5 && msg.kind == Kind::Prepare)
     std::printf("READY,%zu,%d,%.12f\n", tile, pe, now());
+  check(
+      msg.decisions.empty() || msg.kind == Kind::Install ||
+      (msg.kind == Kind::Reply && msg.stream == Stream::Direct && c.mode >= 4));
   if (c.mode == 3)
     return provider.probe(*this, c, tile, pe, node, std::move(msg));
   if (msg.kind == Kind::Prepare) {
@@ -666,6 +771,28 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
       msg.node = node;
       return msg;
     }
+    if (live && next == Kind::Install) {
+      check(msg.kind == next && msg.source == 0 &&
+            msg.stream == Stream::Direct && !msg.ordinal && msg.data.empty() &&
+            msg.ids.empty() && !live->mask);
+      OwnerMask local(l, tile, std::move(msg.decisions));
+      check(local.count() == msg.count &&
+            local.checksum(c.frame, generation) == msg.checksum);
+      live->mask.emplace(std::move(local));
+      next = Kind::Rays;
+      Message ack{c,
+                  generation,
+                  tile,
+                  0,
+                  static_cast<size_t>(Kind::Install),
+                  msg.count,
+                  Kind::Done,
+                  Stream::Direct,
+                  pe,
+                  node};
+      ack.checksum = msg.checksum;
+      return ack;
+    }
     if (live && (next == Kind::Centers || next == Kind::Rays)) {
       auto& a = *live;
       if (msg.kind == next)
@@ -693,6 +820,7 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
           denied.start = -1.;
           check(provider.replay != nullptr);
           provider.replay(a.replay, tile, id, it->second);
+          check(denied.start == -1. && denied.end == 0.);
         } else
           provider.solve(a.plan, id, generation, tile, pe, it->second);
         check(it->second.state == Record::State::Complete &&
@@ -720,7 +848,8 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
             "zu\n",
             tile, pe, tid.str().c_str(), int(next), a.cursor, a.actions,
             a.started, now(), a.busy, a.longest, a.records.size(),
-            sizeof(Record), a.pending.capacity(), a.mask.capacity());
+            sizeof(Record), a.pending.capacity(),
+            a.mask ? a.mask->bytes().capacity() : size_t{0});
         a.longest = a.busy = 0.;
         a.actions = 0;
       }
@@ -744,7 +873,7 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
             msg.source == 0);
       if (work->sent < work->scores.size())
         return work->send_scores(c, pe, node);
-      next = Kind::Rays;
+      next = Kind::Install;
       return {
           c, generation, tile,           0,  static_cast<size_t>(Kind::Render),
           0, Kind::Done, Stream::Direct, pe, node};
@@ -752,7 +881,8 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
     bool complete = false;
     if (msg.kind == Kind::Reply) {
       check(work != nullptr, "Unsolicited screen reply");
-      if (msg.count && msg.data.empty()) {
+      if (msg.count && msg.data.empty() &&
+          !(live && msg.stream == Stream::Direct)) {
         const auto& pending = work->current(c).route;
         throw std::runtime_error(
             "Missing screen peer " + std::to_string(pending.source) +
@@ -814,11 +944,11 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
     } else {
       if (live && next == Kind::Correct) {
         check(work && msg.kind == next && work->stream == Stream::Reverse);
-        Ids selected;
+        Ids subscriptions;
         for (auto q : work->stencil.keys())
-          if (live->selected(q))
-            selected.push_back(q);
-        work->prepare(c, generation, Stream::Direct, std::move(selected));
+          if (l.sample_owner(q) != tile || live->selected(q))
+            subscriptions.push_back(q);
+        work->prepare(c, generation, Stream::Direct, std::move(subscriptions));
       } else {
         check(msg.kind == next && !work &&
                   (next == Kind::Publish || next == Kind::Render),
@@ -918,6 +1048,11 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
     check(owners[id] == pe && slots[pe] == id &&
           msg.stream ==
               (stage == Kind::Publish ? Stream::Boundary : Stream::Direct));
+    if (stage == Kind::Install)
+      check(ranking && msg.destination == 0 && msg.ids.empty() &&
+            msg.data.empty() && msg.decisions.empty() &&
+            msg.count == results[id].selected &&
+            msg.checksum == results[id].geometry);
     slots[pe] = n;
     const auto& t = msg.totals;
     if (stage == Kind::Render && ranking)
@@ -926,6 +1061,8 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
       auto r = Partition(c.width, c.height, c.side).rectangle(id);
       if (c.mode != 3)
         check(t.pixels == r.width * r.height && t.keys == 8 * t.pixels);
+      if (ranking)
+        check(t.selected == results[id].selected);
       results[id] = t;
     }
     std::printf("TILE,%zu,%zu,%d,%d,%d,%.9g,%.9g,%zu,%zu,%zu,%lx,%lx,%.9g\n",
@@ -980,6 +1117,12 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
       ranking->freeze(generation);
       if (c.mode >= 5)
         std::printf("SORTED,%.12f\n", now());
+      stage = Kind::Install;
+    } else if (stage == Kind::Install) {
+      size_t installed = 0;
+      for (const auto& r : results)
+        installed += r.selected;
+      check(installed == ranking->plan.count);
       stage = Kind::Rays;
     } else if (stage == Kind::Rays)
       stage = Kind::Correct;
@@ -999,10 +1142,22 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
     if (!seen[i] && slots.at(owners[i]) == n) {
       slots[owners[i]] = i;
       out.push_back({c, generation, 0, i, 0, 0, stage});
-      if (stage == Kind::Rays) {
-        out.back().ids = ranking->mask;
-        out.back().count = 512;
-        std::printf("MASK,%zu,%zu,%zu\n", generation, i, out.back().bytes());
+      if (stage == Kind::Install) {
+        const Partition layout(c.width, c.height, c.side);
+        OwnerMask local(layout, i,
+                        OwnerMask::extract(layout, i, ranking->mask));
+        auto& msg_out = out.back();
+        msg_out.stream = Stream::Direct;
+        // Retain only the expected receipt until Correct replaces this
+        // entry with the corresponding final tile statistics.
+        results[i].selected = msg_out.count = local.count();
+        results[i].geometry = msg_out.checksum =
+            local.checksum(c.frame, generation);
+        msg_out.decisions = std::move(local).take();
+        std::printf("MASK,%zu,%zu,%zu,%zu,%zu,%zu,%lu\n", generation, i,
+                    msg_out.bytes(), msg_out.decisions.size(),
+                    msg_out.decisions.capacity(), msg_out.count,
+                    msg_out.checksum);
       }
     }
   return out;

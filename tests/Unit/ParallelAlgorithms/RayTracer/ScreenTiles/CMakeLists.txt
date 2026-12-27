@@ -4,6 +4,7 @@
 set(LIBRARY_SOURCES
   Test_AnalyticLaunch.cpp
   Test_LiveFrame.cpp
+  Test_OwnerMask.cpp
   Test_Replay.cpp
   Test_ScreenProbe.cpp
   Test_ScreenProtocol.cpp

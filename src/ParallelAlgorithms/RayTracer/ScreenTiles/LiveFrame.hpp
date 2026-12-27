@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <tuple>
@@ -13,6 +14,7 @@
 
 #include "ParallelAlgorithms/RayTracer/DiffuseRenderer.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/ObserverState.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/OwnerMask.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenProtocol.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenResults.hpp"
 
@@ -34,7 +36,8 @@ struct LiveFrame {
   FramePlan plan;
   Results records{};
   std::set<std::tuple<Stream, size_t, size_t>> served{};
-  Ids pending{}, mask{};
+  Ids pending{};
+  std::optional<OwnerMask> mask{};
   size_t cursor = 0;
   std::shared_ptr<Replay> replay{};
   size_t actions = 0;

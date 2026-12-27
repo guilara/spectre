@@ -1321,11 +1321,30 @@ continuation, then publish boundary mixtures. Each render destination
 pulls centers and reverse dependencies with one outstanding credit.
 Only the sorter sees all scores. It acknowledges 512 scores at a time,
 checks all four digests and saves the native 64-bit order in
-`order_GENERATION`. Each owner checks 512 bitmap blocks of 512 bits
-before tracing its own selected keys. A separate barrier precedes
-direct pulls. Release follows the final receipt. No service call solves
-a trajectory. Parked stencils and owner data remain resident, so
-admission budgets a slot per tile plus sorter and exchange reserves.
+`order_GENERATION`. The controller keeps one global bitmap. It extracts
+one byte per owned pixel in rectangle row order, with bit j naming
+physical sample 8p+j. Each owner checks the logical destination, frame,
+generation, layout, byte length, population and checksum. All owners,
+including those with no purchases, acknowledge installation before any
+ordinary work starts. Only owned keys may be queried in an OwnerMask.
+
+After the ordinary barrier each destination pulls its selected local
+keys and every distinct nonlocal key in its stencil. A direct reply
+echoes the ordered subscription and packs one decision bit per entry,
+least significant bit first. Only set bits consume five terminal fields.
+A clear bit leaves the prediction intact. A selected incomplete terminal
+replaces it. Even a wholly negative reply must match the outstanding
+credit, flags, payload length and checksum. Missing replies leave the
+credit pending. The owner retains immutable results until all consumers
+drain. Repeated preimages still contribute through every original tap.
+
+Admission includes retained decisions, bounded install copies and
+active subscription buffers in addition to parked stencils, records
+and the central sorter. The MASK log gives wire bytes, payload size,
+capacity, population and checksum. RUN reports decision capacity in
+bytes. SUBSET records the reply bits as hex in byte order. DIRTY lists
+the pixels recomputed in local row order. No service call solves a
+trajectory.
 
 The native double rows in `baseline_GENERATION_ID` contain p, solid
 angle, unknown fraction, eight preview, eight strict and eight flux

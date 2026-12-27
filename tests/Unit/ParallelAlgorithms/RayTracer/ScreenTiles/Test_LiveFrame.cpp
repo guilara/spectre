@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "Framework/TestHelpers.hpp"
+#include "ParallelAlgorithms/RayTracer/EventDispatch.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Diagnostics/Replay.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Diagnostics/ScreenProbe.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/LiveFrame.hpp"
@@ -123,6 +124,9 @@ void check_frame(Config c) {
   size_t chunks = 0;
   bool delayed = false, progress = false;
   size_t batched = 0;
+  ray_tracing::EventDispatch denied(false);
+  denied.start = -1.;
+  size_t installed = 0, empty = 0, returned = 0;
   size_t actions = 0;
   while (!queue.empty()) {
     auto msg = std::move(queue.back());
@@ -135,18 +139,66 @@ void check_frame(Config c) {
       queue.insert(queue.begin(), std::move(msg));
       continue;
     }
+    if (msg.kind == Kind::Install) {
+      CHECK(msg.decisions.size() == 4096);
+      CHECK(msg.ids.empty());
+      msg = serialize_and_deserialize(msg);
+      ++installed;
+    }
+    if (msg.kind == Kind::Rays)
+      CHECK(installed == tiles.size());
+    if (msg.kind == Kind::Reply && msg.stream == Stream::Direct) {
+      msg = serialize_and_deserialize(msg);
+      auto attempt = [&](Message m) {
+        return tiles.at(i).advance(c, i, static_cast<int>(i % 2), 0,
+                                   std::move(m), mock);
+      };
+      auto bad = msg;
+      if (!bad.data.empty()) {
+        returned += msg.data.size() / 5;
+        bad.data.clear();
+        CHECK_THROWS_AS(attempt(bad), std::invalid_argument);
+      } else
+        ++empty;
+      bad = msg;
+      bad.checksum ^= 1;
+      CHECK_THROWS_AS(attempt(bad), std::invalid_argument);
+      bad = msg;
+      bad.kind = Kind::Release;
+      bad.decisions.clear();
+      CHECK_THROWS_AS(attempt(bad), std::invalid_argument);
+      if (!msg.ids.empty()) {
+        bad = msg;
+        bad.decisions[0] ^= 1;
+        CHECK_THROWS_AS(attempt(bad), std::invalid_argument);
+        bad = msg;
+        bad.ids[0] = 262144;
+        CHECK_THROWS_AS(attempt(bad), std::invalid_argument);
+      }
+    }
     auto reply = tiles.at(i).advance(c, i, static_cast<int>(i % 2), 0,
                                      std::move(msg), mock);
     batched += reply.kind == Kind::ContinueBatch;
     if (delayed && !queue.empty() && reply.kind == Kind::Done)
       progress = true;
     if (reply.kind == Kind::Done || reply.kind == Kind::Scores) {
+      if (ctrl.stage == Kind::Install) {
+        reply = serialize_and_deserialize(reply);
+        auto wrong = reply;
+        ++wrong.count;
+        CHECK_THROWS_AS(ctrl.accept(c, wrong, mock.finish),
+                        std::invalid_argument);
+      }
       chunks += reply.kind == Kind::Scores;
       for (auto& next : ctrl.accept(c, reply, mock.finish))
         queue.push_back(std::move(next));
     } else
       queue.push_back(std::move(reply));
   }
+  CHECK(denied.end == 0.);
+  CHECK(empty > 0);
+  CHECK(returned >= 8);
+  CHECK(installed == tiles.size());
   CHECK(delayed);
   CHECK(progress);
   // 64 centers per tile and at most eight direct members in this pilot.
@@ -234,15 +286,37 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.LiveFrame",
   CHECK(live.records.at(7).work.queries == 3);
   CHECK(live.payload(8, Stream::Forward)[0] == 3.);
   CHECK_THROWS_AS(live.payload(64, Stream::Forward), std::out_of_range);
-  Message rays{c, 1, 0, 0, 0, 512, Kind::Rays};
-  rays.ids.resize(4096);
-  rays.ids[0] = 255;
+  Message rays{c, 1, 0, 0, 0, 0, Kind::Rays};
   CHECK_THROWS_AS(live.authorize(rays, 0), std::invalid_argument);
-  uint64_t bits = 14695981039346656037ULL;
-  for (auto word : rays.ids)
-    bits = (bits ^ word) * 1099511628211ULL;
-  live.plan.mask = bits;
-  live.authorize(serialize_and_deserialize(rays), 0);
+  tile.next = Kind::Install;
+  Message install{c, 1, 0, 0, 0, 8, Kind::Install, Stream::Direct};
+  install.decisions.resize(4096);
+  install.decisions[0] = 255;
+  install.checksum =
+      OwnerMask({256, 128, 64}, 0, install.decisions).checksum(c.frame, 1);
+  for (int fault = 0; fault < 7; ++fault) {
+    auto broken = install;
+    if (fault == 0)
+      broken.decisions.pop_back();
+    if (fault == 1)
+      broken.decisions.push_back(0);
+    if (fault == 2)
+      std::swap(broken.decisions[0], broken.decisions[1]);
+    if (fault == 3)
+      ++broken.destination;
+    if (fault == 4)
+      ++broken.generation;
+    if (fault == 5)
+      ++broken.count;
+    if (fault == 6)
+      broken.stream = Stream::Forward;
+    CHECK_THROWS_AS(step(broken), std::invalid_argument);
+    CHECK_FALSE(live.mask);
+  }
+  CHECK(step(serialize_and_deserialize(install)).checksum == install.checksum);
+  CHECK_THROWS_AS(step(install), std::invalid_argument);
+  CHECK_THROWS_AS(live.selected(512), std::invalid_argument);
+  live.authorize(rays, 0);
   CHECK(live.pending.size() == 8);
   CHECK(live.selected(7));
   CHECK_FALSE(live.selected(8));
@@ -252,10 +326,41 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.LiveFrame",
   CHECK_THROWS_AS(live.payload(0, Stream::Direct), std::invalid_argument);
   live.records.at(32768).commit({3., 1., 0., 0., 0.}, {1, 1, 0});
   CHECK(live.payload(0, Stream::Direct).size() == 5);
+  // The same committed polar corner can be read by the local destination,
+  // its wrapped and reflected neighbors and another logical tile.
+  tile.next = Kind::Release;
+  for (size_t consumer : {0UL, 3UL, 2UL, 1UL}) {
+    Message request{c,
+                    1,
+                    consumer,
+                    0,
+                    0,
+                    2,
+                    Kind::Pull,
+                    Stream::Direct,
+                    static_cast<int>(consumer % 2),
+                    0};
+    request.ids = {0, 8};
+    const auto response = serialize_and_deserialize(step(request));
+    CHECK(response.decisions == OwnerMask::Bytes{1});
+    CHECK(response.data == live.records.at(32768).fields);
+    CHECK(response.destination == consumer);
+    CHECK_THROWS_AS(step(request), std::invalid_argument);
+  }
+  CHECK(live.records.size() == 4097);
+  CHECK(live.served.size() == 5);
+  Message missing{c, 1, 3, 0, 1, 1, Kind::Pull, Stream::Direct, 1, 0};
+  missing.ids = {1};
+  CHECK_THROWS_AS(step(missing), std::out_of_range);
   // The diagnostic callback rejects a second attempt at record.begin(),
   // before constructing the dispatch monitor or touching the solver.
-  CHECK_THROWS_AS(e.solve(plan, 32768, 1, 0, 0, live.records.at(32768)),
-                  std::invalid_argument);
+  {
+    ray_tracing::EventDispatch denied(false);
+    denied.start = -1.;
+    CHECK_THROWS_AS(e.solve(plan, 32768, 1, 0, 0, live.records.at(32768)),
+                    std::invalid_argument);
+    CHECK(denied.end == 0.);
+  }
   CHECK(live.records.at(32768).state == Record::State::Complete);
   Controller ctrl{};
   ctrl.ranking = std::make_shared<FrameRanking>(plan);
@@ -277,7 +382,8 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.LiveFrame",
   rank.received.assign(8, 32768);
   rank.scores.assign(262144, rank.scores.at(8 * (256 * 64 + 64)));
   CHECK_THROWS_AS(rank.freeze(1), std::invalid_argument);
-  CHECK(rank.mask == rays.ids);
+  REQUIRE(rank.mask.size() == 4096);
+  CHECK(rank.mask[0] == 255);
   check_frame(c);
   c.mode = 6;
   check_frame(c);

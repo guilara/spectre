@@ -5,6 +5,7 @@ add_spectre_library(ScreenTileProtocol)
 spectre_target_sources(ScreenTileProtocol PRIVATE
   AnalyticLaunch.cpp
   LiveFrame.cpp
+  OwnerMask.cpp
   ScreenProtocol.cpp
   ScreenResults.cpp
   )
@@ -13,6 +14,7 @@ spectre_target_headers(ScreenTileProtocol
   HEADERS
   AnalyticLaunch.hpp
   LiveFrame.hpp
+  OwnerMask.hpp
   Components.hpp
   OptionTags.hpp
   ScreenProtocol.hpp
