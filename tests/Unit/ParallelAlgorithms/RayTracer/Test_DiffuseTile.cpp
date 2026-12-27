@@ -108,6 +108,11 @@ void receipts_test() {
   fails([&] { Receipts i(l, route, Ids{0, 0}, 1); });
   fails([&] { Receipts::pack(inbox.requests()[1], {}); });
   Receipts empty(l, route, {}, 1);
+  const auto logical = sizeof(Chunk) + sizeof(Ids) + 1;
+  check(empty.storage(false) == logical && empty.storage(true) >= logical);
+  check(inbox.storage(false) == 3 * (sizeof(Chunk) + sizeof(Ids)) + 1 +
+                                    2 * keys.size() * sizeof(size_t));
+  check(inbox.storage(true) >= inbox.storage(false));
   empty.accept(Receipts::pack(empty.requests()[0], {}), {});
   check(empty.ready());
   for (auto pass : {Pass::Edges, Pass::Centers, Pass::Samples, Pass::Reverse,
@@ -130,6 +135,10 @@ void stencil_test() {
   std::vector<std::optional<Colors>> light(64, Colors{1.});
   std::vector<Score> scores(32), other(32), restricted(32);
   restricted[0].boundary = true;
+  size_t bytes = (all.size() * 2 + 1 + st.keys().size()) * sizeof(size_t);
+  for (size_t i = 0; i < all.size(); ++i)
+    bytes += st.taps(i).size_bytes();
+  check(st.logical_bytes() == bytes && st.storage() >= bytes);
   bool duplicate = false;
   double mixed = 0.;
   for (size_t p : all) {

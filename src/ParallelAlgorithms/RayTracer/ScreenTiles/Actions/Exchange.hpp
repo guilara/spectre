@@ -14,6 +14,7 @@
 #include "Parallel/GlobalCache.hpp"
 #include "Parallel/Invoke.hpp"
 #include "Parallel/Reduction.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/Actions/Select.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenProtocol.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Tags.hpp"
 #include "Utilities/Functional.hpp"
@@ -63,8 +64,8 @@ struct Collect {
     auto c = db::get<typename M::settings_tag>(box);
     db::mutate<Tags::Local<Controller>>(
         [&](auto state) {
-          for (auto& out : state->accept(c, msg, M::provider.finish))
-            send(cache, std::move(out));
+          dispatch_round(cache, *state,
+                         state->accept(c, msg, M::provider.finish));
         },
         make_not_null(&box));
   }

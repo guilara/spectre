@@ -5,4 +5,5 @@ spectre_target_headers(ScreenTileProtocol
   INCLUDE_DIRECTORY ${CMAKE_SOURCE_DIR}/src
   HEADERS
   Exchange.hpp
+  Select.hpp
   )

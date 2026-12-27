@@ -1295,7 +1295,7 @@ Use a private output directory, Width 256, Height 128, Side 64, Frames 1,
 Chunk 512, Verify 1, Fault 0 and Capacity 2147483648. Leave
 AvoidGlobalProc0 false. Shuffle 1 requires a different assignment.
 Use the same spin, event and tetrad fields in `ScreenRequests.txt`,
-followed by these unsigned decimal integers instead of the probe list
+followed in the legacy format by these unsigned decimal integers
 
 - Generation, pilot flag and fixed number of ordinary keys.
 - Digests of the entire AM-Sigma order, its selected prefix, the bitmap
@@ -1319,7 +1319,7 @@ communication and arithmetic only.
 Preparation records actual placement. Owners trace one member per
 continuation, then publish boundary mixtures. Each render destination
 pulls centers and reverse dependencies with one outstanding credit.
-Only the sorter sees all scores. It acknowledges 512 scores at a time,
+The legacy sorter alone sees all scores. It acknowledges 512 at a time,
 checks all four digests and saves the native 64-bit order in
 `order_GENERATION`. The controller keeps one global bitmap. It extracts
 one byte per owned pixel in rectangle row order, with bit j naming
@@ -1376,14 +1376,14 @@ the smallest accumulated weight, breaking ties by increasing PE.
 Weights must be available before placement. They never affect ranking.
 Use Capacity 2147483648, Verify 1, Frames 1, Chunk 512 and Fault 0.
 One active slot per occupied PE covers temporary work. Parked tiles
-retain their stencils and records. The controller still sorts centrally.
+retain their stencils and records. Numeric requests use the serial sort.
 
 Replay requires trusted native binary files named events_ID for each
 tile ID. Rows consist of the encoded ID, two fractional camera indices
 and the 88 diagnostic fields following those indices in a COMMIT line.
 Write native doubles, first in increasing owned center ID, then in
 increasing selected ordinary ID. Skip pilot placeholders. The request
-must match the capture, including its event and score digests. Replay
+must match the captured camera and selection contract. Replay
 reads an ordinary row only after ranking. The dispatch allowance is
 closed during replay. The restored_ID streams are for comparison with
 the original input. Stored work counters describe the captured solve.
@@ -1396,3 +1396,78 @@ tile still acknowledges its stage. FORWARD and REVERSE can overlap
 across tiles. WRITE measures the buffered corrected output within FILTER.
 RECEIPT elapsed time includes service and scheduling. It can overlap
 useful work and must not be subtracted as idle CPU time.
+
+### Owner-local AM-Sigma selection
+
+For distributed selection in modes 4, 5 and 6 replace the four numeric
+digests following the fixed count with `Radix1 decisions fields`.
+Keep the preceding request fields and any batch and placement suffix.
+Recompute the frame token over the entire file. Existing numeric inputs
+retain the serial sort, all four original vetoes and global order file.
+Only mode 5 also accepts `Radix1Free` in place of the four digests.
+This explicitly omits the external veto for solver-free experiments.
+
+Both Radix1 values are unsigned decimal words derived independently.
+Use the word hash above on each tile. For decisions hash the target
+count, generation, width, height, side, logical tile ID, then each
+packed OwnerMask byte as a separate word. For fields hash tile ID
+then each owned score's five words in local row and slot order using
+the same absent-value convention. XOR the owner hashes separately
+for decisions and fields. These values can only veto the final result.
+For a full-order check reconstruct the scores from corrected tile rows
+offline and run the native comparator. No global order file is produced.
+
+After the render barrier each tile scans its frozen scores for one
+prefix digit per reduction. Compare tier, descending applicable M or
+sigma (zero for the tail), descending W, then ascending physical ID.
+A takes precedence even without sigma. All numbers must pass the
+original finite and range checks. Descending fields complement the
+nonnegative binary64 bits after mapping either zero to positive zero.
+Each eight-byte field uses most significant byte first.
+
+The controller broadcasts the next prefix only after receiving a full
+checked integer reduction. A final reduction verifies counts before,
+at and after the cutoff, installed population and optional commitments.
+All tiles contribute, including those with zero matches. Direct work
+opens only on success. The owner and subscriber contract is unchanged.
+
+SELECT_BEGIN, ROUND and CUTOFF delimit selection. KEY records the
+cutoff bytes. LOCAL reports installed capacity, count and both hashes.
+Timed distributed output streams one corrected row at a time. ROW_IO
+measures those writes separately from the final WRITE close.
+
+### ScreenTiles storage lifetimes
+
+Each destination closes its receipt plan on the final matching reply.
+It moves the sorted halo into the reverse pass. Transpose consumes
+that list and the returned mixtures. Baseline output consumes the last
+predictions. A parked destination retains its ordered stencil, lights,
+scores, mixtures and pixels through correction. Corrected rows require
+all five original score fields even after membership validation.
+
+Local render completion leaves the owner available for center and
+reverse pulls. The first distributed selection round or a checked
+legacy install follows the global render barrier. At that point the
+owner checks its completed center population, keeps the count for
+ordinary authorization and retires the records, strips and old pull
+ledger. Later pulls on these streams fail. The direct mask, terminal
+records and direct ledger survive local correction until Release.
+Synthetic runs keep their strips until the next Prepare or teardown.
+The admission ceiling still covers the original overlap.
+
+For diagnostic accounting set `SPECTRE_SCREEN_STORAGE=1` before
+launching. STORAGE reports monotonic seconds, generation, tile, phase
+and logical/reserved byte pairs in this order.
+
+- Strip, pending IDs and placement costs, record fields, record map
+  values, served pull tuples, mask.
+- Stencil, input and halo IDs, received values, receipt plan.
+- Predictions, light, scores, mixtures, pixels.
+
+TEMP measures selected transient buffers. CONTROL_BYTES reports
+schedule capacity and the sizes of Totals and Selection. ISSUED,
+SERVICE_BYTES and ARRIVAL delimit the outstanding packet per
+destination. SERVICE_BYTES also updates the owner's tuple count in
+bytes. Charge shared data once at its owner. These samples omit
+allocator metadata, tree links, runtime transport copies and stream
+internals. They supplement the admission model and process RSS.

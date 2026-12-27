@@ -71,6 +71,18 @@ class Receipts {
   Receipts(const Partition& layout, Route destination,
            std::span<const size_t> keys, size_t chunk_size);
   const std::vector<Chunk>& requests() const { return requests_; }
+  /// Payload of the nested request, scatter and receipt arrays, in bytes.
+  size_t storage(bool reserved) const {
+    auto bytes = [reserved](const auto& v) {
+      return (reserved ? v.capacity() : v.size()) * sizeof(*v.data());
+    };
+    size_t result =
+        bytes(requests_) + bytes(indices_) +
+        ((reserved ? received_.capacity() : received_.size()) + 7) / 8;
+    for (size_t i = 0; i < requests_.size(); ++i)
+      result += bytes(requests_[i].keys) + bytes(indices_[i]);
+    return result;
+  }
   bool ready() const { return missing_ == 0; }
   Route first_missing() const;
   static Packet pack(const Chunk& request, std::span<const std::byte> values);
@@ -93,6 +105,10 @@ class Stencil {
   Mixture mixture(size_t row, std::span<const SourceAssessment> classes) const;
   Pixel filter(size_t row, std::span<const std::optional<Colors>> light) const;
   size_t storage() const;
+  size_t logical_bytes() const {
+    return sizeof(size_t) * (keys_.size() + pixels_.size() + offsets_.size()) +
+           sizeof(SphericalOccurrence) * entries_.size();
+  }
 
  private:
   SphericalFilter geometry_;

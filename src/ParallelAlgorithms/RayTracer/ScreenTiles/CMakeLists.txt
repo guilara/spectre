@@ -6,6 +6,7 @@ spectre_target_sources(ScreenTileProtocol PRIVATE
   AnalyticLaunch.cpp
   LiveFrame.cpp
   OwnerMask.cpp
+  Radix.cpp
   ScreenProtocol.cpp
   ScreenResults.cpp
   )
@@ -15,6 +16,7 @@ spectre_target_headers(ScreenTileProtocol
   AnalyticLaunch.hpp
   LiveFrame.hpp
   OwnerMask.hpp
+  Radix.hpp
   Components.hpp
   OptionTags.hpp
   ScreenProtocol.hpp
@@ -23,7 +25,7 @@ spectre_target_headers(ScreenTileProtocol
   )
 target_link_libraries(ScreenTileProtocol PUBLIC RayTracerCore Parallel Options)
 
-set_property(SOURCE AnalyticLaunch.cpp LiveFrame.cpp ScreenProtocol.cpp ScreenResults.cpp
+set_property(SOURCE AnalyticLaunch.cpp LiveFrame.cpp Radix.cpp ScreenProtocol.cpp ScreenResults.cpp
   APPEND PROPERTY COMPILE_OPTIONS -fno-reciprocal-math -ffp-contract=off)
 
 add_subdirectory(Actions)

@@ -53,6 +53,50 @@ struct Meta {
 }  // namespace
 SPECTRE_TEST_CASE("Unit.Executables.ScreenProtocol", "[Unit][Parallel]") {
   using namespace screen_tiles;
+  // One owner, changing rectangle sizes and opposite synthetic masks.
+  // The last strip is still owed until the next Prepare barrier.
+  TileState reused{};
+  for (size_t gen : {1UL, 2UL}) {
+    auto frame = config;
+    frame.width = gen == 1 ? 32 : 4;
+    frame.height = frame.width / 2;
+    frame.side = frame.width;
+    frame.mode = gen == 1 ? 2 : 0;
+    frame.chunk = 512;
+    frame.generation = gen;
+    frame.frames = 1;
+    Controller controller{};
+    auto jobs = controller.begin(frame, 1, 1);
+    while (!jobs.empty()) {
+      auto msg = std::move(jobs.back());
+      jobs.pop_back();
+      const bool preparing = msg.kind == Kind::Prepare;
+      auto response =
+          reused.advance(frame, 0, 0, 0, std::move(msg), example_provider);
+      if (preparing) {
+        CHECK(reused.values.capacity() == 0);
+        CHECK(reused.boundary.empty());
+      }
+      if (response.kind == Kind::Done)
+        jobs = controller.accept(frame, response, example_provider.finish);
+      else
+        jobs.push_back(std::move(response));
+    }
+    const auto bytes = reused.storage();
+    CHECK(bytes[0][0] == 24 * reused.boundary.size());
+    CHECK(bytes[0][1] ==
+          8 * (reused.values.capacity() + reused.boundary.capacity()));
+    for (size_t i = 1; i < bytes.size(); ++i)
+      CHECK(bytes[i][1] == 0);
+    CHECK(controller.results[0].selected == (gen == 1 ? 4096 : 0));
+  }
+  TileState empty{};
+  empty.boundary.reserve(17);
+  empty.boundary.push_back(1);
+  CHECK(empty.storage()[0][0] == sizeof(size_t));
+  CHECK(empty.storage()[0][1] == empty.boundary.capacity() * sizeof(size_t));
+  TileState moved = std::move(empty);
+  CHECK(moved.storage()[0][1] >= 17 * sizeof(size_t));
   auto c = config;
   auto fault = c;
   fault.fault = 1;

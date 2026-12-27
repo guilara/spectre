@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <pup.h>
 #include <pup_stl.h>
 #include <vector>
@@ -25,7 +26,7 @@ struct Config {
       reverse, capacity, mode, verify, fault;
   void pup(PUP::er& p);
   bool operator==(const Config&) const = default;
-  size_t validate(size_t workers) const;
+  size_t validate(size_t workers, bool distributed = false) const;
   Ids placement(size_t workers, const Ids& excluded) const;
 };
 
@@ -43,7 +44,8 @@ enum class Kind {
   More,
   Rays,
   Correct,
-  Install
+  Install,
+  Select
 };
 enum class Stream { Boundary, Forward, Reverse, Direct };
 struct Totals {
@@ -77,6 +79,9 @@ struct Message {
 struct TileState;
 struct LiveFrame;
 struct FrameRanking;
+struct Selection;
+struct Histogram;
+struct Round;
 struct FramePlan;
 struct Record;
 struct Replay;
@@ -112,6 +117,10 @@ struct TileState {
   std::shared_ptr<Probe> probe{};
   std::shared_ptr<LiveFrame> live{};
   void pup(PUP::er& p);
+  /// Logical and reserved bytes by category, excluding shared control blocks,
+  /// allocator overhead, tree links and transport. Sample once per owner.
+  std::array<std::array<size_t, 2>, 15> storage() const;
+  Histogram contribute(const Config& c, size_t tile, const Round& round);
   Message advance(const Config& c, size_t tile, int pe, int node, Message input,
                   const Provider& provider);
 };
@@ -123,9 +132,16 @@ struct Controller {
   std::vector<Totals> results{};
   double start = 0;
   std::shared_ptr<FrameRanking> ranking{};
+  std::shared_ptr<Selection> selection{};
+  // Keep the final population audit and migration veto after selection.
+  std::optional<size_t> selected_target{};
+  std::vector<Message> reduce(const Config& c, const Histogram& sum);
   void pup(PUP::er& p);
   std::vector<Message> begin(const Config& c, size_t workers, size_t tiles);
   std::vector<Message> accept(const Config& c, const Message& done,
                               FrameSink& finish);
+
+ private:
+  std::vector<Message> schedule(const Config& c);
 };
 }  // namespace screen_tiles

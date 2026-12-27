@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -59,8 +60,20 @@ FramePlan FramePlan::parse(const Config& c, const std::string& text) {
     for (auto& x : *leg)
       in >> x;
   size_t generation{};
-  in >> generation >> result.pilot >> result.count >> result.order >>
-      result.prefix >> result.mask >> result.scores;
+  in >> generation >> result.pilot >> result.count >> std::ws;
+  if (in.peek() == 'R') {
+    std::string version;
+    in >> version;
+    result.distributed = true;
+    if (version == "Radix1") {
+      auto& veto = result.expected.emplace();
+      in >> veto[0] >> veto[1];
+    } else {
+      require(version == "Radix1Free" && c.mode == 5);
+    }
+  } else {
+    in >> result.order >> result.prefix >> result.mask >> result.scores;
+  }
   require(in && generation == c.generation &&
           (result.spin == 0. || result.spin == .999) && result.pilot <= 1 &&
           result.count == (result.pilot        ? 8UL
@@ -100,7 +113,8 @@ void LiveFrame::authorize(const Message& msg, size_t tile) {
           msg.ordinal == 0 && msg.source == 0);
   const d::Partition layout(256, 128, plan.side);
   if (msg.kind == Kind::Centers) {
-    require(msg.ids.empty() && !msg.count && records.empty());
+    require(msg.ids.empty() && !msg.count && records.empty() &&
+            !completed_centers);
     for (auto p : layout.pixels(tile)) {
       // The pilot substitutes explicit incomplete donors outside each 8x8
       // corner.
@@ -116,7 +130,8 @@ void LiveFrame::authorize(const Message& msg, size_t tile) {
         pending.push_back(p);
     }
   } else {
-    require(msg.kind == Kind::Rays && records.size() == plan.side * plan.side &&
+    require(msg.kind == Kind::Rays &&
+            completed_centers == plan.side * plan.side && records.empty() &&
             mask && msg.ids.empty() && msg.decisions.empty() && !msg.count);
     pending.reserve(mask->count());
     for (auto p : layout.pixels(tile))
@@ -170,13 +185,21 @@ void FrameRanking::freeze(size_t generation) {
   for (auto n : received)
     require(n == 8 * plan.side * plan.side);
   require(mask.empty());
+  const auto stamp = []() {
+    return std::chrono::duration<double>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+  };
+  const auto start = stamp();
   uint64_t fields = basis;
   for (const auto& s : scores)
     for (double x : {double(s.boundary), s.influence, s.mixing,
                      s.sigma.value_or(-1.), s.severity.value_or(-1.)})
       fields = update(fields, std::bit_cast<uint64_t>(x));
   require(plan.count <= scores.size());
+  const auto sorting = stamp();
   const auto order = d::rank(scores, d::Policy::AmSigma);
+  const auto sorted = stamp();
   const auto end = order.begin() + static_cast<ptrdiff_t>(plan.count);
   const auto prefix = std::accumulate(order.begin(), end, basis, update);
   const auto all = std::accumulate(end, order.end(), prefix, update);
@@ -192,11 +215,14 @@ void FrameRanking::freeze(size_t generation) {
   std::fflush(stdout);
   require(fields == plan.scores && all == plan.order && prefix == plan.prefix &&
           bits == plan.mask);
+  const auto writing = stamp();
   std::ofstream out;
   out.exceptions(std::ios::badbit | std::ios::failbit);
   out.open("order_" + std::to_string(generation), std::ios::binary);
   out.write(reinterpret_cast<const char*>(order.data()),
             static_cast<std::streamsize>(order.size() * sizeof(size_t)));
   out.close();
+  std::printf("LEGACY,%zu,%.12f,%.12f,%.12f,%.12f,%.12f\n", generation, start,
+              sorting, sorted, writing, stamp());
 }
 }  // namespace screen_tiles

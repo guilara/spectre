@@ -19,13 +19,14 @@
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Diagnostics/Replay.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Diagnostics/ScreenProbe.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/LiveFrame.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/Radix.hpp"
 #include "ParallelAlgorithms/RayTracer/SphericalFilter.hpp"
 
 namespace {
 using namespace screen_tiles;
 // Independently form the expected scores for a uniform incomplete sky.
 // The mock never enters a solver, including for the eight purchases.
-std::string fixture() {
+std::string fixture(bool distributed) {
   namespace d = ray_tracing::screen::diffuse;
   const std::string fields =
       "Projection=Spherical(AngularExtent)\nProjectionParameter0=360\n"
@@ -69,8 +70,25 @@ std::string fixture() {
   for (auto word : mask)
     bits = update(bits, word);
   std::ostringstream text;
-  text << "0 1 2 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 1 1 8 " << all << ' '
-       << prefix << ' ' << bits << ' ' << scores;
+  text << "0 1 2 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 1 1 8 ";
+  if (distributed) {
+    const OwnerMask::Layout layout(256, 128, 64);
+    uint64_t decisions = 0, fields_hash = 0;
+    for (size_t t = 0; t < 8; ++t) {
+      decisions ^= OwnerMask(layout, t, OwnerMask::extract(layout, t, mask))
+                       .checksum(8, 1);
+      auto h = update(start, t);
+      for (auto p : layout.pixels(t))
+        for (size_t j = 0; j < 8; ++j)
+          for (double x :
+               {0., renderer.scores()[8 * p + j].influence, 0., -1., -1.})
+            h = update(h, std::bit_cast<uint64_t>(x));
+      fields_hash ^= h;
+    }
+    text << "Radix1 " << decisions << ' ' << fields_hash;
+  } else {
+    text << all << ' ' << prefix << ' ' << bits << ' ' << scores;
+  }
   return text.str();
 }
 void incomplete(const FramePlan&, size_t id, size_t, size_t, int, Record& r) {
@@ -82,7 +100,7 @@ void incomplete(const FramePlan&, size_t id, size_t, size_t, int, Record& r) {
     row[20] = 3.;
   r.commit(std::move(row), {1, 1, 0});
 }
-void check_frame(Config c) {
+void check_frame(Config c, bool distributed = false) {
   namespace fs = std::filesystem;
   const auto path = fs::current_path() / "Test_LiveFrame_output";
   REQUIRE(fs::create_directory(path));
@@ -108,7 +126,7 @@ void check_frame(Config c) {
   CHECK(missing.state == Record::State::Pending);
   stream.reset();
   CHECK(fs::file_size("restored_0") == sizeof(row));
-  const auto text = fixture() + (c.mode == 6 ? " 16" : "");
+  const auto text = fixture(distributed) + (c.mode == 6 ? " 16" : "");
   std::ofstream("ScreenRequests.txt") << text;
   uint64_t token = 14695981039346656037ULL;
   for (unsigned char x : text)
@@ -127,6 +145,7 @@ void check_frame(Config c) {
   ray_tracing::EventDispatch denied(false);
   denied.start = -1.;
   size_t installed = 0, empty = 0, returned = 0;
+  bool late_forward = false, late_reverse = false, late_direct = false;
   size_t actions = 0;
   while (!queue.empty()) {
     auto msg = std::move(queue.back());
@@ -176,6 +195,41 @@ void check_frame(Config c) {
         CHECK_THROWS_AS(attempt(bad), std::invalid_argument);
       }
     }
+    const auto& owner_state = tiles.at(i);
+    if (msg.kind == Kind::Pull && !msg.ids.empty()) {
+      if (owner_state.next == Kind::Install ||
+          owner_state.next == Kind::Select) {
+        late_forward |= msg.stream == Stream::Forward;
+        late_reverse |= msg.stream == Stream::Reverse;
+        CHECK(owner_state.live->records.size() == 4096);
+        CHECK_FALSE(owner_state.values.empty());
+      }
+      if (owner_state.next == Kind::Release) {
+        CHECK_FALSE(owner_state.work);
+        CHECK(msg.stream == Stream::Direct);
+        late_direct = true;
+      }
+    }
+    if (msg.kind == Kind::Rays) {
+      CHECK_FALSE(ctrl.selection);
+      CHECK(ctrl.selected_target == 8);
+      CHECK_THROWS_AS(serialize_and_deserialize(ctrl), std::invalid_argument);
+      if (ctrl.ranking) {
+        CHECK(ctrl.ranking->scores.capacity() == 0);
+        CHECK(ctrl.ranking->received.capacity() == 0);
+        CHECK(ctrl.ranking->mask.capacity() == 0);
+      }
+      CHECK(owner_state.live->completed_centers == 4096);
+      CHECK(owner_state.live->records.empty());
+      CHECK(owner_state.live->served.empty());
+      const auto bytes = owner_state.storage();
+      for (size_t bin : {0UL, 1UL, 2UL, 3UL, 4UL, 7UL, 8UL, 9UL, 10UL})
+        CHECK(bytes[bin][1] == 0);
+      CHECK(bytes[5][1] == 4096);
+      CHECK(bytes[12][0] ==
+            32768 * sizeof(ray_tracing::screen::diffuse::Score));
+      CHECK(bytes[11][0] > 0);
+    }
     auto reply = tiles.at(i).advance(c, i, static_cast<int>(i % 2), 0,
                                      std::move(msg), mock);
     batched += reply.kind == Kind::ContinueBatch;
@@ -192,6 +246,42 @@ void check_frame(Config c) {
       chunks += reply.kind == Kind::Scores;
       for (auto& next : ctrl.accept(c, reply, mock.finish))
         queue.push_back(std::move(next));
+      size_t rounds = 0;
+      while (ctrl.stage == Kind::Select) {
+        REQUIRE(++rounds <= 26);
+        REQUIRE(queue.empty());
+        REQUIRE(ctrl.selection);
+        CHECK_FALSE(ctrl.ranking);
+        CHECK_THROWS_AS(serialize_and_deserialize(ctrl), std::invalid_argument);
+        CHECK_THROWS_AS(ctrl.accept(c, reply, mock.finish),
+                        std::invalid_argument);
+        const auto r = ctrl.selection->round;
+        auto stale = r;
+        ++stale.generation;
+        CHECK_THROWS_AS(tiles[0].contribute(c, 0, stale),
+                        std::invalid_argument);
+        Histogram sum{r};
+        for (auto owner : {4UL, 1UL, 6UL, 0UL, 7UL, 2UL, 5UL, 3UL}) {
+          auto& state = tiles[owner];
+          CHECK(state.storage()[12][0] ==
+                32768 * sizeof(ray_tracing::screen::diffuse::Score));
+          sum = Combine{}(sum, state.contribute(c, owner, r));
+          CHECK(state.live->completed_centers == 4096);
+          CHECK(state.live->records.empty());
+          CHECK_THROWS_AS(state.contribute(c, owner, r), std::invalid_argument);
+          if (owner == 5)
+            CHECK_THROWS_AS(ctrl.reduce(c, sum), std::invalid_argument);
+        }
+        if (r.digit == 25) {
+          auto bad = sum;
+          bad.decisions ^= 1;
+          CHECK_THROWS_AS(ctrl.reduce(c, bad), std::invalid_argument);
+          CHECK(ctrl.stage == Kind::Select);
+          installed = tiles.size();
+        }
+        queue = ctrl.reduce(c, sum);
+        CHECK_THROWS_AS(ctrl.reduce(c, sum), std::invalid_argument);
+      }
     } else
       queue.push_back(std::move(reply));
   }
@@ -201,17 +291,29 @@ void check_frame(Config c) {
   CHECK(installed == tiles.size());
   CHECK(delayed);
   CHECK(progress);
+  CHECK(late_forward);
+  CHECK(late_reverse);
+  CHECK(late_direct);
+  CHECK_FALSE(ctrl.selected_target);
   // 64 centers per tile and at most eight direct members in this pilot.
   if (c.mode == 6)
     CHECK(batched == 8 * 3);
-  CHECK(chunks == 512);
+  CHECK(chunks == (distributed ? 0 : 512));
   CHECK(ctrl.generation == 2);
   CHECK_FALSE(ctrl.ranking);
-  CHECK(fs::file_size("order_1") == 262144 * 8);
+  CHECK_FALSE(ctrl.selection);
+  if (distributed)
+    CHECK_FALSE(fs::exists("order_1"));
+  else
+    CHECK(fs::file_size("order_1") == 262144 * 8);
   size_t selected = 0;
   for (size_t i = 0; i < tiles.size(); ++i) {
     CHECK_FALSE(tiles[i].live);
     CHECK_FALSE(tiles[i].work);
+    CHECK(tiles[i].storage() == TileState{}.storage());
+    Message stale{c, 1, 0, i, 0, 0, Kind::Pull, Stream::Direct, 0, 0};
+    CHECK_THROWS_AS(tiles[i].advance(c, i, 0, 0, stale, mock),
+                    std::invalid_argument);
     CHECK(ctrl.results[i].strict == 0);
     selected += ctrl.results[i].selected;
     CHECK(fs::file_size("baseline_1_" + std::to_string(i)) == 4096 * 67 * 8);
@@ -313,7 +415,15 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.LiveFrame",
     CHECK_THROWS_AS(step(broken), std::invalid_argument);
     CHECK_FALSE(live.mask);
   }
+  auto partial = live.records.extract(0);
+  CHECK_THROWS_AS(step(install), std::invalid_argument);
+  CHECK_FALSE(live.completed_centers);
+  live.records.insert(std::move(partial));
   CHECK(step(serialize_and_deserialize(install)).checksum == install.checksum);
+  CHECK(live.records.empty());
+  CHECK(live.completed_centers == 4096);
+  CHECK_THROWS_AS(step(pull), std::invalid_argument);
+  CHECK(live.served.empty());
   CHECK_THROWS_AS(step(install), std::invalid_argument);
   CHECK_THROWS_AS(live.selected(512), std::invalid_argument);
   live.authorize(rays, 0);
@@ -347,8 +457,8 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.LiveFrame",
     CHECK(response.destination == consumer);
     CHECK_THROWS_AS(step(request), std::invalid_argument);
   }
-  CHECK(live.records.size() == 4097);
-  CHECK(live.served.size() == 5);
+  CHECK(live.records.size() == 1);
+  CHECK(live.served.size() == 4);
   Message missing{c, 1, 3, 0, 1, 1, Kind::Pull, Stream::Direct, 1, 0};
   missing.ids = {1};
   CHECK_THROWS_AS(step(missing), std::out_of_range);
@@ -385,6 +495,7 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.LiveFrame",
   REQUIRE(rank.mask.size() == 4096);
   CHECK(rank.mask[0] == 255);
   check_frame(c);
+  check_frame(c, true);
   c.mode = 6;
   check_frame(c);
 }
