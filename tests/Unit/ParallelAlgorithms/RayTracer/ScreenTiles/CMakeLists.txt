@@ -1,0 +1,13 @@
+# Distributed under the MIT License.
+# See LICENSE.txt for details.
+
+set(LIBRARY_SOURCES
+  Test_AnalyticLaunch.cpp
+  Test_ScreenProbe.cpp
+  Test_ScreenProtocol.cpp
+  Test_ScreenResults.cpp
+  Test_ScreenTilesTags.cpp
+  )
+add_test_library(Test_ScreenTiles "${LIBRARY_SOURCES}")
+target_link_libraries(Test_ScreenTiles PRIVATE ScreenTileDiagnostics Options Parallel)
+add_dependencies(Test_ScreenTiles ScreenTiles)

@@ -9,10 +9,12 @@
 #include <algorithm>
 #include <array>
 #include <boost/numeric/odeint.hpp>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <functional>
 #include <optional>
+#include <stdexcept>
 #include <type_traits>
 #include <typeinfo>
 #include <vector>
@@ -21,6 +23,7 @@
 #include "DataStructures/Tensor/Tensor.hpp"
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/BackgroundSpacetime.hpp"
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/Factory.hpp"
+#include "ParallelAlgorithms/RayTracer/EventDispatch.hpp"
 #include "ParallelAlgorithms/RayTracer/EventTrace.hpp"
 #include "ParallelAlgorithms/RayTracer/KerrSolver.hpp"
 #include "ParallelAlgorithms/RayTracer/OdeControl.hpp"
@@ -850,6 +853,33 @@ GENERATE_INSTANTIATIONS(INSTANTIATE, (WrappedGr<gr::Solutions::KerrSchild>,
 }  // namespace ray_tracing::RayTracer_detail
 
 namespace ray_tracing {
+namespace {
+thread_local EventDispatch* dispatch = nullptr;
+double event_clock() {
+  return std::chrono::duration<double>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+struct EventInterval {
+  EventInterval(bool coupled) {
+    if (dispatch != nullptr) {
+      if (dispatch->coupled != coupled || dispatch->start != 0.)
+        throw std::logic_error("Unexpected event dispatch");
+      dispatch->start = event_clock();
+    }
+  }
+  ~EventInterval() {
+    if (dispatch != nullptr)
+      dispatch->end = event_clock();
+  }
+};
+}  // namespace
+EventDispatch::EventDispatch(bool tangent) : coupled(tangent) {
+  if (dispatch != nullptr)
+    throw std::logic_error("Nested event allowance");
+  dispatch = this;
+}
+EventDispatch::~EventDispatch() { dispatch = nullptr; }
 void RayTracer_detail::validate_events(double epoch, double duration,
                                        const PhotonOptions& options) {
   const auto positive = [](double x) { return std::isfinite(x) && x > 0.; };
@@ -900,6 +930,7 @@ void RayTracer_detail::evolve_member(
                                 &sides,
                                 &winning};
   result.searched = {epoch, epoch};
+  const EventInterval interval(columns.has_value());
   ++member.attempts;
   try {
     if (columns) {

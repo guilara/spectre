@@ -117,3 +117,5 @@ add_test(NAME Unit.ParallelAlgorithms.RayTracer.DiffuseTile
   COMMAND Test_DiffuseTile)
 set_tests_properties(Unit.ParallelAlgorithms.RayTracer.DiffuseTile
   PROPERTIES LABELS "unit;parallelalgorithms")
+
+add_subdirectory(ScreenTiles)

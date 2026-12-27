@@ -1,0 +1,727 @@
+// Distributed under the MIT License.
+// See LICENSE.txt for details.
+
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenProtocol.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <numeric>
+#include <optional>
+#include <random>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+#include "ParallelAlgorithms/RayTracer/DiffuseRenderer.hpp"
+#include "ParallelAlgorithms/RayTracer/DiffuseTile.hpp"
+#include "ParallelAlgorithms/RayTracer/EventTrace.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenMath.hpp"
+
+namespace screen_tiles {
+namespace {
+using namespace ray_tracing;
+using namespace ray_tracing::screen;
+using namespace ray_tracing::screen::diffuse;
+using A = SourceAssessment;
+using Light = std::optional<Colors>;
+void check(bool condition,
+           const char* reason = "ScreenTiles validation failed") {
+  if (!condition)
+    throw std::invalid_argument(reason);
+}
+double now() {
+  return std::chrono::duration<double>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+uint64_t bits(double x) { return std::bit_cast<uint64_t>(x); }
+uint64_t mix(uint64_t z) {
+  z ^= z >> 30;
+  z *= 0xbf58476d1ce4e5b9ULL;
+  z ^= z >> 27;
+  z *= 0x94d049bb133111ebULL;
+  return z ^ (z >> 31);
+}
+size_t index_of(const Ids& ids, size_t key) {
+  auto i = std::lower_bound(ids.begin(), ids.end(), key);
+  check(i != ids.end() && *i == key, "Unexpected screen ID");
+  return static_cast<size_t>(i - ids.begin());
+}
+Ids cells(const Ids& keys) {
+  Ids result;
+  for (auto q : keys)
+    if (result.empty() || result.back() != q / 8)
+      result.push_back(q / 8);
+  return result;
+}
+size_t stride(Stream s) {
+  switch (s) {
+    case Stream::Forward:
+      return 21;
+    case Stream::Boundary:
+      return 1;
+    case Stream::Reverse:
+      return 2;
+    case Stream::Direct:
+      return 5;
+    default:
+      throw std::invalid_argument("Unknown screen stream");
+  }
+}
+void append(std::vector<double>& data, const Vector& v) {
+  data.insert(data.end(), v.begin(), v.end());
+}
+void terminal(std::vector<double>& data, const Terminal& t) {
+  data.push_back(static_cast<double>(t.assessment));
+  data.push_back(static_cast<double>(t.stop));
+  append(data, t.sky);
+}
+Terminal decode(const double* v) {
+  check(v[0] >= 0 && v[0] <= 3 && v[0] == std::floor(v[0]) && v[1] >= 0 &&
+        v[1] <= static_cast<double>(PhotonStop::Ambiguous) &&
+        v[1] == std::floor(v[1]));
+  return {static_cast<A>(static_cast<int>(v[0])),
+          static_cast<PhotonStop>(static_cast<int>(v[1])),
+          {v[2], v[3], v[4]}};
+}
+Center unpack(const double* v) {
+  auto vec = [&](size_t i) { return Vector{v[i], v[i + 1], v[i + 2]}; };
+  check(v[20] == static_cast<double>(DerivativeReason::Valid) ||
+        v[20] == static_cast<double>(DerivativeReason::Missing));
+  return {decode(v),
+          vec(5),
+          {vec(8), vec(11)},
+          {vec(14), vec(17)},
+          static_cast<DerivativeReason>(static_cast<int>(v[20]))};
+}
+void serve(const Partition& l, const TileState& state, Message& msg,
+           const Provider& provider) {
+  check(msg.ids.size() == msg.count && msg.count <= msg.config.chunk &&
+            msg.data.empty() &&
+            std::is_sorted(msg.ids.begin(), msg.ids.end()) &&
+            std::adjacent_find(msg.ids.begin(), msg.ids.end()) == msg.ids.end(),
+        "Malformed screen request");
+  msg.data.reserve(stride(msg.stream) * msg.count);
+  for (auto k : msg.ids) {
+    check((msg.stream == Stream::Direct ? l.sample_owner(k) : l.owner(k)) ==
+              msg.destination,
+          "Wrong screen owner");
+    if (msg.stream == Stream::Reverse) {
+      check(state.next == Kind::Render || state.next == Kind::Prepare);
+      auto i = index_of(state.boundary, k);
+      msg.data.push_back(state.values.at(2 * i));
+      msg.data.push_back(state.values.at(2 * i + 1));
+    } else if (msg.stream == Stream::Direct) {
+      check(provider.selected(msg.config.mode, k));
+      terminal(msg.data, provider.direct(msg.config, k));
+    } else {
+      auto a = provider.center(l, k);
+      if (msg.stream == Stream::Boundary) {
+        msg.data.push_back(static_cast<double>(a.result.assessment));
+        continue;
+      }
+      terminal(msg.data, a.result);
+      append(msg.data, a.launch);
+      for (auto v : a.axes)
+        append(msg.data, v);
+      for (auto v : a.columns)
+        append(msg.data, v);
+      msg.data.push_back(static_cast<double>(a.reason));
+    }
+  }
+  msg.kind = Kind::Reply;
+  std::swap(msg.source, msg.destination);
+  msg.idle = !state.work;
+}
+}  // namespace
+void Config::pup(PUP::er& p) {
+  p | width;
+  p | height;
+  p | side;
+  p | frame;
+  p | generation;
+  p | frames;
+  p | seed;
+  p | shuffle;
+  p | chunk;
+  p | reverse;
+  p | capacity;
+  p | mode;
+  p | verify;
+  p | fault;
+}
+void Totals::pup(PUP::er& p) {
+  p | pixels;
+  p | keys;
+  p | taps;
+  p | selected;
+  p | dirty;
+  p | strict;
+  p | scalar;
+  p | image;
+  p | geometry;
+  p | weight;
+  p | mixing;
+  p | area_mixing;
+  p | compute;
+  p | elapsed;
+  p | service;
+  p | storage;
+  p | request_buffers;
+  p | packets;
+  p | records;
+  p | bytes;
+  p | remote;
+  p | inactive;
+  p | cross_packets;
+  p | cross_bytes;
+}
+void Message::pup(PUP::er& p) {
+  p | config;
+  p | generation;
+  p | source;
+  p | destination;
+  p | ordinal;
+  p | count;
+  p | kind;
+  p | stream;
+  p | pe;
+  p | node;
+  p | idle;
+  p | service;
+  p | ids;
+  p | data;
+  if (kind == Kind::Done)
+    p | totals;
+}
+size_t Message::bytes() const {
+  PUP::sizer p;
+  const_cast<Message*>(this)->pup(p);
+  return p.size();
+}
+void TileState::pup(PUP::er& p) {
+  check((!work && !probe) || p.isSizing(), "Active screen migration disabled");
+  p | generation;
+  p | next;
+  p | boundary;
+  p | values;
+}
+void Controller::pup(PUP::er& p) {
+  p | generation;
+  p | completed;
+  p | stage;
+  p | owners;
+  p | seen;
+  p | slots;
+  p | results;
+  p | start;
+}
+size_t Config::validate(size_t workers) const {
+  check(workers >= 1 && workers <= 6 && width >= 4 && width % 2 == 0 &&
+            height >= 2 && side > 0 && side <= 64 && frame && generation &&
+            frames && frames <= 16 &&
+            generation <= std::numeric_limits<size_t>::max() - frames &&
+            shuffle <= 1 && reverse <= 1 && chunk && chunk <= 512 &&
+            (mode <= 2 || (mode == 3 && width == 256 && height == 128 &&
+                           (side == 32 || side == 64) && !verify)) &&
+            verify <= 1 && fault <= 2,
+        "Invalid ScreenTiles configuration");
+  Partition l(width, height, side);
+  check(l.count() <= 65536 && (!verify || l.cells() <= 196608),
+        "ScreenTiles verification or tile limit exceeded");
+  size_t slot = l.admission(0, std::numeric_limits<size_t>::max());
+  // Both boundary vectors, control metadata and producer packet reserves.
+  size_t budget = workers * (slot + 1048576) +
+                  l.count() * (2048 + 24 * std::min(side * side, 8 * side));
+  check(capacity >= budget,
+        "ScreenTiles capacity insufficient for slots and boundary strips");
+  return budget;
+}
+Ids Config::placement(size_t workers, const Ids& excluded) const {
+  validate(workers);
+  Ids eligible;
+  for (size_t i = 0; i < workers; ++i)
+    if (std::find(excluded.begin(), excluded.end(), i) == excluded.end())
+      eligible.push_back(i);
+  check(!eligible.empty());
+  Ids owners(Partition(width, height, side).count());
+  for (size_t i = 0; i < owners.size(); ++i)
+    owners[i] = eligible[i % eligible.size()];
+  if (shuffle) {
+    std::mt19937_64 rng(seed);
+    std::shuffle(owners.begin(), owners.end(), rng);
+  }
+  return owners;
+}
+
+// One stop-and-wait stream. A response consumes exactly the current credit.
+// Request ordinals remain canonical even when issued in reverse.
+struct Workspace {
+  Partition layout;
+  size_t tile;
+  double start = now();
+  Totals stats{};
+  Stencil stencil;
+  Ids keys{}, halo{};
+  std::vector<double> values{};
+  std::optional<Receipts> plan{};
+  Stream stream = Stream::Boundary;
+  size_t cursor = 0;
+  std::vector<Light> light{};
+  std::vector<diffuse::Prediction> predictions{};
+  std::vector<Score> scores{};
+  std::vector<Mixture> mixtures{};
+  std::vector<Pixel> pixels{};
+  Workspace(const Partition& l, size_t id, const Ids& targets)
+      : layout(l), tile(id), stencil(l, targets) {}
+  void prepare(const Config& c, size_t gen, Stream pass, Ids ids) {
+    keys = std::move(ids);
+    stream = pass;
+    cursor = 0;
+    values.assign(keys.size() * stride(stream), 0.);
+    plan.emplace(layout,
+                 Route{c.frame, gen,
+                       stream == Stream::Direct ? Pass::Direct : Pass::Centers,
+                       0, tile, 0},
+                 keys, c.chunk);
+
+    stats.storage =
+        std::max(stats.storage,
+                 stencil.storage() + keys.capacity() * 8 +
+                     values.capacity() * 8 + scores.capacity() * sizeof(Score) +
+                     predictions.capacity() * sizeof(diffuse::Prediction) +
+                     light.capacity() * sizeof(Light) +
+                     mixtures.capacity() * sizeof(Mixture) +
+                     pixels.capacity() * sizeof(Pixel) + halo.capacity() * 8);
+  }
+  const Chunk& current(const Config& c) const {
+    const auto& v = plan.value().requests();
+    check(cursor < v.size(), "No outstanding screen credit");
+    return v.at(c.reverse ? v.size() - 1 - cursor : cursor);
+  }
+  Message request(const Config& c, size_t gen, int pe, int node) {
+    auto& r = current(c);
+    Message msg{c,
+                gen,
+                tile,
+                r.route.source,
+                r.route.chunk,
+                r.keys.size(),
+                Kind::Pull,
+                stream,
+                pe,
+                node};
+    msg.ids = r.keys;
+    stats.request_buffers += !msg.ids.empty();
+    stats.bytes[static_cast<size_t>(stream)] += msg.bytes();
+    return msg;
+  }
+  bool receive(const Message& msg, int pe, int node) {
+    const auto& r = current(msg.config);
+    check(msg.kind == Kind::Reply && msg.stream == stream &&
+              msg.source == r.route.source && msg.ordinal == r.route.chunk &&
+              msg.ids == r.keys && msg.count == r.keys.size() &&
+              msg.data.size() == stride(stream) * msg.count,
+          "Unexpected or duplicate screen reply");
+    const size_t i = static_cast<size_t>(stream);
+    stats.packets[i]++;
+    stats.service += msg.service;
+    stats.bytes[i] += msg.bytes();
+    stats.records[i] += msg.count;
+    if (msg.idle)
+      stats.inactive[i] += msg.count;
+    if (pe != msg.pe) {
+      ++stats.cross_packets[i];
+      stats.cross_bytes[i] +=
+          2 * msg.bytes() - msg.data.size() * sizeof(double);
+    }
+    if (pe != msg.pe && msg.count) {
+      if ((msg.config.verify || tile == 0) && stats.remote[i] == 0)
+        std::printf("REMOTE,%zu,%zu,%zu,%zu,%zu,%zu,%d,%d,%d,%d,%zu,%zu,%d\n",
+                    msg.generation, i, msg.source, tile, msg.ordinal,
+                    msg.ids.front(), msg.pe, msg.node, pe, node, msg.count,
+                    msg.bytes(), int(msg.idle));
+      stats.remote[i] += msg.count;
+    }
+    size_t j = 0;
+    for (auto key : msg.ids) {
+      const auto offset = index_of(keys, key) * stride(stream);
+      std::copy_n(msg.data.data() + j, stride(stream), values.data() + offset);
+      j += stride(stream);
+    }
+    return ++cursor == plan->requests().size();
+  }
+  void publish(TileState& state) {
+    std::vector<A> classes;
+    for (auto q : stencil.keys()) {
+      auto x = values.at(index_of(keys, q / 8));
+      check(x >= 0 && x <= 3 && x == std::floor(x));
+      classes.push_back(static_cast<A>(static_cast<int>(x)));
+    }
+    state.values.resize(2 * state.boundary.size());
+    for (size_t i = 0; i < state.boundary.size(); ++i) {
+      auto m = stencil.mixture(i, classes);
+      state.values[2 * i] = m.denominator;
+      state.values[2 * i + 1] = m.mixed;
+    }
+  }
+  void forward() {
+    auto center = [&](size_t p) {
+      return unpack(values.data() + 21 * index_of(keys, p));
+    };
+    std::vector<A> classes;
+    auto& qids = stencil.keys();
+    predictions.reserve(qids.size());
+    light.reserve(qids.size());
+    for (auto q : qids) {
+      auto x = reconstruct(layout, q, center(q / 8));
+      predictions.push_back(x);
+      classes.push_back(x.assessment);
+      light.push_back(x.excursion ? Light(diffuse_skies(x.sky)) : Light{});
+    }
+    auto& pix = stencil.pixels();
+    scores.reserve(8 * pix.size());
+    for (size_t i = 0; i < pix.size(); ++i) {
+      const auto p = pix[i];
+      auto n = neighbors(layout, p);
+      auto s = donor_score(
+          center(p), {center(n[0]), center(n[1]), center(n[2]), center(n[3])});
+      for (size_t j = 0; j < 8; ++j) {
+        auto score = s;
+        auto& x = predictions.at(index_of(qids, 8 * p + j));
+        if (x.excursion)
+          score.severity =
+              std::max(score.severity.value_or(0.), *x.excursion / .01);
+        scores.push_back(score);
+      }
+      mixtures.push_back(stencil.mixture(i, classes));
+      pixels.push_back(stencil.filter(i, light));
+      stats.area_mixing += pixels.back().omega * mixtures.back().mixed;
+    }
+    auto support = layout.pixels(tile, 2);
+    std::set_difference(support.begin(), support.end(), pix.begin(), pix.end(),
+                        std::back_inserter(halo));
+  }
+  void transpose() {
+    Stencil outer(layout, halo);
+    stats.storage += outer.storage();
+    size_t local = 0, remote = 0;
+    for (auto p : layout.pixels(tile, 2)) {
+      const bool mine = layout.owner(p) == tile;
+      auto& s = mine ? stencil : outer;
+      auto j = mine ? local++ : remote++;
+      check(s.pixels().at(j) == p);
+      Mixture m =
+          mine ? mixtures[j] : Mixture{values.at(2 * j), values.at(2 * j + 1)};
+      transpose_row(layout, tile, p, s.taps(j), s.keys(), m, scores, false);
+    }
+    check(local == pixels.size() && remote == keys.size());
+  }
+  void finish(const Config& c, size_t gen, const Provider& provider);
+};
+void Workspace::finish(const Config& c, size_t gen, const Provider& provider) {
+  const auto& ids = stencil.keys();
+  std::vector<bool> changed(ids.size());
+  for (size_t j = 0; j < keys.size(); ++j) {
+    auto k = index_of(ids, keys[j]);
+    changed[k] = true;
+    light[k] = replacement(
+        {keys[j], {}, Status::Completed, decode(values.data() + 5 * j)});
+  }
+  std::ofstream file;
+  if (c.verify) {
+    file.exceptions(std::ios::badbit | std::ios::failbit);
+    file.open("tile_" + std::to_string(gen) + "_" + std::to_string(tile),
+              std::ios::binary);
+  }
+  auto write = [&](double v) {
+    file.write(reinterpret_cast<const char*>(&v), sizeof(v));
+  };
+  const auto r = layout.rectangle(tile);
+  check(pixels.size() == r.width * r.height);
+  bool traced = false;
+  for (size_t i = 0; i < pixels.size(); ++i) {
+    auto p = stencil.pixels()[i];
+    auto x = p % c.width, y = p / c.width;
+    check(x == r.x + i % r.width && y == r.y + i / r.width &&
+          layout.owner(p) == tile);
+    auto taps = stencil.taps(i);
+    stats.taps += taps.size();
+    bool dirty = false;
+    for (auto entry : taps)
+      if (changed[entry.key]) {
+        dirty = true;
+        if (!traced && c.verify &&
+            layout.sample_owner(ids[entry.key]) != tile) {
+          std::printf("CORRECT,%zu,%zu,%zu,%zu,%zu\n", gen, tile, p,
+                      ids[entry.key], layout.sample_owner(ids[entry.key]));
+          traced = true;
+        }
+      }
+    auto pixel = dirty ? stencil.filter(i, light) : pixels[i];
+    stats.pixels++;
+    stats.dirty += dirty;
+    stats.strict += pixel.unknown == 0.;
+    check(std::abs(pixel.preview_zero[0] + pixel.unknown - 1.) < 1.e-12 &&
+          pixel.denominator == mixtures[i].denominator);
+    uint64_t hash = mix(p) ^ bits(pixel.unknown);
+    for (size_t j = 0; j < 8; ++j) {
+      check(std::isfinite(pixel.preview_zero[j]) &&
+            std::isnan(pixel.intensity[j]) == (pixel.unknown > 0.) &&
+            std::isnan(pixel.flux[j]) == (pixel.unknown > 0.));
+      hash = mix(hash ^ bits(pixel.preview_zero[j]));
+    }
+    stats.image ^= hash;
+    if ((x == 0 || x == c.width - 1 || x == 31 || x == 63 || x == 64 ||
+         x == c.width / 2 || x == 127 || x == 128) &&
+        (y == 0 || y == c.height - 1 || y == 32 || y == 63 || y == 64 ||
+         y == c.height / 2)) {
+      provider.check_pixel(c.mode, layout, p, pixel);
+      ++stats.scalar;
+    }
+    if (c.verify) {
+      write(static_cast<double>(p));
+      write(static_cast<double>(taps.size()));
+      write(pixel.denominator);
+      write(mixtures[i].mixed);
+      write(pixel.unknown);
+      for (auto a : {pixel.preview_zero, pixel.intensity, pixel.flux})
+        for (auto v : a)
+          write(v);
+    }
+    for (size_t j = 0; j < 8; ++j) {
+      const auto q = 8 * p + j;
+      auto& s = scores[8 * i + j];
+      check(layout.sample_owner(q) == tile && s.influence > 0 &&
+            changed[index_of(ids, q)] == provider.selected(c.mode, q));
+      stats.keys++;
+      stats.selected += provider.selected(c.mode, q);
+      stats.weight += s.influence;
+      stats.mixing += s.mixing;
+      stats.geometry ^= mix(q ^ bits(s.influence) ^ mix(bits(s.mixing)) ^
+                            bits(s.sigma.value_or(-1.)));
+      if (c.verify) {
+        write(static_cast<double>(q));
+        write(s.boundary);
+        write(s.influence);
+        write(s.mixing);
+        write(s.sigma.value_or(NAN));
+        write(s.severity.value_or(NAN));
+        write(changed[index_of(ids, q)]);
+      }
+    }
+  }
+  if (c.verify)
+    file.close();
+}
+
+Message TileState::advance(const Config& c, size_t tile, int pe, int node,
+                           Message msg, const Provider& provider) {
+  double t = now();
+  Partition l(c.width, c.height, c.side);
+  check(msg.config == c && msg.destination == tile && tile < l.count(),
+        "Wrong screen configuration or destination");
+  if (c.mode == 3)
+    return provider.probe(*this, c, tile, pe, node, std::move(msg));
+  if (msg.kind == Kind::Prepare) {
+    check(msg.ids.empty() && msg.data.empty() && next == Kind::Prepare &&
+              !work &&
+              msg.generation == (generation ? generation + 1 : c.generation) &&
+              msg.generation - c.generation < c.frames,
+          "Stale screen generation");
+    generation = msg.generation;
+    next = Kind::Publish;
+    boundary.clear();
+    boundary.reserve(std::min(c.side * c.side, 8 * c.side));
+    values.clear();
+  } else {
+    check(generation && msg.generation == generation, "Stale screen packet");
+    if (msg.kind == Kind::Pull) {
+      check(msg.source < l.count() && msg.pe >= 0 && msg.node >= 0);
+      serve(l, *this, msg, provider);
+      msg.service = now() - t;
+      provider.after_service(msg);
+      msg.pe = pe;
+      msg.node = node;
+      return msg;
+    }
+    bool complete = false;
+    if (msg.kind == Kind::Reply) {
+      check(work != nullptr, "Unsolicited screen reply");
+      if (msg.count && msg.data.empty()) {
+        const auto& pending = work->current(c).route;
+        throw std::runtime_error(
+            "Missing screen peer " + std::to_string(pending.source) +
+            " frame " + std::to_string(c.frame) + " pass " +
+            std::to_string(static_cast<int>(work->stream)) + " chunk " +
+            std::to_string(pending.chunk));
+      }
+      if (work->receive(msg, pe, node)) {
+        switch (work->stream) {
+          default:
+            throw std::invalid_argument("Unknown screen continuation");
+          case Stream::Boundary:
+            work->publish(*this);
+            complete = true;
+            next = Kind::Render;
+            break;
+          case Stream::Forward:
+            work->forward();
+            work->prepare(c, generation, Stream::Reverse, work->halo);
+            break;
+          case Stream::Reverse: {
+            work->transpose();
+            Ids selected;
+            for (auto q : work->stencil.keys())
+              if (provider.selected(c.mode, q))
+                selected.push_back(q);
+            work->prepare(c, generation, Stream::Direct, std::move(selected));
+            break;
+          }
+          case Stream::Direct:
+            work->finish(c, generation, provider);
+            complete = true;
+            next = Kind::Prepare;
+            break;
+        }
+      }
+    } else {
+      check(msg.kind == next && !work &&
+                (next == Kind::Publish || next == Kind::Render),
+            "Duplicate screen continuation");
+      auto pix = l.pixels(tile);
+      if (next == Kind::Publish) {
+        auto r = l.rectangle(tile);
+        for (auto p : pix) {
+          auto x = p % c.width - r.x, y = p / c.width - r.y;
+          if (x < 2 || x + 2 >= r.width || y < 2 || y + 2 >= r.height)
+            boundary.push_back(p);
+        }
+        work = std::make_shared<Workspace>(l, tile, boundary);
+        work->prepare(c, generation, Stream::Boundary,
+                      cells(work->stencil.keys()));
+      } else {
+        work = std::make_shared<Workspace>(l, tile, pix);
+        auto ids = cells(work->stencil.keys());
+        for (auto p : pix)
+          for (auto k : neighbors(l, p))
+            ids.push_back(k);
+        std::sort(ids.begin(), ids.end());
+        ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+        work->prepare(c, generation, Stream::Forward, std::move(ids));
+      }
+      work->start = t;
+    }
+    work->stats.compute += now() - t;
+    if (!complete) {
+      auto request = work->request(c, generation, pe, node);
+      return request;
+    }
+  }
+  Message done{c,          generation,       tile, 0,   0, 0,
+               Kind::Done, Stream::Boundary, pe,   node};
+  if (work) {
+    done.ordinal = static_cast<size_t>(
+        work->stream == Stream::Boundary ? Kind::Publish : Kind::Render);
+    done.stream = work->stream;
+    check(work->cursor == work->plan->requests().size(),
+          "Pending screen receipt");
+    done.totals = work->stats;
+    done.totals.elapsed = now() - work->start;
+    work.reset();
+  }
+  return done;
+}
+std::vector<Message> Controller::begin(const Config& c, size_t workers,
+                                       size_t tiles) {
+  auto budget = c.validate(workers);
+  check(tiles == Partition(c.width, c.height, c.side).count() &&
+        owners.empty());
+  std::printf("START,%zu,%zu,%zu,%zu,%zu,%zu\n", c.width, c.height, c.side,
+              workers, tiles, budget);
+  generation = c.generation;
+  owners.resize(tiles, workers);
+  slots.resize(workers, tiles);
+  seen.resize(tiles);
+  results.resize(tiles);
+  start = now();
+  std::vector<Message> out;
+  for (size_t i = 0; i < std::min(tiles, workers); ++i)
+    out.push_back({c, generation, 0, i});
+  return out;
+}
+std::vector<Message> Controller::accept(const Config& c, const Message& msg,
+                                        FrameSink& finish) {
+  const size_t n = owners.size(), id = msg.source,
+               pe = static_cast<size_t>(msg.pe);
+  check(msg.config == c && msg.ordinal == static_cast<size_t>(stage) &&
+            msg.kind == Kind::Done && msg.generation == generation && id < n &&
+            pe < slots.size() && seen[id] == 0,
+        "Stale or duplicate screen completion");
+  if (stage == Kind::Prepare) {
+    check(id < completed + slots.size());
+    check(owners[id] == slots.size() || owners[id] == pe);
+    owners[id] = pe;
+  } else {
+    check(owners[id] == pe && slots[pe] == id &&
+          msg.stream ==
+              (stage == Kind::Publish ? Stream::Boundary : Stream::Direct));
+    slots[pe] = n;
+    const auto& t = msg.totals;
+    if (stage == Kind::Render) {
+      auto r = Partition(c.width, c.height, c.side).rectangle(id);
+      if (c.mode != 3)
+        check(t.pixels == r.width * r.height && t.keys == 8 * t.pixels);
+      results[id] = t;
+    }
+    std::printf("TILE,%zu,%zu,%d,%d,%d,%.9g,%.9g,%zu,%zu,%zu,%lx,%lx,%.9g\n",
+                generation, id, msg.pe, msg.node, int(stage), t.compute,
+                t.elapsed, t.storage, t.request_buffers, t.pixels, t.image,
+                t.geometry, t.service);
+    for (size_t j = 0; j < 4; ++j)
+      if (t.packets[j])
+        std::printf("FLOW,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu\n",
+                    generation, id, j, t.packets[j], t.records[j], t.bytes[j],
+                    t.remote[j], t.inactive[j], t.cross_packets[j],
+                    t.cross_bytes[j]);
+  }
+  seen[id] = 1;
+  std::vector<Message> out;
+  if (++completed == n) {
+    for (auto i : slots)
+      check(i == n);
+    completed = 0;
+    std::fill(seen.begin(), seen.end(), 0);
+    if (stage == (c.mode == 3 ? Kind::Release : Kind::Render)) {
+      finish(c, generation, results, now() - start);
+      if (++generation == c.generation + c.frames)
+        return out;
+      stage = Kind::Prepare;
+      start = now();
+      for (size_t i = 0; i < std::min(n, slots.size()); ++i)
+        out.push_back({c, generation, 0, i});
+      return out;
+    }
+    stage = stage == Kind::Publish  ? Kind::Render
+            : stage == Kind::Render ? Kind::Release
+                                    : Kind::Publish;
+  } else if (stage == Kind::Prepare) {
+    const size_t next = completed + slots.size() - 1;
+    if (next < n)
+      out.push_back({c, generation, 0, next});
+    return out;
+  }
+  for (size_t i = 0; i < n; ++i)
+    if (!seen[i] && slots.at(owners[i]) == n) {
+      slots[owners[i]] = i;
+      out.push_back({c, generation, 0, i, 0, 0, stage});
+    }
+  return out;
+}
+}  // namespace screen_tiles

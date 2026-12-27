@@ -1060,6 +1060,104 @@ sampling identity and source conventions as the serial reference.
    Send final rows to the sink before reusing scratch. Never retain spans
    across destruction of their owning stencil.
 
+### Synthetic ScreenTiles executable
+
+With Kokkos enabled, build target `ScreenTiles`. Run from a fresh
+working directory, setting `B` and `S` to absolute build and source roots.
+
+~~~sh
+export OMP_NUM_THREADS=1 OMP_MAX_ACTIVE_LEVELS=1 OPENBLAS_NUM_THREADS=1
+export MKL_NUM_THREADS=1 OMP_PROC_BIND=false
+"$B/bin/charmrun" ++local +p2 "$B/bin/ScreenTiles" +setcpuaffinity \
+  --input-file "$S/tests/InputFiles/RayTracing/ScreenTiles.yaml"
+~~~
+
+Use `ScreenTiles --help` for the group summary. All 14 screen
+settings are required under the single `ScreenTiles` group. Keep
+`ResourceInfo` at the document root. The
+[annotated input](../../tests/InputFiles/RayTracing/ScreenTiles.yaml)
+shows the metadata and full set of options.
+
+Old flat decks are rejected. For example, move these leaves
+
+~~~yaml
+Width: 66
+Chunk: 128
+~~~
+
+under the group along with the other twelve screen settings.
+
+~~~yaml
+ScreenTiles:
+  Width: 66
+  Chunk: 128
+~~~
+
+For mode 3, `Chunk` still limits communication records. The separate
+request file controls the number of trajectories per action. The seed
+only affects placement. Use `--check-options --input-file input.yaml`
+to parse a deck without starting any actions. This checks option syntax
+and types. Placement checks the combined settings at execution time.
+
+[ScreenTiles.hpp](../../src/Executables/RayTracing/ScreenTiles.hpp) defines
+the components, options and phase order. Its companion translation unit
+registers the executable with Charm++. The
+[ScreenTiles library](../../src/ParallelAlgorithms/RayTracer/ScreenTiles/)
+contains the option and DataBox tags, the fixed integer array and control
+singleton in `Components.hpp`, and the reduction and message actions in
+`Actions/Exchange.hpp`.
+
+`ScreenTileProtocol` owns the local state machines and wire format.
+`ScreenResults` handles committed keyed payloads. The analytic launch
+adapter is synchronous. `ScreenTileDiagnostics` supplies the synthetic
+source, reference checks and sparse compatibility experiment. The
+synthetic modes need no domain or trajectories. Keep migration and
+checkpointing off during execution. Active stencils are transient.
+Only idle states support serialization for restart.
+
+| Input | Meaning |
+|---|---|
+| Width | Even number of columns, at least 4 |
+| Height | Number of rows, at least 2 |
+| Side | Tile side in pixels, 1 to 64. Edge tiles are clipped. |
+| Frame | Positive frame ID or request file token for mode 3 |
+| Generation | Positive initial generation number |
+| Frames | Number of successive generations, 1 to 16 |
+| Seed | Placement seed used when Shuffle is 1 |
+| Shuffle | 0 for cyclic PE assignment, 1 for shuffled cyclic assignment |
+| Chunk | Records per exchange, 1 to 512 |
+| Reverse | 0 for ascending chunk order, 1 for descending order |
+| Capacity | Renderer admission budget in bytes across all PEs |
+| Mode | 0 to 2 for synthetic corrections, 3 for the sparse analytic probe |
+| Verify | 0 for streaming, 1 to write synthetic comparison files |
+| Fault | 0 for normal runs, 1 for direct failure, 2 for a missing payload |
+
+The centered full sphere must satisfy the C8 limits and fit in at most
+65,536 tiles. The admission budget includes boundary strips and one slot
+per PE. Synthetic mode 0 selects no keys, mode 1 selects keys divisible
+by 97 and mode 2 selects all keys. Verification writes native double
+rows to `tile_GENERATION_ID` files for screens of at most 196,608 pixels.
+
+Use one to six local PEs. The startup reduction counts all tiles.
+Preparation acknowledges actual placement before admission. Publish
+computes D and m only for rows within two cells of an edge, including
+seams and poles. Keep these strips available until the next generation.
+Render pulls forward centers and reverse strips, accumulates in target
+order and finally pulls corrections. A tile can serve any of these
+requests while its own workspace is parked or absent. Each destination
+waits for one matching reply before issuing another request. Empty plans
+also exchange one acknowledgment. Duplicate replies are errors.
+A successful generation prints exactly one `VALID` line after the
+singleton checks all tile completions, coverage and closure.
+
+The cap is an admission estimate, excluding runtime and allocator costs.
+Only the strip cache and control records persist per tile. The application
+has no network timeout or automatic recovery for lost messages. Use an
+external timeout and check the generation count as well as exit status.
+Future analytic providers need separately admitted scratch and a terminal
+service path that cannot wait on a parked consumer. Keep Kokkos lifecycle
+management with the main program.
+
 ## Python packages and dependencies
 
 The default installation includes both production and research code.
@@ -1152,3 +1250,40 @@ generator-specific check, inspect `ninja -t inputs Test_RayTracer`,
 `ninja -t commands PyRayTracer` and `ninja -t deps` for the relevant
 objects. Check actual compiler inputs as well as search paths. Never
 use study artifacts as prerequisites for production tests.
+
+### Sparse analytic compatibility probe
+
+ScreenTiles mode 3 is an opt-in, local trajectory experiment. It accepts
+a centered 256 by 128 panorama, tile side 32 or 64 and Verify 0. Supply
+a private working directory with a file named `ScreenRequests.txt` under
+16 KiB. The whitespace-separated fields in order are
+
+- Dimensionless spin along z (0 or 0.999), coordinate epoch and inertial
+  position (three components).
+- Four contravariant tetrad legs in time, x, y, z order for each leg.
+  Supply velocity, forward, up and right, in that order.
+- Integration batch size (1 through 8), distinct ID count (1 through 256)
+  and that many unsigned IDs. Centers use the row-major pixel number.
+  Direct samples use 32768 plus the physical C8 key.
+
+Set Frame to the unsigned 64-bit FNV-1a hash of all file bytes shifted
+right one bit. This configuration check assumes trusted local input.
+For each generation reserve one solve for every ID before starting the
+executable. Keep OpenMP and numerical libraries single-threaded. The
+observer is supplied at one event. The background has unit mass and
+zero boost. The full sphere uses 220 time units of lookback, radius
+100, log energy limit 5, both tolerances 1e-9 and stored-component
+DOPRI5. The compact Kerr backend uses InternalF1 for the two tangent
+columns. There is no center restart. An energy or time stop is incomplete.
+
+Each tile owns a fresh plan and immutable results after publication.
+A continuation runs only on the physical owner. Publication completes
+before the first pull. Chunk controls messages independently of the
+integration batch. Only the parent pixel and its four folded neighbors
+are probed. A consumer reconstructs selected contributions, preferring
+a direct result where present even under reverse delivery. The diagnostic
+moment is a sum of available x components over the partial set. It has
+no photometric meaning. Release follows the consumer barrier. Active
+migration is disabled. Fault 1 throws before commit and Fault 2 truncates
+a reply. Treat any exception or missing generation completion as a failed
+process. The probe emits detailed local diagnostics and produces no image.

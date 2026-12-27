@@ -1,0 +1,112 @@
+// Distributed under the MIT License.
+// See LICENSE.txt for details.
+
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <pup.h>
+#include <pup_stl.h>
+#include <vector>
+
+namespace ray_tracing::screen::diffuse {
+class Partition;
+struct Center;
+struct Terminal;
+struct Pixel;
+}  // namespace ray_tracing::screen::diffuse
+
+namespace screen_tiles {
+using Ids = std::vector<size_t>;
+struct Config {
+  size_t width, height, side, frame, generation, frames, seed, shuffle, chunk,
+      reverse, capacity, mode, verify, fault;
+  void pup(PUP::er& p);
+  bool operator==(const Config&) const = default;
+  size_t validate(size_t workers) const;
+  Ids placement(size_t workers, const Ids& excluded) const;
+};
+
+enum class Kind {
+  Prepare,
+  Publish,
+  Render,
+  Pull,
+  Reply,
+  Done,
+  Release,
+  ContinueBatch
+};
+enum class Stream { Boundary, Forward, Reverse, Direct };
+struct Totals {
+  size_t pixels = 0, keys = 0, taps = 0, selected = 0, dirty = 0, strict = 0,
+         scalar = 0;
+  uint64_t image = 0, geometry = 0;
+  long double weight = 0, mixing = 0, area_mixing = 0;
+  double compute = 0, elapsed = 0, service = 0;
+  size_t storage = 0, request_buffers = 0;
+  std::array<size_t, 4> packets{}, records{}, bytes{}, remote{}, inactive{},
+      cross_packets{}, cross_bytes{};
+  void pup(PUP::er& p);
+};
+/// Pull and Reply share the ordered key list. A reply acknowledges its pull.
+struct Message {
+  Config config{};
+  size_t generation = 0, source = 0, destination = 0, ordinal = 0, count = 0;
+  Kind kind = Kind::Prepare;
+  Stream stream = Stream::Boundary;
+  int pe = -1, node = -1;
+  bool idle = false;
+  double service = 0;
+  Ids ids{};
+  std::vector<double> data{};
+  Totals totals{};
+  void pup(PUP::er& p);
+  size_t bytes() const;
+};
+struct TileState;
+using FrameSink = void(const Config&, size_t, const std::vector<Totals>&,
+                       double);
+
+/// Application callbacks. Only values and IDs, never function pointers, travel
+/// in messages. A provider is supplied by the executable on each action.
+struct Provider {
+  bool (&selected)(size_t mode, size_t key);
+  ray_tracing::screen::diffuse::Center (&center)(
+      const ray_tracing::screen::diffuse::Partition&, size_t);
+  ray_tracing::screen::diffuse::Terminal (&direct)(const Config&, size_t);
+  void (&check_pixel)(size_t, const ray_tracing::screen::diffuse::Partition&,
+                      size_t, const ray_tracing::screen::diffuse::Pixel&);
+  void (&after_service)(Message&);
+  Message (&probe)(TileState&, const Config&, size_t, int, int, Message);
+  FrameSink& finish;
+};
+struct Workspace;
+struct Probe;
+/// Only the two-cell boundary strip survives publication. No active migration.
+struct TileState {
+  size_t generation = 0;
+  Kind next = Kind::Prepare;
+  Ids boundary{};
+  std::vector<double> values{};
+  std::shared_ptr<Workspace> work{};
+  std::shared_ptr<Probe> probe{};
+  void pup(PUP::er& p);
+  Message advance(const Config& c, size_t tile, int pe, int node, Message input,
+                  const Provider& provider);
+};
+/// Stage barrier and one active destination per actual PE.
+struct Controller {
+  size_t generation = 0, completed = 0;
+  Kind stage = Kind::Prepare;
+  Ids owners{}, seen{}, slots{};
+  std::vector<Totals> results{};
+  double start = 0;
+  void pup(PUP::er& p);
+  std::vector<Message> begin(const Config& c, size_t workers, size_t tiles);
+  std::vector<Message> accept(const Config& c, const Message& done,
+                              FrameSink& finish);
+};
+}  // namespace screen_tiles

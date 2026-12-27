@@ -69,6 +69,7 @@ spectre_target_headers(
   DiffuseSession.hpp
   KerrSolver.hpp
   IntegrateRay.hpp
+  EventDispatch.hpp
   EventTrace.hpp
   PhotonEvents.hpp
   LightBeams.hpp
@@ -114,3 +115,4 @@ target_link_libraries(RayTracer PUBLIC RayTracerCore Exporter)
 
 add_subdirectory(Python)
 add_subdirectory(RaySources)
+add_subdirectory(ScreenTiles)

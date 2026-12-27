@@ -1,0 +1,44 @@
+# Distributed under the MIT License.
+# See LICENSE.txt for details.
+
+Executable: ScreenTiles
+Testing:
+  Check: parse;execute
+---
+# Configure the panorama, tile scheduling and diagnostics together.
+ScreenTiles:
+  # Set the panorama width in pixels to an even number of at least 4.
+  Width: 66
+  # Use at least 2 rows of pixels.
+  Height: 35
+  # Choose a tile side of 1 to 64 pixels. Edge tiles are clipped.
+  Side: 32
+  # Supply a positive frame ID or the request file token for mode 3.
+  Frame: 17
+  # Start at a positive generation to reject stale messages.
+  Generation: 1
+  # Repeat the frame for 1 to 16 successive generations.
+  Frames: 2
+  # Seed only the placement shuffle. Physical samples stay fixed.
+  Seed: 113
+  # Use 0 for cyclic PE assignment or 1 to shuffle those assignments.
+  Shuffle: 0
+  # Send 1 to 512 records per message. The probe file sets the solve batch.
+  Chunk: 128
+  # Use 1 to reverse issue order or 0 for forward order.
+  Reverse: 1
+  # Budget bytes across all PEs for renderer admission.
+  Capacity: 536870912
+  # Synthetic corrections use 0 for none, 1 for keys divisible by 97 or
+  # 2 for all. Mode 3 needs a 256 by 128 screen and ScreenRequests.txt.
+  Mode: 1
+  # Set 1 to write synthetic comparison tiles for up to 196608 pixels.
+  Verify: 0
+  # Keep 0 for normal runs. Tests use 1 for failure or 2 for a short reply.
+  Fault: 0
+# Control how the runtime assigns work to processing elements (PEs).
+ResourceInfo:
+  # Set true to exclude PE 0 from array placement when other PEs exist.
+  AvoidGlobalProc0: false
+  # Use Auto for runtime placement or specify singleton assignments.
+  Singletons: Auto
