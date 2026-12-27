@@ -4,6 +4,7 @@
 add_spectre_library(ScreenTileProtocol)
 spectre_target_sources(ScreenTileProtocol PRIVATE
   AnalyticLaunch.cpp
+  LiveFrame.cpp
   ScreenProtocol.cpp
   ScreenResults.cpp
   )
@@ -11,6 +12,7 @@ spectre_target_headers(ScreenTileProtocol
   INCLUDE_DIRECTORY ${CMAKE_SOURCE_DIR}/src
   HEADERS
   AnalyticLaunch.hpp
+  LiveFrame.hpp
   Components.hpp
   OptionTags.hpp
   ScreenProtocol.hpp
@@ -19,7 +21,7 @@ spectre_target_headers(ScreenTileProtocol
   )
 target_link_libraries(ScreenTileProtocol PUBLIC RayTracerCore Parallel Options)
 
-set_property(SOURCE AnalyticLaunch.cpp ScreenProtocol.cpp ScreenResults.cpp
+set_property(SOURCE AnalyticLaunch.cpp LiveFrame.cpp ScreenProtocol.cpp ScreenResults.cpp
   APPEND PROPERTY COMPILE_OPTIONS -fno-reciprocal-math -ffp-contract=off)
 
 add_subdirectory(Actions)

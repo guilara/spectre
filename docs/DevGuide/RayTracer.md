@@ -1120,7 +1120,7 @@ Only idle states support serialization for restart.
 | Width | Even number of columns, at least 4 |
 | Height | Number of rows, at least 2 |
 | Side | Tile side in pixels, 1 to 64. Edge tiles are clipped. |
-| Frame | Positive frame ID or request file token for mode 3 |
+| Frame | Positive frame ID or request file token for modes 3 and 4 |
 | Generation | Positive initial generation number |
 | Frames | Number of successive generations, 1 to 16 |
 | Seed | Placement seed used when Shuffle is 1 |
@@ -1128,8 +1128,8 @@ Only idle states support serialization for restart.
 | Chunk | Records per exchange, 1 to 512 |
 | Reverse | 0 for ascending chunk order, 1 for descending order |
 | Capacity | Renderer admission budget in bytes across all PEs |
-| Mode | 0 to 2 for synthetic corrections, 3 for the sparse analytic probe |
-| Verify | 0 for streaming, 1 to write synthetic comparison files |
+| Mode | 0 to 2 synthetic, 3 sparse analytic, 4 fixed-count analytic |
+| Verify | 0 for streaming, 1 to write comparison files |
 | Fault | 0 for normal runs, 1 for direct failure, 2 for a missing payload |
 
 The centered full sphere must satisfy the C8 limits and fit in at most
@@ -1287,3 +1287,53 @@ no photometric meaning. Release follows the consumer barrier. Active
 migration is disabled. Fault 1 throws before commit and Fault 2 truncates
 a reply. Treat any exception or missing generation completion as a failed
 process. The probe emits detailed local diagnostics and produces no image.
+
+### Fixed-count analytic frames
+
+Mode 4 uses the same camera, integrator and frame token as mode 3.
+Use a private output directory, Width 256, Height 128, Side 64, Frames 1,
+Chunk 512, Verify 1, Fault 0 and Capacity 2147483648. Leave
+AvoidGlobalProc0 false. Shuffle 1 requires a different assignment.
+Use the same spin, event and tetrad fields in `ScreenRequests.txt`,
+followed by these unsigned decimal integers instead of the probe list
+
+- Generation, pilot flag and fixed number of ordinary keys.
+- Digests of the entire AM-Sigma order, its selected prefix, the bitmap
+  and the live score fields, in that order.
+
+Keep the file below 4096 bytes. Each digest starts at 14695981039346656037.
+For each 64-bit word, XOR it into the accumulator and multiply by
+1099511628211 modulo 2^64. Use physical IDs for both order digests.
+Bit q modulo 64 of word floor(q/64) marks a purchase. In increasing q,
+hash the binary64 bits of A, W, M, sigma and severity, using -1 for
+absent optional values. These comparison values must be obtained
+independently. They can veto a decision and cannot provide a key.
+
+Reserve 32768 centers and 10929 ordinary samples for spin zero or 6929
+for spin 0.999. This reproduces two historical counts. It provides no
+prospective query cap. Pilot 1 uses only the first eight rows and
+columns of each tile (512 centers in total) and eight ordinary keys.
+All other pilot donors are incomplete placeholders. Pilot output tests
+communication and arithmetic only.
+
+Preparation records actual placement. Owners trace one member per
+continuation, then publish boundary mixtures. Each render destination
+pulls centers and reverse dependencies with one outstanding credit.
+Only the sorter sees all scores. It acknowledges 512 scores at a time,
+checks all four digests and saves the native 64-bit order in
+`order_GENERATION`. Each owner checks 512 bitmap blocks of 512 bits
+before tracing its own selected keys. A separate barrier precedes
+direct pulls. Release follows the final receipt. No service call solves
+a trajectory. Parked stencils and owner data remain resident, so
+admission budgets a slot per tile plus sorter and exchange reserves.
+
+The native double rows in `baseline_GENERATION_ID` contain p, solid
+angle, unknown fraction, eight preview, eight strict and eight flux
+channels, then sky xyz, excursion and assessment for each C8 slot.
+The corrected `tile_GENERATION_ID` rows start with p, tap count,
+denominator and mixture, then the same 25 photometric fields and
+eight groups of q, A, W, M, sigma, severity and selection flag.
+Channels are white, directional RGB, checker and three bands. Preserve
+unknown fractions and NaNs. A black preview alone cannot identify a
+physical absence. Keep the order, tile files and log together. Treat a
+missing VALID line as failure and never retry an uncertain dispatch.

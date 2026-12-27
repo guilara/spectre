@@ -1,0 +1,50 @@
+// Distributed under the MIT License.
+// See LICENSE.txt for details.
+
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <set>
+#include <string>
+#include <tuple>
+#include <vector>
+
+#include "ParallelAlgorithms/RayTracer/DiffuseRenderer.hpp"
+#include "ParallelAlgorithms/RayTracer/RaySources/ObserverState.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenProtocol.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenResults.hpp"
+
+namespace screen_tiles {
+/// Fixed-count decision contract. No prices or ordinary outcomes.
+struct FramePlan {
+  ray_tracing::ObserverState observer{};
+  double spin{};
+  size_t pilot{}, count{};
+  uint64_t order{}, prefix{}, mask{}, scores{};
+  static FramePlan parse(const Config& c, const std::string& text);
+  static FramePlan read(const Config& c);
+};
+
+/// Per-owner store kept through the last direct receipt barrier.
+struct LiveFrame {
+  FramePlan plan;
+  Results records{};
+  std::set<std::tuple<Stream, size_t, size_t>> served{};
+  Ids pending{}, mask{};
+  size_t cursor = 0;
+  bool selected(size_t q) const;
+  void authorize(const Message& msg, size_t tile);
+  const std::vector<double>& payload(size_t key, Stream stream) const;
+};
+
+/// Small-frame serial sorter. Only compact scores leave the geometry owners.
+struct FrameRanking {
+  FramePlan plan;
+  std::vector<ray_tracing::screen::diffuse::Score> scores{};
+  Ids received{}, mask{};
+  explicit FrameRanking(FramePlan input);
+  Message collect(const Message& msg);
+  void freeze(size_t generation);
+};
+}  // namespace screen_tiles

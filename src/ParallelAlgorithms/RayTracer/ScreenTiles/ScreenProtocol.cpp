@@ -22,6 +22,7 @@
 #include "ParallelAlgorithms/RayTracer/DiffuseTile.hpp"
 #include "ParallelAlgorithms/RayTracer/EventTrace.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenMath.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/LiveFrame.hpp"
 
 namespace screen_tiles {
 namespace {
@@ -113,10 +114,15 @@ void serve(const Partition& l, const TileState& state, Message& msg,
               msg.destination,
           "Wrong screen owner");
     if (msg.stream == Stream::Reverse) {
-      check(state.next == Kind::Render || state.next == Kind::Prepare);
+      check(state.live || state.next == Kind::Render ||
+            state.next == Kind::Prepare);
       auto i = index_of(state.boundary, k);
       msg.data.push_back(state.values.at(2 * i));
       msg.data.push_back(state.values.at(2 * i + 1));
+    } else if (state.live) {
+      const auto& row = state.live->payload(k, msg.stream);
+      msg.data.insert(msg.data.end(), row.begin(),
+                      row.begin() + static_cast<ptrdiff_t>(stride(msg.stream)));
     } else if (msg.stream == Stream::Direct) {
       check(provider.selected(msg.config.mode, k));
       terminal(msg.data, provider.direct(msg.config, k));
@@ -206,13 +212,15 @@ size_t Message::bytes() const {
   return p.size();
 }
 void TileState::pup(PUP::er& p) {
-  check((!work && !probe) || p.isSizing(), "Active screen migration disabled");
+  check((!work && !probe && !live) || p.isSizing(),
+        "Active screen migration disabled");
   p | generation;
   p | next;
   p | boundary;
   p | values;
 }
 void Controller::pup(PUP::er& p) {
+  check(!ranking || p.isSizing());
   p | generation;
   p | completed;
   p | stage;
@@ -228,8 +236,11 @@ size_t Config::validate(size_t workers) const {
             frames && frames <= 16 &&
             generation <= std::numeric_limits<size_t>::max() - frames &&
             shuffle <= 1 && reverse <= 1 && chunk && chunk <= 512 &&
-            (mode <= 2 || (mode == 3 && width == 256 && height == 128 &&
-                           (side == 32 || side == 64) && !verify)) &&
+            (mode <= 2 ||
+             (mode == 4 && width == 256 && height == 128 && side == 64 &&
+              chunk == 512 && frames == 1 && verify && !fault) ||
+             (mode == 3 && width == 256 && height == 128 &&
+              (side == 32 || side == 64) && !verify)) &&
             verify <= 1 && fault <= 2,
         "Invalid ScreenTiles configuration");
   Partition l(width, height, side);
@@ -239,6 +250,8 @@ size_t Config::validate(size_t workers) const {
   // Both boundary vectors, control metadata and producer packet reserves.
   size_t budget = workers * (slot + 1048576) +
                   l.count() * (2048 + 24 * std::min(side * side, 8 * side));
+  if (mode == 4)
+    budget = l.count() * (slot + 1048576) + 67108864;
   check(capacity >= budget,
         "ScreenTiles capacity insufficient for slots and boundary strips");
   return budget;
@@ -266,6 +279,7 @@ struct Workspace {
   Partition layout;
   size_t tile;
   double start = now();
+  double issued = 0.;
   Totals stats{};
   Stencil stencil;
   Ids keys{}, halo{};
@@ -320,6 +334,7 @@ struct Workspace {
     msg.ids = r.keys;
     stats.request_buffers += !msg.ids.empty();
     stats.bytes[static_cast<size_t>(stream)] += msg.bytes();
+    issued = now();
     return msg;
   }
   bool receive(const Message& msg, int pe, int node) {
@@ -331,6 +346,11 @@ struct Workspace {
           "Unexpected or duplicate screen reply");
     const size_t i = static_cast<size_t>(stream);
     stats.packets[i]++;
+    if (msg.config.mode == 4)
+      std::printf("RECEIPT,%zu,%zu,%zu,%zu,%zu,%zu,%d,%d,%.12g,%.12g,%zu\n",
+                  msg.generation, msg.source, tile, i, msg.ordinal, msg.count,
+                  msg.pe, pe, now() - issued, msg.service,
+                  2 * msg.bytes() - msg.data.size() * sizeof(double));
     stats.service += msg.service;
     stats.bytes[i] += msg.bytes();
     stats.records[i] += msg.count;
@@ -423,9 +443,53 @@ struct Workspace {
     }
     check(local == pixels.size() && remote == keys.size());
   }
-  void finish(const Config& c, size_t gen, const Provider& provider);
+  size_t sent = 0;
+  Message send_scores(const Config& c, int pe, int node) {
+    check(sent + c.chunk <= scores.size());
+    Message packet{c,    c.generation, tile,         0,
+                   sent, c.chunk,      Kind::Scores, Stream::Reverse,
+                   pe,   node};
+    packet.data.reserve(c.chunk * 5);
+    for (size_t i = 0; i < c.chunk; ++i) {
+      const auto& s = scores.at(sent++);
+      packet.data.insert(packet.data.end(),
+                         {double(s.boundary), s.influence, s.mixing,
+                          s.sigma.value_or(NAN), s.severity.value_or(NAN)});
+    }
+    return packet;
+  }
+  void baseline(size_t gen) const {
+    std::ofstream file;
+    file.exceptions(std::ios::badbit | std::ios::failbit);
+    file.open("baseline_" + std::to_string(gen) + "_" + std::to_string(tile),
+              std::ios::binary);
+    auto write = [&](double v) {
+      file.write(reinterpret_cast<const char*>(&v), sizeof(v));
+    };
+    for (size_t i = 0; i < pixels.size(); ++i) {
+      auto p = stencil.pixels()[i];
+      const auto& pixel = pixels[i];
+      write(double(p));
+      write(pixel.omega);
+      write(pixel.unknown);
+      for (auto a : {pixel.preview_zero, pixel.intensity, pixel.flux})
+        for (double x : a)
+          write(x);
+      for (size_t q = 8 * p; q < 8 * p + 8; ++q) {
+        const auto& x = predictions.at(index_of(stencil.keys(), q));
+        for (double v : x.sky)
+          write(v);
+        write(x.excursion.value_or(NAN));
+        write(double(x.assessment));
+      }
+    }
+    file.close();
+  }
+  void finish(const Config& c, size_t gen, const Provider& provider,
+              const LiveFrame* live);
 };
-void Workspace::finish(const Config& c, size_t gen, const Provider& provider) {
+void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
+                       const LiveFrame* live) {
   const auto& ids = stencil.keys();
   std::vector<bool> changed(ids.size());
   for (size_t j = 0; j < keys.size(); ++j) {
@@ -478,7 +542,8 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider) {
       hash = mix(hash ^ bits(pixel.preview_zero[j]));
     }
     stats.image ^= hash;
-    if ((x == 0 || x == c.width - 1 || x == 31 || x == 63 || x == 64 ||
+    if (!live &&
+        (x == 0 || x == c.width - 1 || x == 31 || x == 63 || x == 64 ||
          x == c.width / 2 || x == 127 || x == 128) &&
         (y == 0 || y == c.height - 1 || y == 32 || y == 63 || y == 64 ||
          y == c.height / 2)) {
@@ -498,10 +563,12 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider) {
     for (size_t j = 0; j < 8; ++j) {
       const auto q = 8 * p + j;
       auto& s = scores[8 * i + j];
+      const bool bought =
+          live ? live->selected(q) : provider.selected(c.mode, q);
       check(layout.sample_owner(q) == tile && s.influence > 0 &&
-            changed[index_of(ids, q)] == provider.selected(c.mode, q));
+            changed[index_of(ids, q)] == bought);
       stats.keys++;
-      stats.selected += provider.selected(c.mode, q);
+      stats.selected += bought;
       stats.weight += s.influence;
       stats.mixing += s.mixing;
       stats.geometry ^= mix(q ^ bits(s.influence) ^ mix(bits(s.mixing)) ^
@@ -537,6 +604,10 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
           "Stale screen generation");
     generation = msg.generation;
     next = Kind::Publish;
+    if (c.mode == 4) {
+      live = std::make_shared<LiveFrame>(FramePlan::read(c));
+      next = Kind::Centers;
+    }
     boundary.clear();
     boundary.reserve(std::min(c.side * c.side, 8 * c.side));
     values.clear();
@@ -544,12 +615,71 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
     check(generation && msg.generation == generation, "Stale screen packet");
     if (msg.kind == Kind::Pull) {
       check(msg.source < l.count() && msg.pe >= 0 && msg.node >= 0);
+      if (c.mode == 4) {
+        check(live && live->served.emplace(msg.stream, msg.source, msg.ordinal)
+                          .second,
+              "Duplicate analytic pull");
+      }
       serve(l, *this, msg, provider);
       msg.service = now() - t;
       provider.after_service(msg);
       msg.pe = pe;
       msg.node = node;
       return msg;
+    }
+    if (live && (next == Kind::Centers || next == Kind::Rays)) {
+      auto& a = *live;
+      if (msg.kind == next)
+        a.authorize(msg, tile);
+      else
+        check(msg.kind == Kind::ContinueBatch && msg.source == tile &&
+              a.cursor && msg.ordinal == a.cursor &&
+              msg.count == static_cast<size_t>(next));
+      if (a.cursor < a.pending.size()) {
+        const auto id = a.pending.at(a.cursor++);
+        check((next == Kind::Centers
+                   ? id < l.cells() && l.owner(id) == tile
+                   : id >= l.cells() &&
+                         l.sample_owner(id - l.cells()) == tile &&
+                         a.selected(id - l.cells())));
+        auto [it, inserted] = a.records.try_emplace(id);
+        check(inserted);
+        provider.solve(a.plan, id, generation, tile, pe, it->second);
+        check(it->second.state == Record::State::Complete &&
+              it->second.work.attempts == 1);
+        if (a.cursor < a.pending.size())
+          return {c,
+                  generation,
+                  tile,
+                  tile,
+                  a.cursor,
+                  static_cast<size_t>(next),
+                  Kind::ContinueBatch};
+      }
+      Message done{c, generation, tile,           0,  static_cast<size_t>(next),
+                   0, Kind::Done, Stream::Direct, pe, node};
+      a.cursor = 0;
+      a.pending.clear();
+      next = next == Kind::Centers ? Kind::Publish : Kind::Correct;
+      return done;
+    }
+    if (live && next == Kind::Release) {
+      check(msg.kind == next && !work);
+      live.reset();
+      next = Kind::Prepare;
+      return {
+          c, generation, tile,           0,  static_cast<size_t>(Kind::Release),
+          0, Kind::Done, Stream::Direct, pe, node};
+    }
+    if (live && msg.kind == Kind::More) {
+      check(next == Kind::More && work && msg.ordinal == work->sent &&
+            msg.source == 0);
+      if (work->sent < work->scores.size())
+        return work->send_scores(c, pe, node);
+      next = Kind::Rays;
+      return {
+          c, generation, tile,           0,  static_cast<size_t>(Kind::Render),
+          0, Kind::Done, Stream::Direct, pe, node};
     }
     bool complete = false;
     if (msg.kind == Kind::Reply) {
@@ -577,6 +707,12 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
             break;
           case Stream::Reverse: {
             work->transpose();
+            if (live) {
+              work->baseline(generation);
+              work->stats.compute += now() - t;
+              next = Kind::More;
+              return work->send_scores(c, pe, node);
+            }
             Ids selected;
             for (auto q : work->stencil.keys())
               if (provider.selected(c.mode, q))
@@ -585,38 +721,47 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
             break;
           }
           case Stream::Direct:
-            work->finish(c, generation, provider);
+            work->finish(c, generation, provider, live.get());
             complete = true;
-            next = Kind::Prepare;
+            next = live ? Kind::Release : Kind::Prepare;
             break;
         }
       }
     } else {
-      check(msg.kind == next && !work &&
-                (next == Kind::Publish || next == Kind::Render),
-            "Duplicate screen continuation");
-      auto pix = l.pixels(tile);
-      if (next == Kind::Publish) {
-        auto r = l.rectangle(tile);
-        for (auto p : pix) {
-          auto x = p % c.width - r.x, y = p / c.width - r.y;
-          if (x < 2 || x + 2 >= r.width || y < 2 || y + 2 >= r.height)
-            boundary.push_back(p);
-        }
-        work = std::make_shared<Workspace>(l, tile, boundary);
-        work->prepare(c, generation, Stream::Boundary,
-                      cells(work->stencil.keys()));
+      if (live && next == Kind::Correct) {
+        check(work && msg.kind == next && work->stream == Stream::Reverse);
+        Ids selected;
+        for (auto q : work->stencil.keys())
+          if (live->selected(q))
+            selected.push_back(q);
+        work->prepare(c, generation, Stream::Direct, std::move(selected));
       } else {
-        work = std::make_shared<Workspace>(l, tile, pix);
-        auto ids = cells(work->stencil.keys());
-        for (auto p : pix)
-          for (auto k : neighbors(l, p))
-            ids.push_back(k);
-        std::sort(ids.begin(), ids.end());
-        ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
-        work->prepare(c, generation, Stream::Forward, std::move(ids));
+        check(msg.kind == next && !work &&
+                  (next == Kind::Publish || next == Kind::Render),
+              "Duplicate screen continuation");
+        auto pix = l.pixels(tile);
+        if (next == Kind::Publish) {
+          auto r = l.rectangle(tile);
+          for (auto p : pix) {
+            auto x = p % c.width - r.x, y = p / c.width - r.y;
+            if (x < 2 || x + 2 >= r.width || y < 2 || y + 2 >= r.height)
+              boundary.push_back(p);
+          }
+          work = std::make_shared<Workspace>(l, tile, boundary);
+          work->prepare(c, generation, Stream::Boundary,
+                        cells(work->stencil.keys()));
+        } else {
+          work = std::make_shared<Workspace>(l, tile, pix);
+          auto ids = cells(work->stencil.keys());
+          for (auto p : pix)
+            for (auto k : neighbors(l, p))
+              ids.push_back(k);
+          std::sort(ids.begin(), ids.end());
+          ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+          work->prepare(c, generation, Stream::Forward, std::move(ids));
+        }
+        work->start = t;
       }
-      work->start = t;
     }
     work->stats.compute += now() - t;
     if (!complete) {
@@ -627,8 +772,10 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
   Message done{c,          generation,       tile, 0,   0, 0,
                Kind::Done, Stream::Boundary, pe,   node};
   if (work) {
-    done.ordinal = static_cast<size_t>(
-        work->stream == Stream::Boundary ? Kind::Publish : Kind::Render);
+    done.ordinal =
+        static_cast<size_t>(work->stream == Stream::Boundary ? Kind::Publish
+                            : live                           ? Kind::Correct
+                                                             : Kind::Render);
     done.stream = work->stream;
     check(work->cursor == work->plan->requests().size(),
           "Pending screen receipt");
@@ -645,6 +792,8 @@ std::vector<Message> Controller::begin(const Config& c, size_t workers,
         owners.empty());
   std::printf("START,%zu,%zu,%zu,%zu,%zu,%zu\n", c.width, c.height, c.side,
               workers, tiles, budget);
+  if (c.mode == 4)
+    ranking = std::make_shared<FrameRanking>(FramePlan::read(c));
   generation = c.generation;
   owners.resize(tiles, workers);
   slots.resize(workers, tiles);
@@ -660,6 +809,15 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
                                         FrameSink& finish) {
   const size_t n = owners.size(), id = msg.source,
                pe = static_cast<size_t>(msg.pe);
+  if (msg.kind == Kind::Scores) {
+    check(ranking && msg.config == c && generation == msg.generation &&
+          stage == Kind::Render && id < n && owners[id] == pe &&
+          slots.at(pe) == id && !seen[id]);
+    auto ack = ranking->collect(msg);
+    std::printf("SCORES,%zu,%zu,%zu,%zu,%zu\n", generation, id, msg.ordinal,
+                msg.bytes(), ack.bytes());
+    return {ack};
+  }
   check(msg.config == c && msg.ordinal == static_cast<size_t>(stage) &&
             msg.kind == Kind::Done && msg.generation == generation && id < n &&
             pe < slots.size() && seen[id] == 0,
@@ -674,7 +832,9 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
               (stage == Kind::Publish ? Stream::Boundary : Stream::Direct));
     slots[pe] = n;
     const auto& t = msg.totals;
-    if (stage == Kind::Render) {
+    if (stage == Kind::Render && ranking)
+      check(ranking->received.at(id) == 32768);
+    if (stage == (ranking ? Kind::Correct : Kind::Render)) {
       auto r = Partition(c.width, c.height, c.side).rectangle(id);
       if (c.mode != 3)
         check(t.pixels == r.width * r.height && t.keys == 8 * t.pixels);
@@ -698,7 +858,14 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
       check(i == n);
     completed = 0;
     std::fill(seen.begin(), seen.end(), 0);
-    if (stage == (c.mode == 3 ? Kind::Release : Kind::Render)) {
+    if (stage == (c.mode >= 3 ? Kind::Release : Kind::Render)) {
+      if (ranking) {
+        size_t count = 0;
+        for (const auto& result : results)
+          count += result.selected;
+        check(count == ranking->plan.count);
+        ranking.reset();
+      }
       finish(c, generation, results, now() - start);
       if (++generation == c.generation + c.frames)
         return out;
@@ -708,9 +875,27 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
         out.push_back({c, generation, 0, i});
       return out;
     }
-    stage = stage == Kind::Publish  ? Kind::Render
-            : stage == Kind::Render ? Kind::Release
-                                    : Kind::Publish;
+    if (ranking && stage == Kind::Prepare) {
+      auto cyclic = c;
+      cyclic.shuffle = 0;
+      check(owners == c.placement(slots.size(), {}) &&
+            (!c.shuffle || owners != cyclic.placement(slots.size(), {})));
+      for (size_t i = 0; i < n; ++i)
+        std::printf("PLACEMENT,%zu,%zu,%zu,%zu\n", generation, c.seed, i,
+                    owners[i]);
+      std::fflush(stdout);
+      stage = Kind::Centers;
+    } else if (ranking && stage == Kind::Render) {
+      ranking->freeze(generation);
+      stage = Kind::Rays;
+    } else if (stage == Kind::Rays)
+      stage = Kind::Correct;
+    else if (stage == Kind::Correct)
+      stage = Kind::Release;
+    else
+      stage = stage == Kind::Publish  ? Kind::Render
+              : stage == Kind::Render ? Kind::Release
+                                      : Kind::Publish;
   } else if (stage == Kind::Prepare) {
     const size_t next = completed + slots.size() - 1;
     if (next < n)
@@ -721,6 +906,11 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
     if (!seen[i] && slots.at(owners[i]) == n) {
       slots[owners[i]] = i;
       out.push_back({c, generation, 0, i, 0, 0, stage});
+      if (stage == Kind::Rays) {
+        out.back().ids = ranking->mask;
+        out.back().count = 512;
+        std::printf("MASK,%zu,%zu,%zu\n", generation, i, out.back().bytes());
+      }
     }
   return out;
 }

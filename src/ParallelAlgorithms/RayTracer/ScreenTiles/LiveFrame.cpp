@@ -1,0 +1,172 @@
+// Distributed under the MIT License.
+// See LICENSE.txt for details.
+
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/LiveFrame.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <numeric>
+#include <sstream>
+#include <stdexcept>
+#include <utility>
+
+#include "ParallelAlgorithms/RayTracer/DiffuseTile.hpp"
+
+namespace screen_tiles {
+namespace {
+namespace d = ray_tracing::screen::diffuse;
+constexpr size_t cells = 32768;
+constexpr uint64_t basis = 14695981039346656037ULL;
+uint64_t update(uint64_t hash, uint64_t word) {
+  return (hash ^ word) * 1099511628211ULL;
+}
+void require(bool ok) {
+  if (!ok)
+    throw std::invalid_argument("Invalid analytic frame transaction");
+}
+}  // namespace
+FramePlan FramePlan::parse(const Config& c, const std::string& text) {
+  uint64_t hash = basis;
+  for (unsigned char b : text)
+    hash = update(hash, b);
+  require(hash >> 1 == c.frame);
+  FramePlan result{};
+  auto& o = result.observer;
+  std::istringstream in(text);
+  in >> result.spin >> o.epoch;
+  for (auto& x : o.position)
+    in >> x;
+  for (auto leg : {&o.four_velocity, &o.forward, &o.up, &o.right})
+    for (auto& x : *leg)
+      in >> x;
+  size_t generation{};
+  in >> generation >> result.pilot >> result.count >> result.order >>
+      result.prefix >> result.mask >> result.scores;
+  require(in && generation == c.generation &&
+          (result.spin == 0. || result.spin == .999) && result.pilot <= 1 &&
+          result.count == (result.pilot        ? 8UL
+                           : result.spin == 0. ? 10929UL
+                                               : 6929UL));
+  in >> std::ws;
+  require(in.eof());
+  return result;
+}
+FramePlan FramePlan::read(const Config& c) {
+  std::ifstream in("ScreenRequests.txt");
+  std::string text(4096, ' ');
+  in.read(text.data(), 4096);
+  require(in.eof());
+  text.resize(static_cast<size_t>(in.gcount()));
+  return parse(c, text);
+}
+bool LiveFrame::selected(size_t q) const {
+  return ((mask.at(q / 64) >> (q % 64)) & 1UL) != 0;
+}
+void LiveFrame::authorize(const Message& msg, size_t tile) {
+  require(pending.empty() && cursor == 0 && msg.data.empty() &&
+          msg.ordinal == 0 && msg.source == 0);
+  const d::Partition layout(256, 128, 64);
+  if (msg.kind == Kind::Centers) {
+    require(msg.ids.empty() && !msg.count && records.empty());
+    for (auto p : layout.pixels(tile)) {
+      // The pilot substitutes explicit incomplete donors outside each 8x8
+      // corner.
+      if (plan.pilot && (p % 64 >= 8 || (p / 256) % 64 >= 8)) {
+        auto& r = records[p];
+        r.begin();
+        std::vector<double> fields(21);
+        fields[0] = double(ray_tracing::SourceAssessment::Incomplete);
+        fields[1] = double(ray_tracing::PhotonStop::TimeLimit);
+        fields[20] = double(ray_tracing::DerivativeReason::Missing);
+        r.commit(std::move(fields), {});
+      } else
+        pending.push_back(p);
+    }
+  } else {
+    // Each of 512 bitmap records describes 512 consecutive physical samples.
+    require(msg.kind == Kind::Rays && records.size() == 4096 && mask.empty() &&
+            msg.count == 512 && msg.ids.size() == 4096 &&
+            std::accumulate(msg.ids.begin(), msg.ids.end(), basis, update) ==
+                plan.mask);
+    size_t total = 0;
+    for (auto word : msg.ids)
+      total += static_cast<size_t>(std::popcount(word));
+    require(total == plan.count);
+    mask = msg.ids;
+    for (auto p : layout.pixels(tile))
+      for (size_t q = 8 * p; q < 8 * p + 8; ++q)
+        if (selected(q))
+          pending.push_back(cells + q);
+  }
+}
+const std::vector<double>& LiveFrame::payload(size_t key, Stream stream) const {
+  const bool direct = stream == Stream::Direct;
+  require(direct ? selected(key) : key < cells);
+  const auto& r = records.at(direct ? cells + key : key);
+  require(r.state == Record::State::Complete &&
+          r.fields.size() == (direct ? 5 : 21));
+  return r.fields;
+}
+FrameRanking::FrameRanking(FramePlan input)
+    : plan(input), scores(8 * cells), received(8) {}
+Message FrameRanking::collect(const Message& msg) {
+  const auto id = msg.source;
+  auto& first = received.at(id);
+  require(msg.kind == Kind::Scores && msg.ordinal == first && first < cells &&
+          msg.count == 512 && msg.ids.empty() &&
+          msg.data.size() == 5 * msg.count);
+  for (size_t j = 0; j < msg.count; ++j) {
+    const size_t i = first + j;
+    const auto q = (id / 4 * 64 + i / 512) * 2048 + (id % 4) * 512 + i % 512;
+    auto& s = scores.at(q);
+    const auto* v = msg.data.data() + 5 * j;
+    require((v[0] == 0. || v[0] == 1.) && std::isfinite(v[1]) && v[1] > 0. &&
+            std::isfinite(v[2]) && v[2] >= 0.);
+    s.boundary = v[0] == 1.;
+    s.influence = v[1];
+    s.mixing = v[2];
+    if (!std::isnan(v[3]))
+      s.sigma = v[3];
+    if (!std::isnan(v[4]))
+      s.severity = v[4];
+  }
+  first += msg.count;
+  return {msg.config, msg.generation, 0, id, first, 0, Kind::More};
+}
+void FrameRanking::freeze(size_t generation) {
+  for (auto n : received)
+    require(n == cells);
+  require(mask.empty());
+  uint64_t fields = basis;
+  for (const auto& s : scores)
+    for (double x : {double(s.boundary), s.influence, s.mixing,
+                     s.sigma.value_or(-1.), s.severity.value_or(-1.)})
+      fields = update(fields, std::bit_cast<uint64_t>(x));
+  require(plan.count <= scores.size());
+  const auto order = d::rank(scores, d::Policy::AmSigma);
+  const auto end = order.begin() + static_cast<ptrdiff_t>(plan.count);
+  const auto prefix = std::accumulate(order.begin(), end, basis, update);
+  const auto all = std::accumulate(end, order.end(), prefix, update);
+  mask.resize(4096);
+  for (auto it = order.begin(); it != end; ++it)
+    mask.at(*it / 64) |= 1UL << (*it % 64);
+  const auto bits = std::accumulate(mask.begin(), mask.end(), basis, update);
+  std::printf("FREEZE,%zu,%zu,%zu,%lu,%lu,%lu,%lu\n", generation, plan.count,
+              scores.capacity() * sizeof(d::Score) +
+                  (order.capacity() + mask.capacity() + received.capacity()) *
+                      sizeof(size_t),
+              fields, all, prefix, bits);
+  std::fflush(stdout);
+  require(fields == plan.scores && all == plan.order && prefix == plan.prefix &&
+          bits == plan.mask);
+  std::ofstream out;
+  out.exceptions(std::ios::badbit | std::ios::failbit);
+  out.open("order_" + std::to_string(generation), std::ios::binary);
+  out.write(reinterpret_cast<const char*>(order.data()),
+            static_cast<std::streamsize>(order.size() * sizeof(size_t)));
+  out.close();
+}
+}  // namespace screen_tiles

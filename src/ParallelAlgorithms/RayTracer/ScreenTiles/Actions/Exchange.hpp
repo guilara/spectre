@@ -47,7 +47,7 @@ struct Deliver {
                                cache.my_node(), std::move(msg), M::provider);
         },
         make_not_null(&box));
-    if (out.kind == Kind::Done) {
+    if (out.kind == Kind::Done || out.kind == Kind::Scores) {
       auto proxy = Parallel::get_parallel_component<FrameControl<M>>(cache);
       Parallel::simple_action<Collect>(proxy, std::move(out));
     } else {

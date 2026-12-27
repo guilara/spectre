@@ -136,9 +136,9 @@ void summarize(const Config& c, size_t gen, const std::vector<Totals>& results,
     sum.area_mixing += t.area_mixing;
   }
   check(sum.pixels == c.width * c.height && sum.keys == sum.pixels * 8 &&
-            sum.selected == (c.mode == 1   ? (sum.keys + 96) / 97
-                             : c.mode == 2 ? sum.keys
-                                           : 0) &&
+            (c.mode == 4 || sum.selected == (c.mode == 1 ? (sum.keys + 96) / 97
+                                             : c.mode == 2 ? sum.keys
+                                                           : 0)) &&
             std::abs(sum.weight - 4 * pi) < 1.e-10 &&
             std::abs(sum.mixing - sum.area_mixing) < 1.e-10,
         "Screen coverage or closure failure");
@@ -178,6 +178,7 @@ void after_service(Message& msg) {
     msg.data.clear();
 }
 }  // namespace
-const Provider example_provider{
-    bought, center, direct, check_pixel, after_service, advance_probe, finish};
+const Provider example_provider{bought,      center,        direct,
+                                check_pixel, after_service, advance_probe,
+                                finish,      solve_member};
 }  // namespace screen_tiles

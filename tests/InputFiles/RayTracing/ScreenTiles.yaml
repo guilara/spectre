@@ -13,7 +13,7 @@ ScreenTiles:
   Height: 35
   # Choose a tile side of 1 to 64 pixels. Edge tiles are clipped.
   Side: 32
-  # Supply a positive frame ID or the request file token for mode 3.
+  # Supply a positive frame ID or the request file token for modes 3 and 4.
   Frame: 17
   # Start at a positive generation to reject stale messages.
   Generation: 1
@@ -30,9 +30,11 @@ ScreenTiles:
   # Budget bytes across all PEs for renderer admission.
   Capacity: 536870912
   # Synthetic corrections use 0 for none, 1 for keys divisible by 97 or
-  # 2 for all. Mode 3 needs a 256 by 128 screen and ScreenRequests.txt.
+  # 2 for all. Modes 3 and 4 need a 256 by 128 screen and ScreenRequests.txt.
+  # Mode 3 probes sparse keys. Mode 4 renders a single analytic frame.
+  # Use Side 64, Chunk 512, Verify 1 and Capacity 2147483648 for mode 4.
   Mode: 1
-  # Set 1 to write synthetic comparison tiles for up to 196608 pixels.
+  # Set 1 to write comparison tiles for up to 196608 pixels.
   Verify: 0
   # Keep 0 for normal runs. Tests use 1 for failure or 2 for a short reply.
   Fault: 0

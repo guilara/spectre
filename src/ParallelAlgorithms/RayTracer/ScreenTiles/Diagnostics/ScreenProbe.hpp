@@ -11,6 +11,7 @@
 
 namespace screen_tiles {
 extern const Provider example_provider;
+void solve_member(const FramePlan&, size_t, size_t, size_t, int, Record&);
 /// Sparse compatibility probe. The common frame token binds the complete
 /// input, including the bounded list of permitted physical solves.
 void prepare_probe(TileState& state, const Config& c, size_t tile,

@@ -25,6 +25,7 @@
 #include "ParallelAlgorithms/RayTracer/EventTrace.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/ObserverState.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/AnalyticLaunch.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/LiveFrame.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenResults.hpp"
 
 namespace screen_tiles {
@@ -138,9 +139,9 @@ void diagnostics(std::ostream& out, const EventSample& s) {
       << r.diagnostic_epoch.value_or(nan) << ',' << r.elapsed << ','
       << r.time_uncertainty;
 }
-void solve(const Plan& plan, size_t pos, size_t generation, size_t tile, int pe,
+void solve(const auto& plan, size_t id, size_t generation, size_t tile, int pe,
            Record& record, bool fail) {
-  const size_t id = plan.ids.at(pos);
+  std::printf("REQUEST_SOLVE,%zu,%zu,%zu,%d\n", generation, tile, id, pe);
   record.begin();
   const bool tangent = id < cells;
   EventDispatch monitor(tangent);
@@ -178,11 +179,15 @@ void solve(const Plan& plan, size_t pos, size_t generation, size_t tile, int pe,
   }
 }
 }  // namespace
+void solve_member(const FramePlan& plan, size_t id, size_t generation,
+                  size_t tile, int pe, Record& record) {
+  solve(plan, id, generation, tile, pe, record, false);
+}
 void serial_probe(size_t frame) {
   const Plan p(frame);
   for (size_t i = 0; i < p.ids.size(); ++i) {
     Record r{};
-    solve(p, i, 1, 0, -1, r, false);
+    solve(p, p.ids.at(i), 1, 0, -1, r, false);
   }
 }
 
@@ -340,8 +345,8 @@ Message advance_probe(TileState& state, const Config& c, size_t tile, int pe,
     while (p.position < p.positions.size() &&
            p.position - first < p.plan.batch) {
       const auto pos = p.positions[p.position];
-      solve(p.plan, pos, g, tile, pe, p.store.at(p.plan.ids.at(pos)),
-            c.fault == 1);
+      solve(p.plan, p.plan.ids.at(pos), g, tile, pe,
+            p.store.at(p.plan.ids.at(pos)), c.fault == 1);
       ++p.position;
     }
     std::printf("BATCH,%zu,%zu,%d,%zu,%.12g\n", g, tile, pe, p.position - first,

@@ -37,7 +37,12 @@ enum class Kind {
   Reply,
   Done,
   Release,
-  ContinueBatch
+  ContinueBatch,
+  Centers,
+  Scores,
+  More,
+  Rays,
+  Correct
 };
 enum class Stream { Boundary, Forward, Reverse, Direct };
 struct Totals {
@@ -67,6 +72,10 @@ struct Message {
   size_t bytes() const;
 };
 struct TileState;
+struct LiveFrame;
+struct FrameRanking;
+struct FramePlan;
+struct Record;
 using FrameSink = void(const Config&, size_t, const std::vector<Totals>&,
                        double);
 
@@ -82,10 +91,11 @@ struct Provider {
   void (&after_service)(Message&);
   Message (&probe)(TileState&, const Config&, size_t, int, int, Message);
   FrameSink& finish;
+  void (&solve)(const FramePlan&, size_t, size_t, size_t, int, Record&);
 };
 struct Workspace;
 struct Probe;
-/// Only the two-cell boundary strip survives publication. No active migration.
+/// Analytic owners retain records until release. No active migration.
 struct TileState {
   size_t generation = 0;
   Kind next = Kind::Prepare;
@@ -93,6 +103,7 @@ struct TileState {
   std::vector<double> values{};
   std::shared_ptr<Workspace> work{};
   std::shared_ptr<Probe> probe{};
+  std::shared_ptr<LiveFrame> live{};
   void pup(PUP::er& p);
   Message advance(const Config& c, size_t tile, int pe, int node, Message input,
                   const Provider& provider);
@@ -104,6 +115,7 @@ struct Controller {
   Ids owners{}, seen{}, slots{};
   std::vector<Totals> results{};
   double start = 0;
+  std::shared_ptr<FrameRanking> ranking{};
   void pup(PUP::er& p);
   std::vector<Message> begin(const Config& c, size_t workers, size_t tiles);
   std::vector<Message> accept(const Config& c, const Message& done,

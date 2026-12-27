@@ -37,7 +37,8 @@ struct Frame {
   using type = size_t;
   using group = ScreenTiles;
   static constexpr Options::String help{
-      "Positive frame identifier. For mode 3 use the request file token."};
+      "Positive frame identifier. For modes 3 and 4 use the request file "
+      "token."};
 };
 struct Generation {
   using type = size_t;
@@ -86,13 +87,13 @@ struct Mode {
   using group = ScreenTiles;
   static constexpr Options::String help{
       "Synthetic corrections (0 none, 1 every 97th key starting at zero, 2 "
-      "all) or 3 for the sparse analytic probe."};
+      "all), 3 for sparse probes or 4 for analytic rendering."};
 };
 struct Verify {
   using type = size_t;
   using group = ScreenTiles;
   static constexpr Options::String help{
-      "Write synthetic tile comparisons (1 up to 196608 pixels, 0 off)."};
+      "Write tile comparisons (1 up to 196608 pixels, 0 off)."};
 };
 struct Fault {
   using type = size_t;
