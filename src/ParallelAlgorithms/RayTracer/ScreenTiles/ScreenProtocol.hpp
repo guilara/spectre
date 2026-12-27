@@ -76,6 +76,9 @@ struct LiveFrame;
 struct FrameRanking;
 struct FramePlan;
 struct Record;
+struct Replay;
+/// Longest processing time first with stable tile and worker ties.
+Ids cost_placement(const Ids& costs, const Ids& eligible);
 using FrameSink = void(const Config&, size_t, const std::vector<Totals>&,
                        double);
 
@@ -92,6 +95,7 @@ struct Provider {
   Message (&probe)(TileState&, const Config&, size_t, int, int, Message);
   FrameSink& finish;
   void (&solve)(const FramePlan&, size_t, size_t, size_t, int, Record&);
+  void (*replay)(std::shared_ptr<Replay>&, size_t, size_t, Record&) = nullptr;
 };
 struct Workspace;
 struct Probe;

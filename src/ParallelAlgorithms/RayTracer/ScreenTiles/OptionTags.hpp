@@ -31,13 +31,13 @@ struct Side {
   using type = size_t;
   using group = ScreenTiles;
   static constexpr Options::String help{
-      "Tile side in pixels (1 to 64). Edge tiles are clipped."};
+      "Tile side 1 to 64. Study modes also support 128."};
 };
 struct Frame {
   using type = size_t;
   using group = ScreenTiles;
   static constexpr Options::String help{
-      "Positive frame identifier. For modes 3 and 4 use the request file "
+      "Positive frame identifier. For modes 3 through 6 use the request file "
       "token."};
 };
 struct Generation {
@@ -62,7 +62,8 @@ struct Shuffle {
   using type = size_t;
   using group = ScreenTiles;
   static constexpr Options::String help{
-      "PE placement. Use 0 for cyclic or 1 for shuffled cyclic."};
+      "PE placement. 0 cyclic, 1 shuffled. Study modes add 2 blocks and 3 "
+      "weighted."};
 };
 struct Chunk {
   using type = size_t;
@@ -87,7 +88,7 @@ struct Mode {
   using group = ScreenTiles;
   static constexpr Options::String help{
       "Synthetic corrections (0 none, 1 every 97th key starting at zero, 2 "
-      "all), 3 for sparse probes or 4 for analytic rendering."};
+      "all), 3 sparse, 4 analytic, 5 replay or 6 timed analytic."};
 };
 struct Verify {
   using type = size_t;

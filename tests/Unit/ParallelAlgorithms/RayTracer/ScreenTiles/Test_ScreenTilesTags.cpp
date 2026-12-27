@@ -66,6 +66,12 @@ SPECTRE_TEST_CASE("Unit.Executables.ScreenTilesTags", "[Unit][Parallel]") {
   CHECK(c == expected);
   CHECK(serialize_and_deserialize(c) == expected);
   CHECK(c.validate(4) > 0);
+  const auto study = parse(
+      "ScreenTiles:\n  Width: 256\n  Height: 128\n  Side: 128\n  Frame: 17\n  "
+      "Generation: 1\n  Frames: 1\n  Seed: 113\n  Shuffle: 2\n  Chunk: 512\n  "
+      "Reverse: 0\n  Capacity: 2147483648\n  Mode: 5\n  Verify: 1\n  Fault: "
+      "0\n");
+  CHECK(tuples::get<Settings>(study).validate(6) > 0);
   CHECK(tuples::get<Tile>(tags).next == screen_tiles::Kind::Prepare);
   CHECK_FALSE(tuples::get<Tile>(tags).probe);
   CHECK(tuples::get<Control>(tags).owners.empty());

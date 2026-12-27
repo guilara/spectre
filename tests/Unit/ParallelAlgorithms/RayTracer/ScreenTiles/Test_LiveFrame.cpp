@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "Framework/TestHelpers.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/Diagnostics/Replay.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Diagnostics/ScreenProbe.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/LiveFrame.hpp"
 #include "ParallelAlgorithms/RayTracer/SphericalFilter.hpp"
@@ -89,7 +90,24 @@ void check_frame(Config c) {
     ~Restore() { fs::current_path(previous); }
   } restore{fs::current_path()};
   fs::current_path(path);
-  const auto text = fixture();
+  // Exercise the diagnostic stream without access to external records.
+  ReplayRow row{};
+  row[65] = 1.;
+  row[69] = 5.;
+  row[60] = 1.;
+  std::ofstream("events_0", std::ios::binary)
+      .write(reinterpret_cast<const char*>(row.data()), sizeof(row));
+  std::shared_ptr<Replay> stream;
+  Record restored{};
+  replay_member(stream, 0, 0, restored);
+  CHECK(restored.fields.size() == 21);
+  CHECK(restored.work.queries == 5);
+  Record missing{};
+  CHECK_THROWS_AS(replay_member(stream, 0, 1, missing), std::ios_base::failure);
+  CHECK(missing.state == Record::State::Pending);
+  stream.reset();
+  CHECK(fs::file_size("restored_0") == sizeof(row));
+  const auto text = fixture() + (c.mode == 6 ? " 16" : "");
   std::ofstream("ScreenRequests.txt") << text;
   uint64_t token = 14695981039346656037ULL;
   for (unsigned char x : text)
@@ -103,12 +121,25 @@ void check_frame(Config c) {
   std::array<TileState, 8> tiles{};
   auto queue = ctrl.begin(c, 2, 8);
   size_t chunks = 0;
+  bool delayed = false, progress = false;
+  size_t batched = 0;
+  size_t actions = 0;
   while (!queue.empty()) {
     auto msg = std::move(queue.back());
     queue.pop_back();
     auto i = msg.destination;
+    REQUIRE(++actions < 10000);
+    // Hold one consumer credit behind the other PE until that PE drains.
+    if (!delayed && msg.kind == Kind::Reply && !queue.empty()) {
+      delayed = true;
+      queue.insert(queue.begin(), std::move(msg));
+      continue;
+    }
     auto reply = tiles.at(i).advance(c, i, static_cast<int>(i % 2), 0,
                                      std::move(msg), mock);
+    batched += reply.kind == Kind::ContinueBatch;
+    if (delayed && !queue.empty() && reply.kind == Kind::Done)
+      progress = true;
     if (reply.kind == Kind::Done || reply.kind == Kind::Scores) {
       chunks += reply.kind == Kind::Scores;
       for (auto& next : ctrl.accept(c, reply, mock.finish))
@@ -116,6 +147,11 @@ void check_frame(Config c) {
     } else
       queue.push_back(std::move(reply));
   }
+  CHECK(delayed);
+  CHECK(progress);
+  // 64 centers per tile and at most eight direct members in this pilot.
+  if (c.mode == 6)
+    CHECK(batched == 8 * 3);
   CHECK(chunks == 512);
   CHECK(ctrl.generation == 2);
   CHECK_FALSE(ctrl.ranking);
@@ -242,5 +278,7 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.LiveFrame",
   rank.scores.assign(262144, rank.scores.at(8 * (256 * 64 + 64)));
   CHECK_THROWS_AS(rank.freeze(1), std::invalid_argument);
   CHECK(rank.mask == rays.ids);
+  check_frame(c);
+  c.mode = 6;
   check_frame(c);
 }

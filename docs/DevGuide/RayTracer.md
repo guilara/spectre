@@ -1119,16 +1119,16 @@ Only idle states support serialization for restart.
 |---|---|
 | Width | Even number of columns, at least 4 |
 | Height | Number of rows, at least 2 |
-| Side | Tile side in pixels, 1 to 64. Edge tiles are clipped. |
-| Frame | Positive frame ID or request file token for modes 3 and 4 |
+| Side | 1 to 64 pixels, also 128 for modes 5 and 6. |
+| Frame | Positive frame ID or request file token for modes 3 through 6 |
 | Generation | Positive initial generation number |
 | Frames | Number of successive generations, 1 to 16 |
 | Seed | Placement seed used when Shuffle is 1 |
-| Shuffle | 0 for cyclic PE assignment, 1 for shuffled cyclic assignment |
+| Shuffle | 0 cyclic, 1 shuffled, studies also allow 2 blocks or 3 weighted |
 | Chunk | Records per exchange, 1 to 512 |
 | Reverse | 0 for ascending chunk order, 1 for descending order |
 | Capacity | Renderer admission budget in bytes across all PEs |
-| Mode | 0 to 2 synthetic, 3 sparse analytic, 4 fixed-count analytic |
+| Mode | 0–2 synthetic, 3 probe, 4 analytic, 5 replay, 6 timed analytic |
 | Verify | 0 for streaming, 1 to write comparison files |
 | Fault | 0 for normal runs, 1 for direct failure, 2 for a missing payload |
 
@@ -1337,3 +1337,43 @@ Channels are white, directional RGB, checker and three bands. Preserve
 unknown fractions and NaNs. A black preview alone cannot identify a
 physical absence. Keep the order, tile files and log together. Treat a
 missing VALID line as failure and never retry an uncertain dispatch.
+
+### Single-host tile studies
+
+Modes 5 (event replay) and 6 (timed analytic frame) are opt-in study
+paths. They use the mode 4 configuration and output contract with
+square sides 16, 32, 64 or 128. Keep the pilot flag zero except for
+side 64. Append the number of complete members per continuation
+(1, 4, 16 or 64) to the mode 4 request text before computing Frame.
+Each member completes synchronously with independent scratch. A
+continuation never waits synchronously for a remote credit.
+
+Shuffle 0 and 1 retain cyclic and seeded shuffled ownership. Shuffle 2
+maps row-major tile i to eligible worker floor(i workers / tiles).
+Shuffle 3 requires one additional positive integer weight per tile
+in the request, in tile order. Assign tiles in decreasing weight order,
+breaking ties by increasing tile ID. Choose the eligible worker with
+the smallest accumulated weight, breaking ties by increasing PE.
+Weights must be available before placement. They never affect ranking.
+Use Capacity 2147483648, Verify 1, Frames 1, Chunk 512 and Fault 0.
+One active slot per occupied PE covers temporary work. Parked tiles
+retain their stencils and records. The controller still sorts centrally.
+
+Replay requires trusted native binary files named events_ID for each
+tile ID. Rows consist of the encoded ID, two fractional camera indices
+and the 88 diagnostic fields following those indices in a COMMIT line.
+Write native doubles, first in increasing owned center ID, then in
+increasing selected ordinary ID. Skip pilot placeholders. The request
+must match the capture, including its event and score digests. Replay
+reads an ordinary row only after ranking. The dispatch allowance is
+closed during replay. The restored_ID streams are for comparison with
+the original input. Stored work counters describe the captured solve.
+Replay performs zero solves.
+
+BEGIN, END and SORTED use a process-local steady clock. RUN includes
+the actual thread, member count, action count, elapsed endpoints,
+summed member-action time and maximum action interval. A zero-member
+tile still acknowledges its stage. FORWARD and REVERSE can overlap
+across tiles. WRITE measures the buffered corrected output within FILTER.
+RECEIPT elapsed time includes service and scheduling. It can overlap
+useful work and must not be subtracted as idle CPU time.

@@ -11,9 +11,9 @@ ScreenTiles:
   Width: 66
   # Use at least 2 rows of pixels.
   Height: 35
-  # Choose a tile side of 1 to 64 pixels. Edge tiles are clipped.
+  # Choose a tile side of 1 to 64 pixels. Studies can use 128.
   Side: 32
-  # Supply a positive frame ID or the request file token for modes 3 and 4.
+  # Supply a positive frame ID or the request file token for modes 3 through 6.
   Frame: 17
   # Start at a positive generation to reject stale messages.
   Generation: 1
@@ -22,6 +22,7 @@ ScreenTiles:
   # Seed only the placement shuffle. Physical samples stay fixed.
   Seed: 113
   # Use 0 for cyclic PE assignment or 1 to shuffle those assignments.
+  # Study modes 5 and 6 also accept 2 for blocks or 3 for supplied costs.
   Shuffle: 0
   # Send 1 to 512 records per message. The probe file sets the solve batch.
   Chunk: 128
@@ -30,9 +31,11 @@ ScreenTiles:
   # Budget bytes across all PEs for renderer admission.
   Capacity: 536870912
   # Synthetic corrections use 0 for none, 1 for keys divisible by 97 or
-  # 2 for all. Modes 3 and 4 need a 256 by 128 screen and ScreenRequests.txt.
+  # 2 for all. Modes 3 to 6 need a 256 by 128 screen and ScreenRequests.txt.
   # Mode 3 probes sparse keys. Mode 4 renders a single analytic frame.
   # Use Side 64, Chunk 512, Verify 1 and Capacity 2147483648 for mode 4.
+  # Modes 5 (replay) and 6 (timed solves) use sides 16, 32, 64 or 128.
+  # Use one frame, Chunk 512, Verify 1, Fault 0 and Capacity 2147483648.
   Mode: 1
   # Set 1 to write comparison tiles for up to 196608 pixels.
   Verify: 0

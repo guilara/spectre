@@ -14,6 +14,7 @@
 #include "ParallelAlgorithms/RayTracer/DiffuseTile.hpp"
 #include "ParallelAlgorithms/RayTracer/EventTrace.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenMath.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/Diagnostics/Replay.hpp"
 
 namespace screen_tiles {
 namespace {
@@ -136,7 +137,7 @@ void summarize(const Config& c, size_t gen, const std::vector<Totals>& results,
     sum.area_mixing += t.area_mixing;
   }
   check(sum.pixels == c.width * c.height && sum.keys == sum.pixels * 8 &&
-            (c.mode == 4 || sum.selected == (c.mode == 1 ? (sum.keys + 96) / 97
+            (c.mode >= 4 || sum.selected == (c.mode == 1 ? (sum.keys + 96) / 97
                                              : c.mode == 2 ? sum.keys
                                                            : 0)) &&
             std::abs(sum.weight - 4 * pi) < 1.e-10 &&
@@ -180,5 +181,5 @@ void after_service(Message& msg) {
 }  // namespace
 const Provider example_provider{bought,      center,        direct,
                                 check_pixel, after_service, advance_probe,
-                                finish,      solve_member};
+                                finish,      solve_member,  replay_member};
 }  // namespace screen_tiles

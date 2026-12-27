@@ -14,9 +14,12 @@
 #include <numeric>
 #include <optional>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
+#include "ParallelAlgorithms/RayTracer/EventDispatch.hpp"
 
 #include "ParallelAlgorithms/RayTracer/DiffuseRenderer.hpp"
 #include "ParallelAlgorithms/RayTracer/DiffuseTile.hpp"
@@ -232,12 +235,17 @@ void Controller::pup(PUP::er& p) {
 }
 size_t Config::validate(size_t workers) const {
   check(workers >= 1 && workers <= 6 && width >= 4 && width % 2 == 0 &&
-            height >= 2 && side > 0 && side <= 64 && frame && generation &&
+            height >= 2 && side > 0 &&
+            (side <= 64 || (mode >= 5 && side == 128)) && frame && generation &&
             frames && frames <= 16 &&
             generation <= std::numeric_limits<size_t>::max() - frames &&
-            shuffle <= 1 && reverse <= 1 && chunk && chunk <= 512 &&
+            (shuffle <= 1 || (mode >= 5 && shuffle <= 3)) && reverse <= 1 &&
+            chunk && chunk <= 512 &&
             (mode <= 2 ||
-             (mode == 4 && width == 256 && height == 128 && side == 64 &&
+             ((mode == 4 || mode == 5 || mode == 6) && width == 256 &&
+              height == 128 &&
+              (side == 64 ||
+               (mode >= 5 && (side == 16 || side == 32 || side == 128))) &&
               chunk == 512 && frames == 1 && verify && !fault) ||
              (mode == 3 && width == 256 && height == 128 &&
               (side == 32 || side == 64) && !verify)) &&
@@ -252,6 +260,15 @@ size_t Config::validate(size_t workers) const {
                   l.count() * (2048 + 24 * std::min(side * side, 8 * side));
   if (mode == 4)
     budget = l.count() * (slot + 1048576) + 67108864;
+  // Only active destinations construct the padded transpose stencil.
+  // Reserve a full slot per active tile, plus 16 KiB per padded cell
+  // for every parked owner, records and retained forward arrays.
+  if (mode >= 5) {
+    const auto active = std::min(workers, l.count());
+    budget = active * (slot + 1048576) +
+             (l.count() - active) * (slot / 2 + 1048576) + 67108864;
+    check(capacity <= 2147483648UL);
+  }
   check(capacity >= budget,
         "ScreenTiles capacity insufficient for slots and boundary strips");
   return budget;
@@ -266,7 +283,13 @@ Ids Config::placement(size_t workers, const Ids& excluded) const {
   Ids owners(Partition(width, height, side).count());
   for (size_t i = 0; i < owners.size(); ++i)
     owners[i] = eligible[i % eligible.size()];
-  if (shuffle) {
+  if (shuffle == 3)
+    return cost_placement(FramePlan::read(*this).costs, eligible);
+  if (shuffle == 2) {
+    for (size_t i = 0; i < owners.size(); ++i)
+      owners[i] = eligible[i * eligible.size() / owners.size()];
+  }
+  if (shuffle == 1) {
     std::mt19937_64 rng(seed);
     std::shuffle(owners.begin(), owners.end(), rng);
   }
@@ -346,7 +369,7 @@ struct Workspace {
           "Unexpected or duplicate screen reply");
     const size_t i = static_cast<size_t>(stream);
     stats.packets[i]++;
-    if (msg.config.mode == 4)
+    if (msg.config.mode >= 4)
       std::printf("RECEIPT,%zu,%zu,%zu,%zu,%zu,%zu,%d,%d,%.12g,%.12g,%zu\n",
                   msg.generation, msg.source, tile, i, msg.ordinal, msg.count,
                   msg.pe, pe, now() - issued, msg.service,
@@ -504,7 +527,14 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
     file.open("tile_" + std::to_string(gen) + "_" + std::to_string(tile),
               std::ios::binary);
   }
+  std::vector<double> buffer;
+  if (c.mode >= 5)
+    buffer.reserve(85 * pixels.size());
   auto write = [&](double v) {
+    if (c.mode >= 5) {
+      buffer.push_back(v);
+      return;
+    }
     file.write(reinterpret_cast<const char*>(&v), sizeof(v));
   };
   const auto r = layout.rectangle(tile);
@@ -584,7 +614,14 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
       }
     }
   }
-  if (c.verify)
+  if (c.mode >= 5) {
+    const auto before = now();
+    file.write(reinterpret_cast<const char*>(buffer.data()),
+               static_cast<std::streamsize>(buffer.size() * sizeof(double)));
+    file.close();
+    std::printf("WRITE,%zu,%.12f,%.12f,%zu\n", tile, before, now(),
+                buffer.capacity() * sizeof(double));
+  } else if (c.verify)
     file.close();
 }
 
@@ -594,6 +631,8 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
   Partition l(c.width, c.height, c.side);
   check(msg.config == c && msg.destination == tile && tile < l.count(),
         "Wrong screen configuration or destination");
+  if (c.mode >= 5 && msg.kind == Kind::Prepare)
+    std::printf("READY,%zu,%d,%.12f\n", tile, pe, now());
   if (c.mode == 3)
     return provider.probe(*this, c, tile, pe, node, std::move(msg));
   if (msg.kind == Kind::Prepare) {
@@ -604,7 +643,7 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
           "Stale screen generation");
     generation = msg.generation;
     next = Kind::Publish;
-    if (c.mode == 4) {
+    if (c.mode >= 4) {
       live = std::make_shared<LiveFrame>(FramePlan::read(c));
       next = Kind::Centers;
     }
@@ -615,7 +654,7 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
     check(generation && msg.generation == generation, "Stale screen packet");
     if (msg.kind == Kind::Pull) {
       check(msg.source < l.count() && msg.pe >= 0 && msg.node >= 0);
-      if (c.mode == 4) {
+      if (c.mode >= 4) {
         check(live && live->served.emplace(msg.stream, msg.source, msg.ordinal)
                           .second,
               "Duplicate analytic pull");
@@ -635,7 +674,10 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
         check(msg.kind == Kind::ContinueBatch && msg.source == tile &&
               a.cursor && msg.ordinal == a.cursor &&
               msg.count == static_cast<size_t>(next));
-      if (a.cursor < a.pending.size()) {
+      if (!a.cursor)
+        a.started = t;
+      const size_t limit = std::min(a.pending.size(), a.cursor + a.plan.batch);
+      while (a.cursor < limit) {
         const auto id = a.pending.at(a.cursor++);
         check((next == Kind::Centers
                    ? id < l.cells() && l.owner(id) == tile
@@ -644,17 +686,43 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
                          a.selected(id - l.cells())));
         auto [it, inserted] = a.records.try_emplace(id);
         check(inserted);
-        provider.solve(a.plan, id, generation, tile, pe, it->second);
+        if (c.mode == 5) {
+          // Consume the thread-local allowance before invoking the diagnostic.
+          // Both nested monitors and a direct integrator entry then fail.
+          EventDispatch denied(false);
+          denied.start = -1.;
+          check(provider.replay != nullptr);
+          provider.replay(a.replay, tile, id, it->second);
+        } else
+          provider.solve(a.plan, id, generation, tile, pe, it->second);
         check(it->second.state == Record::State::Complete &&
               it->second.work.attempts == 1);
-        if (a.cursor < a.pending.size())
-          return {c,
-                  generation,
-                  tile,
-                  tile,
-                  a.cursor,
-                  static_cast<size_t>(next),
-                  Kind::ContinueBatch};
+      }
+      if (c.mode >= 5) {
+        double duration = now() - t;
+        a.busy += duration;
+        a.longest = std::max(a.longest, duration);
+        ++a.actions;
+      }
+      if (a.cursor < a.pending.size())
+        return {c,
+                generation,
+                tile,
+                tile,
+                a.cursor,
+                static_cast<size_t>(next),
+                Kind::ContinueBatch};
+      if (c.mode >= 5) {
+        std::ostringstream tid;
+        tid << std::this_thread::get_id();
+        std::printf(
+            "RUN,%zu,%d,%s,%d,%zu,%zu,%.12f,%.12f,%.12g,%.12g,%zu,%zu,%zu,%"
+            "zu\n",
+            tile, pe, tid.str().c_str(), int(next), a.cursor, a.actions,
+            a.started, now(), a.busy, a.longest, a.records.size(),
+            sizeof(Record), a.pending.capacity(), a.mask.capacity());
+        a.longest = a.busy = 0.;
+        a.actions = 0;
       }
       Message done{c, generation, tile,           0,  static_cast<size_t>(next),
                    0, Kind::Done, Stream::Direct, pe, node};
@@ -703,12 +771,24 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
             break;
           case Stream::Forward:
             work->forward();
+            if (c.mode >= 5)
+              std::printf("FORWARD,%zu,%.12f,%.12f,%.12f\n", tile, work->start,
+                          t, now());
             work->prepare(c, generation, Stream::Reverse, work->halo);
             break;
           case Stream::Reverse: {
             work->transpose();
             if (live) {
+              const auto before_output = now();
               work->baseline(generation);
+              if (c.mode >= 5)
+                std::printf(
+                    "REVERSE,%zu,%.12f,%.12f,%.12f,%zu,%zu,%zu,%zu,%zu,%zu,%"
+                    "zu\n",
+                    tile, t, before_output, now(), work->stats.storage,
+                    work->stencil.storage(), work->halo.capacity(),
+                    work->scores.capacity(), work->predictions.capacity(),
+                    work->values.capacity(), work->keys.capacity());
               work->stats.compute += now() - t;
               next = Kind::More;
               return work->send_scores(c, pe, node);
@@ -722,6 +802,10 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
           }
           case Stream::Direct:
             work->finish(c, generation, provider, live.get());
+            if (c.mode >= 5)
+              std::printf("FILTER,%zu,%.12f,%.12f,%zu,%zu,%zu\n", tile, t,
+                          now(), work->stats.storage, work->stencil.storage(),
+                          live->served.size());
             complete = true;
             next = live ? Kind::Release : Kind::Prepare;
             break;
@@ -792,7 +876,9 @@ std::vector<Message> Controller::begin(const Config& c, size_t workers,
         owners.empty());
   std::printf("START,%zu,%zu,%zu,%zu,%zu,%zu\n", c.width, c.height, c.side,
               workers, tiles, budget);
-  if (c.mode == 4)
+  if (c.mode >= 5)
+    std::printf("BEGIN,%.12f\n", now());
+  if (c.mode >= 4)
     ranking = std::make_shared<FrameRanking>(FramePlan::read(c));
   generation = c.generation;
   owners.resize(tiles, workers);
@@ -809,6 +895,8 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
                                         FrameSink& finish) {
   const size_t n = owners.size(), id = msg.source,
                pe = static_cast<size_t>(msg.pe);
+  if (c.mode >= 5 && msg.kind == Kind::Done)
+    std::printf("ACK,%zu,%d,%zu,%.12f\n", id, int(stage), msg.bytes(), now());
   if (msg.kind == Kind::Scores) {
     check(ranking && msg.config == c && generation == msg.generation &&
           stage == Kind::Render && id < n && owners[id] == pe &&
@@ -833,7 +921,7 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
     slots[pe] = n;
     const auto& t = msg.totals;
     if (stage == Kind::Render && ranking)
-      check(ranking->received.at(id) == 32768);
+      check(ranking->received.at(id) == 8 * c.side * c.side);
     if (stage == (ranking ? Kind::Correct : Kind::Render)) {
       auto r = Partition(c.width, c.height, c.side).rectangle(id);
       if (c.mode != 3)
@@ -854,6 +942,8 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
   seen[id] = 1;
   std::vector<Message> out;
   if (++completed == n) {
+    if (c.mode >= 5)
+      std::printf("END,%d,%.12f\n", int(stage), now());
     for (auto i : slots)
       check(i == n);
     completed = 0;
@@ -879,7 +969,8 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
       auto cyclic = c;
       cyclic.shuffle = 0;
       check(owners == c.placement(slots.size(), {}) &&
-            (!c.shuffle || owners != cyclic.placement(slots.size(), {})));
+            (c.mode >= 5 || !c.shuffle ||
+             owners != cyclic.placement(slots.size(), {})));
       for (size_t i = 0; i < n; ++i)
         std::printf("PLACEMENT,%zu,%zu,%zu,%zu\n", generation, c.seed, i,
                     owners[i]);
@@ -887,6 +978,8 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
       stage = Kind::Centers;
     } else if (ranking && stage == Kind::Render) {
       ranking->freeze(generation);
+      if (c.mode >= 5)
+        std::printf("SORTED,%.12f\n", now());
       stage = Kind::Rays;
     } else if (stage == Kind::Rays)
       stage = Kind::Correct;

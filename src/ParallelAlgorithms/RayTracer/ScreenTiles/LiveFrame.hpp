@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <set>
 #include <string>
 #include <tuple>
@@ -21,6 +22,8 @@ struct FramePlan {
   ray_tracing::ObserverState observer{};
   double spin{};
   size_t pilot{}, count{};
+  size_t side = 64, batch = 1;
+  Ids costs{};
   uint64_t order{}, prefix{}, mask{}, scores{};
   static FramePlan parse(const Config& c, const std::string& text);
   static FramePlan read(const Config& c);
@@ -33,6 +36,9 @@ struct LiveFrame {
   std::set<std::tuple<Stream, size_t, size_t>> served{};
   Ids pending{}, mask{};
   size_t cursor = 0;
+  std::shared_ptr<Replay> replay{};
+  size_t actions = 0;
+  double started = 0., busy = 0., longest = 0.;
   bool selected(size_t q) const;
   void authorize(const Message& msg, size_t tile);
   const std::vector<double>& payload(size_t key, Stream stream) const;

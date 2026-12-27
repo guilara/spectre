@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <limits>
 #include <numeric>
 #include <sstream>
 #include <stdexcept>
@@ -28,6 +29,21 @@ void require(bool ok) {
     throw std::invalid_argument("Invalid analytic frame transaction");
 }
 }  // namespace
+Ids cost_placement(const Ids& costs, const Ids& eligible) {
+  require(!eligible.empty());
+  Ids order(costs.size()), owners(costs.size()), loads(eligible.size());
+  std::iota(order.begin(), order.end(), size_t{0});
+  std::stable_sort(order.begin(), order.end(),
+                   [&](size_t a, size_t b) { return costs[a] > costs[b]; });
+  for (auto id : order) {
+    auto it = std::min_element(loads.begin(), loads.end());
+    require(costs[id] > 0 &&
+            costs[id] <= std::numeric_limits<size_t>::max() - *it);
+    *it += costs[id];
+    owners[id] = eligible[static_cast<size_t>(it - loads.begin())];
+  }
+  return owners;
+}
 FramePlan FramePlan::parse(const Config& c, const std::string& text) {
   uint64_t hash = basis;
   for (unsigned char b : text)
@@ -50,6 +66,19 @@ FramePlan FramePlan::parse(const Config& c, const std::string& text) {
           result.count == (result.pilot        ? 8UL
                            : result.spin == 0. ? 10929UL
                                                : 6929UL));
+  if (c.mode >= 5) {
+    result.side = c.side;
+    in >> result.batch;
+    require(in &&
+            (result.batch == 1 || result.batch == 4 || result.batch == 16 ||
+             result.batch == 64) &&
+            (!result.pilot || c.side == 64));
+    if (c.shuffle == 3) {
+      result.costs.resize(d::Partition(256, 128, c.side).count());
+      for (auto& w : result.costs)
+        require((in >> w) && w);
+    }
+  }
   in >> std::ws;
   require(in.eof());
   return result;
@@ -68,7 +97,7 @@ bool LiveFrame::selected(size_t q) const {
 void LiveFrame::authorize(const Message& msg, size_t tile) {
   require(pending.empty() && cursor == 0 && msg.data.empty() &&
           msg.ordinal == 0 && msg.source == 0);
-  const d::Partition layout(256, 128, 64);
+  const d::Partition layout(256, 128, plan.side);
   if (msg.kind == Kind::Centers) {
     require(msg.ids.empty() && !msg.count && records.empty());
     for (auto p : layout.pixels(tile)) {
@@ -87,8 +116,8 @@ void LiveFrame::authorize(const Message& msg, size_t tile) {
     }
   } else {
     // Each of 512 bitmap records describes 512 consecutive physical samples.
-    require(msg.kind == Kind::Rays && records.size() == 4096 && mask.empty() &&
-            msg.count == 512 && msg.ids.size() == 4096 &&
+    require(msg.kind == Kind::Rays && records.size() == plan.side * plan.side &&
+            mask.empty() && msg.count == 512 && msg.ids.size() == 4096 &&
             std::accumulate(msg.ids.begin(), msg.ids.end(), basis, update) ==
                 plan.mask);
     size_t total = 0;
@@ -111,16 +140,23 @@ const std::vector<double>& LiveFrame::payload(size_t key, Stream stream) const {
   return r.fields;
 }
 FrameRanking::FrameRanking(FramePlan input)
-    : plan(input), scores(8 * cells), received(8) {}
+    : plan(input),
+      scores(8 * cells),
+      received(d::Partition(256, 128, plan.side).count()) {
+  require(plan.side == 16 || plan.side == 32 || plan.side == 64 ||
+          plan.side == 128);
+}
 Message FrameRanking::collect(const Message& msg) {
   const auto id = msg.source;
   auto& first = received.at(id);
-  require(msg.kind == Kind::Scores && msg.ordinal == first && first < cells &&
-          msg.count == 512 && msg.ids.empty() &&
-          msg.data.size() == 5 * msg.count);
+  require(msg.kind == Kind::Scores && msg.ordinal == first &&
+          first < 8 * plan.side * plan.side && msg.count == 512 &&
+          msg.ids.empty() && msg.data.size() == 5 * msg.count);
+  const auto rect = d::Partition(256, 128, plan.side).rectangle(id);
   for (size_t j = 0; j < msg.count; ++j) {
     const size_t i = first + j;
-    const auto q = (id / 4 * 64 + i / 512) * 2048 + (id % 4) * 512 + i % 512;
+    const auto q = (rect.y + i / (8 * rect.width)) * 2048 + rect.x * 8 +
+                   i % (8 * rect.width);
     auto& s = scores.at(q);
     const auto* v = msg.data.data() + 5 * j;
     require((v[0] == 0. || v[0] == 1.) && std::isfinite(v[1]) && v[1] > 0. &&
@@ -138,7 +174,7 @@ Message FrameRanking::collect(const Message& msg) {
 }
 void FrameRanking::freeze(size_t generation) {
   for (auto n : received)
-    require(n == cells);
+    require(n == 8 * plan.side * plan.side);
   require(mask.empty());
   uint64_t fields = basis;
   for (const auto& s : scores)
