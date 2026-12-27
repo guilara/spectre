@@ -36,6 +36,8 @@ struct SphericalOccurrence {
 class SphericalFilter {
  public:
   SphericalFilter(size_t width, size_t height);
+  /// Scalar layout without a resident position table for local stencils.
+  SphericalFilter(size_t width, size_t height, bool cache_positions);
   const std::vector<Point>& positions() const { return positions_; }
   Vector direction(Point position) const;
   double area(size_t pixel) const;

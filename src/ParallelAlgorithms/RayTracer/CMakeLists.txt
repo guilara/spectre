@@ -16,6 +16,8 @@ spectre_target_sources(
   BeamReconstruction.cpp
   BeamRequest.cpp
   DiffuseFilter.cpp
+  DiffuseRenderer.cpp
+  DiffuseTile.cpp
   SourceFilter.cpp
   SphericalFilter.cpp
   DiffuseSession.cpp
@@ -41,6 +43,8 @@ spectre_target_sources(
 set_property(SOURCE
   BeamReconstruction.cpp
   DiffuseFilter.cpp
+  DiffuseRenderer.cpp
+  DiffuseTile.cpp
   SourceFilter.cpp
   SphericalFilter.cpp
   DiffuseSession.cpp
@@ -58,6 +62,8 @@ spectre_target_headers(
   BeamReconstruction.hpp
   BeamRequest.hpp
   DiffuseFilter.hpp
+  DiffuseRenderer.hpp
+  DiffuseTile.hpp
   SourceFilter.hpp
   SphericalFilter.hpp
   DiffuseSession.hpp
@@ -97,6 +103,8 @@ target_link_libraries(
   Parallel
   SpectreKokkos
   Utilities
+  PRIVATE
+  LAPACK::LAPACK
   )
 
 add_subdirectory(BackgroundSpacetimes)

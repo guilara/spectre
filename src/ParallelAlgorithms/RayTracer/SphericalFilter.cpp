@@ -53,9 +53,19 @@ SphericalPrediction predict_spherical(Vector center, Vector node, Basis axes,
 }
 
 SphericalFilter::SphericalFilter(size_t width, size_t height)
+    : SphericalFilter(width, height, true) {}
+SphericalFilter::SphericalFilter(size_t width, size_t height,
+                                 bool cache_positions)
     : grid_{width, height, true, 0.} {
   require(width % 2 == 0 and height >= 2 and width >= 4);
-  positions_ = grid_.positions(0, grid_.size());
+  const size_t count = grid_.size();
+  if (not cache_positions) {
+    return;
+  }
+  positions_.reserve(count);
+  for (size_t q = 0; q < count; ++q) {
+    positions_.push_back(grid_.position(q));
+  }
 }
 Vector SphericalFilter::direction(Point p) const {
   const auto [x, y] = fold_spherical(grid_, p);
@@ -67,14 +77,14 @@ Vector SphericalFilter::direction(Point p) const {
           std::sin(theta) * std::cos(longitude), std::cos(theta)};
 }
 double SphericalFilter::area(size_t pixel) const {
-  require(pixel < positions_.size() / 8);
+  require(pixel < grid_.size() / 8);
   const double step = pi / grid_.height;
   return 4 * pi / grid_.width * std::sin(step * .5) *
          std::sin(step * (pixel / grid_.width + .5));
 }
 std::vector<SphericalOccurrence> SphericalFilter::occurrences(
     size_t pixel) const {
-  require(pixel < positions_.size() / 8);
+  require(pixel < grid_.size() / 8);
   std::vector<SphericalOccurrence> out;
   out.reserve(128);
   const double x = pixel % grid_.width + .5, y = pixel / grid_.width + .5;
@@ -87,7 +97,8 @@ std::vector<SphericalOccurrence> SphericalFilter::occurrences(
       const bool reverse = y + j < 0. or y + j > grid_.height;
       for (size_t slot = 0; slot < 8; ++slot) {
         const size_t key = 8 * cell + slot;
-        const auto [u, v] = positions_[key];
+        const auto [u, v] =
+            positions_.empty() ? grid_.position(key) : positions_[key];
         const double kernel =
             gaussian_weight(i + (u - a), j + (reverse ? b - v : v - b));
         if (kernel > 0. and v > 0.) {
@@ -102,10 +113,10 @@ std::vector<SphericalOccurrence> SphericalFilter::occurrences(
 std::vector<double> SphericalFilter::average(size_t first, size_t count,
                                              std::span<const double> values,
                                              size_t channels) const {
-  const size_t cells = positions_.size() / 8;
+  const size_t cells = grid_.size() / 8;
   require(first <= cells and count <= cells - first and channels > 0 and
           values.size() % channels == 0 and
-          values.size() / channels == positions_.size());
+          values.size() / channels == grid_.size());
   std::vector<double> out(count * channels);
   for (size_t j = 0; j < count; ++j) {
     double total = 0.;

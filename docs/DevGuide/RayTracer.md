@@ -910,6 +910,156 @@ The strict mean is NaN for any unresolved weight. Flux bounds assume
 unit-bounded channels and correct inherited light. They cannot diagnose
 wrong visibility, inaccurate directions or insufficient quadrature.
 
+### Native serial diffuse reference
+
+Use `ParallelAlgorithms/RayTracer/DiffuseRenderer.hpp` in namespace
+`ray_tracing::screen::diffuse` for deterministic full-frame replay. This
+opt-in reference lives in RayTracerCore under its existing Kokkos build
+guard. It requires no initialized Kokkos runtime. Use a single-threaded
+BLAS for the small LAPACK calls. It does no session work or team launches.
+
+Supply the exact compatible PhotonEvents cache keys to `Frame`. Use the
+original metadata builder, including the full observer tetrad, epoch,
+background, solver settings and target. Frame checks layout and common
+metadata equality and retains both original strings, including signed
+zeros. The two paths have distinct EventMethod and Evolution fields
+(Tangent DOPRI5/21 with RestartCenter=0 and Ray DOPRI5/7). The identity
+prefix is SphericalFilter-v1/C8-r0-v1/7562000/log followed by dimensions,
+the byte length of the tangent key and the two keys. The complete cache
+keys must already be valid for reuse. Keep sky, exposure, scheduling,
+owner and generation separate. Never use object addresses as identity.
+
+Use centered full-sphere cameras only. Width must be even and at least
+four, height at least two, with at most 2^24 cells. For column x and row
+y use center p = width * y + x and direct key q = 8p + slot (0 through 7).
+SharedSampling.cpp defines the eight scrambled Sobol word pairs (seed
+7562000, replicate zero). Its original SplitMix64 shift depends on linear
+cell and axis. The legacy seed records stream provenance, independent of
+the current resolution. C8 positions use pixel edges and axes right then
+down. `event_pixel` gives the corresponding fractional camera index with
+zero at the first center. Do not use calibrated LaunchEncoder rotations.
+
+1. Submit a `Request` of one kind with the frame identity, destination,
+   generation and unique keys. A worker with an initialized background
+   and camera can use `trace_event_sample` one launch at a time with the
+   matching policy. Convert its single member with `center_reply` or
+   `direct_reply`. Keep field ownership and initialization outside this
+   layer. Replay can construct the same records directly. Each `Batch`
+   owns the original request and value rows in arbitrary reply order.
+   Reconcile against the separately retained request before commit.
+2. Construct `Renderer` with a complete center batch and a retained-array
+   byte limit. Center rows store launch, two orthonormal launch axes,
+   unit sky and two angular derivative vectors indexed by axis then
+   Cartesian component. Axes cross to the launch direction. Use the
+   event sky (negative normalized inertial momentum covector). A valid
+   derivative requires an unflagged crossing. Missing derivatives retain
+   the center class but leave displaced light unresolved, even for a
+   center absence. Finite singular maps are valid.
+3. For displacement on the launch sphere, `predict_spherical` projects
+   the spherical logarithm on the axes, applies the columns and normalizes
+   sky plus change. Keep d, the change norm before normalization. Zero
+   displacement gives zero change. Ambiguous antipodes are rejected.
+   The maximum outgoing residual r compares this predictor to each valid
+   neighbor sky with atan2 of cross norm and dot, in radians.
+4. For each target in row-major order, visit offsets −2 through 2 by row
+   then column, then slot. Wrap longitude, reflect latitude including
+   the fractional offset and shift half a turn on reflection. Preserve
+   every preimage inside the inclusive radius-two disk. Multiply the
+   Gaussian exp(−radius²) by 2π²/(8 width height) and sin(colatitude).
+   Use ordered Neumaier summation for the full denominator, then direct
+   binary64 division for L. Pixel area Ω in sr uses the sine product in
+   SphericalFilter::area. Form fractions f by inherited assessment.
+   Use m = sum of 2 f[h] f[k] for h increasing from 0 to 3 and k from
+   0 to h−1 (Crossing, ModelAbsent, NumericalMiss, Incomplete). Accumulate
+   W and M in target then occurrence order with fused multiply-add of L
+   times Ω and L times the rounded product Ωm respectively.
+5. Call `rank(renderer.scores(), policy)`. Index in the returned vector is
+   zero-based rank. Both policies first take all slots of centers differing
+   from any left, right, up or down assessment (including reflected polar
+   edges), by descending M. Reasons do not subdivide assessments.
+   AmSigma then ranks remaining valid maps by decreasing largest singular
+   value from DGESDD of the two by three array, including valid zero.
+   AmGeom instead takes remaining d > 0.01 or r > 0.001 by decreasing
+   max(d/0.01, r/0.001) over available terms. Neither available means
+   ineligible. Append remaining keys. All tiers break exact ties by
+   decreasing W then increasing q. Freeze these decisions for the frame.
+6. A count-only plan takes the first n keys. For archived charges indexed
+   by q, use `select` with a maximum count and optional query budget.
+   `allowance` floors the product of original tangent queries and a
+   rational fraction in [0,1]. Stop before the first unaffordable key,
+   accepting equality and free keys. Spend, next charge and remaining
+   budget are retrospective. Reconciliation counts all reported work,
+   including failures, checks overflow and rejects an overrun of an
+   optional prior reservation. It cannot enforce a live ceiling. Future
+   dispatchers must reserve or interrupt before overspending and fence
+   replays of already committed generations.
+7. Pass a complete direct batch for the selected set to `render` with a
+   first pixel, count and optional pure sky function. Each call starts
+   from frozen predictions. Completed replies replace every occurrence.
+   Only direct ModelAbsent supplies established zero. NumericalMiss and
+   Incomplete are unknown. Aborted and failed execution leave predictions
+   unchanged. Preserve the reply statuses separately. Missing, stale,
+   duplicate and incompatible rows throw. `filter_pixel` also works on a
+   single ordered footprint of raw weights and optional linear colors.
+   Unknown contributions keep the denominator and invalidate strict
+   intensity and flux (NaN). Preview_zero retains only known light over
+   the same denominator. Flux equals intensity times Ω. Default channels
+   are white, directional RGB, one-degree checker and three bands.
+
+All inputs are borrowed only for the call. Accessor references live with
+the renderer. `storage_bytes` estimates positions, scores and predictions
+before allocation. Budget input rows, key lists, sorting, pointer indices,
+output and allocator overhead separately. Rendering a range bounds output
+and footprint scratch only. This monolithic oracle is for small validation
+frames. Large workers should regenerate C8 positions and predictions from
+owned donors and use ordered local contributions.
+
+### Tiled diffuse arithmetic
+
+`DiffuseTile.hpp` provides synchronous local operations. A driver controls
+admission, delivery and continuation. Use the same centered panorama,
+sampling identity and source conventions as the serial reference.
+
+1. Construct a `Partition` for the rectangle. Owner numbers are row-major
+   tile IDs. A partial rectangle owns only its clipped cells. Bind an agreed
+   configuration number to the full scene and layout, keeping worker
+   placement separate. Persist the scene and physical keys across repartition.
+2. Check `admission` against available bytes before allocating tile scratch.
+   Its conservative estimate reserves 32 KiB per cell padded by four on
+   every side. This covers one active destination, one transient peer job,
+   three stencils (at most 200 taps per row each), centers, predictions,
+   scores, key lists, receipts, one outgoing and incoming chunk, sparse
+   corrections, local sorting and output rows for the serial study layout.
+   Budget any additional resident states, allocator overhead, runtime,
+   global merge, ledgers and buffered output separately. The estimate
+   does not enforce an allocator limit.
+3. Construct a `Stencil` over sorted output pixels. Each tap indexes the
+   stencil's unique physical keys. Keep repeated taps. The uncached
+   `SphericalFilter` regenerates positions and has an empty position vector.
+   Use `Receipts` per pass and destination with sorted unique IDs. Edges,
+   centers, classes and reverse use cell IDs. Samples and direct use C8
+   keys. Pass matching typed storage as bytes. The receiver must keep the
+   same output buffer alive across deliveries. Packet encoding assumes
+   trusted peers with identical ABI. Use field serialization across processes.
+4. Pack one requested chunk at a time, including an empty completion.
+   Validate the route, key list and lengths with `accept`. Reject retries.
+   If `ready()` is false, retain the inbox and owned buffers, release the
+   compute slot and resume on delivery. Use `first_missing()` to diagnose
+   a stall. Reserve a separate delivery credit so a waiting tile cannot
+   block its producer.
+5. Compute donor scores once with `neighbors` and `donor_score`. Include
+   the largest valid excursion divided by 0.01 in each key's severity.
+   Obtain predictions by `reconstruct` or sample delivery. Return each
+   pixel's `mixture` to its sample owners. Enumerate targets with
+   `pixels(id, 2)` and apply `transpose_row` in ascending target order.
+   Reproducing a remote mixture can require another two cells of support.
+   Restrict mixing to boundary keys only when using a compatible order.
+6. Freeze scores and use `sort_key` with a global selection supplied by
+   the driver. Replace all uses of each purchased key with `replacement`
+   and call `filter` for affected rows. An aborted reply fails the pass.
+   Send final rows to the sink before reusing scratch. Never retain spans
+   across destruction of their owning stencil.
+
 ## Python packages and dependencies
 
 The default installation includes both production and research code.

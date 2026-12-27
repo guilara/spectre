@@ -98,3 +98,22 @@ if (ENABLE_PYTHON)
   set_property(TEST Unit.RayTracer.Python.NativeDependencies APPEND PROPERTY
     ENVIRONMENT "RAY_TRACER_DEPENDENCIES=${dependency_file}")
 endif()
+
+# Verify the serial reference without the normal Kokkos test main.
+add_spectre_executable(Test_DiffuseRenderer EXCLUDE_FROM_ALL
+  Test_DiffuseRenderer.cpp)
+target_link_libraries(Test_DiffuseRenderer PRIVATE RayTracerCore)
+add_dependencies(Test_RayTracer Test_DiffuseRenderer)
+add_test(NAME Unit.ParallelAlgorithms.RayTracer.DiffuseRenderer
+  COMMAND Test_DiffuseRenderer)
+set_tests_properties(Unit.ParallelAlgorithms.RayTracer.DiffuseRenderer
+  PROPERTIES LABELS "unit;parallelalgorithms")
+# Verify the tiled reference without the normal Kokkos test main.
+add_spectre_executable(Test_DiffuseTile EXCLUDE_FROM_ALL
+  Test_DiffuseTile.cpp)
+target_link_libraries(Test_DiffuseTile PRIVATE RayTracerCore)
+add_dependencies(Test_RayTracer Test_DiffuseTile)
+add_test(NAME Unit.ParallelAlgorithms.RayTracer.DiffuseTile
+  COMMAND Test_DiffuseTile)
+set_tests_properties(Unit.ParallelAlgorithms.RayTracer.DiffuseTile
+  PROPERTIES LABELS "unit;parallelalgorithms")
