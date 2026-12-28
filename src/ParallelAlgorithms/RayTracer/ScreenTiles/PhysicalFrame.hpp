@@ -42,6 +42,7 @@ struct Snapshot {
   std::shared_ptr<const PhysicalFrame> frame{};
   Operation operation = Operation::Validate;
   size_t batch = 1, planning_workers = 0, archive_token = 0;
+  bool compact = false;
   bool operator==(const Snapshot& other) const;
   void pup(PUP::er& p);
 };

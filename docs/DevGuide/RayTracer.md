@@ -1710,10 +1710,10 @@ Only Render authorizes integration. Live qualification is pending.
 For Validate, `PlanningWorkers` above zero additionally models that
 many eligible PEs. Otherwise omit it or set it to zero. VALIDATED
 prints width, height, planned bytes, C8 version and whether tile
-output fits the 196608-pixel limit. Larger inputs support planning
-only. Capacity is aggregate renderer bytes. Shuffle defaults to 0
-(cyclic) with seed 113. Use 1 for a seeded permutation or 2 for
-blocks. Admission accounts for excluded PEs.
+output fits the selected writer limit. Comparison supports planning
+only above 196608 pixels. Capacity is aggregate renderer bytes.
+Shuffle defaults to 0 (cyclic) with seed 113. Use 1 for a seeded
+permutation or 2 for blocks. Admission accounts for excluded PEs.
 Use an empty writable working directory per execution. Existing
 baseline and final tile files are protected against name collisions
 at preflight. Do not share an output directory with concurrent jobs.
@@ -1855,3 +1855,36 @@ Crossings use forward sky and a rank-one angular derivative of length
 1 + (cell mod 3). Directs use the launch direction except for keys
 divisible by 29, which remain incomplete. This fixture tests changes in
 availability. Its brightness has no geodesic interpretation.
+
+### Compact owner images
+
+The optional PhysicalFrame.Execution.Output is Comparison by default.
+For FullSphere or grouped Perspective choose Compact to replace both
+comparison files with a corrected image. See the solver-free
+[compact example](../../tests/InputFiles/RayTracing/ScreenCompact.yaml).
+Use a fresh working directory. Validate reports COMPACT_PLAN with
+logical disk bytes, additional aggregate bytes, per-slot bytes and
+tile count. The comparison limit of 196608 visible targets still
+applies to Comparison. Compact retains the sampling, capacity and
+executable constraints. Replay requires Comparison.
+
+Each owner writes one exclusive numbered shard in compact_GENERATION.
+The controller checks the complete set after all releases. Consume
+only a directory with a valid manifest and verified shards. Use
+screen_tiles::compact_image::read with the expected Config from the
+same build. Its callback receives the row-major visible index, Pixel
+and final assessment fractions. Treat results as provisional until
+read returns. This local protocol requires hard links. It offers no
+interruption recovery or power-loss durability.
+
+Each 112-byte record contains little-endian binary64 solid angle in
+steradians, unknown weight, eight linear zero-preview channels and
+four normalized assessment weights. Channel order is white, directional
+RGB, checker and bands RGB. Assessment order is Crossing, ModelAbsent,
+NumericalMiss and Incomplete. These weights classify the contributing
+direct terminals or their center proxies. A crossing may lack a usable
+prediction. Use the unknown weight for validity. At zero unknown weight
+strict intensity equals the preview and flux is intensity times solid
+angle. Otherwise both strict fields are NaNs. The original footprint
+denominator is unavailable. Use Comparison for baseline, decision
+diagnostics or per-key predictions.

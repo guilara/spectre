@@ -9,6 +9,7 @@
 #include <string>
 
 #include "ParallelAlgorithms/RayTracer/PerspectiveFilter.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/CompactImage.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Radix.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenProtocol.hpp"
 #include "ParallelAlgorithms/RayTracer/SharedSampling.hpp"
@@ -36,7 +37,7 @@ size_t StoragePlan::admit(size_t capacity) const {
 StoragePlan plan_storage(size_t width, size_t height, size_t side,
                          size_t workers, size_t reserved, StencilPolicy policy,
                          StorageModel model, size_t chunk, DirectBudget budget,
-                         const PhysicalFrame* frame) {
+                         const PhysicalFrame* frame, bool compact) {
   // Check operands before arithmetic. With <= 2^26 cells and tiles,
   // <= 2^31 PEs and side <= 128 even 2^30 bytes per tile fits size_t.
   static_assert(std::numeric_limits<size_t>::digits >= 64);
@@ -85,6 +86,8 @@ StoragePlan plan_storage(size_t width, size_t height, size_t side,
   // active destination, including both endpoints and serialization buffers.
   const size_t slot = 32768 * padded + 1048576;
   plan.render = control + active * slot;
+  if (compact && (!frame || model != StorageModel::Radix))
+    throw std::invalid_argument("Compact requires a physical frame");
   if (model == StorageModel::Streaming)
     return plan;
 
@@ -117,6 +120,13 @@ StoragePlan plan_storage(size_t width, size_t height, size_t side,
   plan.render = resident + centers + active * slot + selector;
   plan.selection = resident + centers + selector;
   plan.correction = resident + ordinary + active * slot + selector;
+  if (compact) {
+    const auto output = compact_image::plan(width, height, side, active);
+    plan.output_bytes = output.disk;
+    plan.render += output.memory;
+    plan.selection += output.memory;
+    plan.correction += output.memory;
+  }
   return plan;
 }
 }  // namespace screen_tiles

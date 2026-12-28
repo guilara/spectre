@@ -140,6 +140,12 @@ struct Action {
   static constexpr Options::String help{
       "Validate, Synthetic, Replay or Render."};
 };
+struct Output {
+  using group = Execution;
+  using type = std::string;
+  static constexpr Options::String help{
+      "Comparison (default) or Compact lossless owner shards."};
+};
 struct Batch {
   using group = Execution;
   using type = size_t;
@@ -178,7 +184,7 @@ using Base =
                Capacity, StencilPolicy, Seed, Shuffle, Mass, SpinZ, Epoch,
                Position, Motion, TargetRadius, Lookback, EnergyLimit,
                EscapeRadius, AbsoluteTolerance, RelativeTolerance, MaxTrials,
-               MaxQueries, MaxRootWork, Action, Batch, PlanningWorkers>;
+               MaxQueries, MaxRootWork, Action, Output, Batch, PlanningWorkers>;
 
 template <class... Legs>
 Config parse(const Options::Option& option) {
@@ -207,6 +213,8 @@ Config parse(const Options::Option& option) {
   if (copy["Execution"].IsMap() &&
       !copy["Execution"]["PlanningWorkers"].IsDefined())
     copy["Execution"]["PlanningWorkers"] = 0;
+  if (copy["Execution"].IsMap() && !copy["Execution"]["Output"].IsDefined())
+    copy["Execution"]["Output"] = "Comparison";
   if (!copy["Shuffle"].IsDefined())
     copy["Shuffle"] = 0;
   if (!copy["Seed"].IsDefined())
@@ -257,6 +265,12 @@ Config parse(const Options::Option& option) {
     s.operation = Operation::Synthetic;
   else if (action != "Validate")
     throw std::invalid_argument("Unknown physical action");
+  const auto output = get(Output{});
+  s.compact = output == "Compact";
+  if (!s.compact && output != "Comparison")
+    throw std::invalid_argument("Unknown physical Output");
+  if (s.compact && s.operation == Operation::Replay)
+    throw std::invalid_argument("Compact Replay is unsupported");
   c.mode = s.operation == Operation::Replay ? 5 : 6;
   c.verify = s.operation != Operation::Validate;
   s.archive_token = get(ArchiveToken{});

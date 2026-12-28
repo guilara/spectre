@@ -60,6 +60,17 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.PhysicalOptions",
   perspective.replace(perspective.find("CountV1"), 7, "EligibleV1");
   const auto margin = parse(perspective);
   CHECK(margin.snapshot.frame->margin);
+  CHECK_FALSE(margin.snapshot.compact);
+  auto product = perspective;
+  product.insert(product.find("Action:"), "Output: Compact, ");
+  CHECK(parse(product).snapshot.compact);
+  auto replay = product;
+  replay.replace(replay.find("Validate"), 8, "Replay");
+  CHECK_THROWS_WITH(parse(replay), Catch::Matchers::ContainsSubstring(
+                                       "Compact Replay is unsupported"));
+  product.replace(product.find("Compact"), 7, "Lossy");
+  CHECK_THROWS_WITH(parse(product), Catch::Matchers::ContainsSubstring(
+                                        "Unknown physical Output"));
   CHECK(margin.keys() > 18 * 9 * 8);
   auto clip = perspective;
   clip.insert(clip.find("}}"), ", Boundary: Clip");

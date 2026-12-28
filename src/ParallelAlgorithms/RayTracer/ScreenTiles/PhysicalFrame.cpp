@@ -87,8 +87,9 @@ void PhysicalFrame::pup(PUP::er& p) {
   p | eligible;
 }
 bool Snapshot::operator==(const Snapshot& other) const {
-  return archive_token == other.archive_token && operation == other.operation &&
-         batch == other.batch && planning_workers == other.planning_workers &&
+  return compact == other.compact && archive_token == other.archive_token &&
+         operation == other.operation && batch == other.batch &&
+         planning_workers == other.planning_workers &&
          (frame == other.frame ||
           (frame && other.frame &&
            frame->decision(0) == other.frame->decision(0)));
@@ -108,6 +109,7 @@ void Snapshot::pup(PUP::er& p) {
   p | batch;
   p | planning_workers;
   p | archive_token;
+  p | compact;
   if (p.isUnpacking())
     frame = std::make_shared<const PhysicalFrame>(value);
 }
@@ -155,7 +157,8 @@ void validate_physical(const Config& c) {
       layout.plane()
           ? f.eligible
           : ray_tracing::screen::C8{c.width, c.height, true, 0.}.size();
-  if ((c.snapshot.operation == Operation::Replay) !=
+  if ((c.snapshot.compact && c.snapshot.operation == Operation::Replay) ||
+      (c.snapshot.operation == Operation::Replay) !=
           (c.snapshot.archive_token != 0) ||
       f.width != c.width || f.height != c.height ||
       c.direct.kind == DirectBudget::Kind::Legacy ||

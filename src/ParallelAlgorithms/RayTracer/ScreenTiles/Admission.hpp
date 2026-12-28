@@ -25,5 +25,6 @@ StoragePlan plan_storage(size_t width, size_t height, size_t side,
                          size_t workers, size_t reserved, StencilPolicy policy,
                          StorageModel model, size_t chunk = 512,
                          DirectBudget budget = {},
-                         const PhysicalFrame* frame = nullptr);
+                         const PhysicalFrame* frame = nullptr,
+                         bool compact = false);
 }  // namespace screen_tiles

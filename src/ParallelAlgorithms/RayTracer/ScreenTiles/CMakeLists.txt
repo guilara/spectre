@@ -4,6 +4,7 @@
 add_spectre_library(ScreenTileProtocol)
 spectre_target_sources(ScreenTileProtocol PRIVATE
   Admission.cpp
+  CompactImage.cpp
   PhysicalFrame.cpp
   PhysicalOptions.cpp
   DirectBudget.cpp
@@ -18,6 +19,7 @@ spectre_target_headers(ScreenTileProtocol
   INCLUDE_DIRECTORY ${CMAKE_SOURCE_DIR}/src
   HEADERS
   Admission.hpp
+  CompactImage.hpp
   PhysicalFrame.hpp
   DirectBudget.hpp
   AnalyticLaunch.hpp
@@ -32,7 +34,7 @@ spectre_target_headers(ScreenTileProtocol
   )
 target_link_libraries(ScreenTileProtocol PUBLIC RayTracerCore Parallel Options)
 
-set_property(SOURCE PhysicalFrame.cpp AnalyticLaunch.cpp LiveFrame.cpp Radix.cpp ScreenProtocol.cpp ScreenResults.cpp
+set_property(SOURCE CompactImage.cpp PhysicalFrame.cpp AnalyticLaunch.cpp LiveFrame.cpp Radix.cpp ScreenProtocol.cpp ScreenResults.cpp
   APPEND PROPERTY COMPILE_OPTIONS -fno-reciprocal-math -ffp-contract=off)
 
 add_subdirectory(Actions)

@@ -14,6 +14,7 @@
 #include "ParallelAlgorithms/RayTracer/DiffuseTile.hpp"
 #include "ParallelAlgorithms/RayTracer/EventTrace.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenMath.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/CompactImage.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Diagnostics/Replay.hpp"
 
 namespace screen_tiles {
@@ -160,6 +161,8 @@ void summarize(const Config& c, size_t gen, const std::vector<Totals>& results,
               sum.scalar >= 36,
           "ScreenTiles 4K reference mismatch");
   }
+  if (c.snapshot.compact)
+    compact_image::publish(c);
   std::printf(
       "VALID,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%lx,%lx,%.16Lg,%.16Lg,%.16Lg,%"
       ".9g\n",

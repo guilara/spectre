@@ -28,6 +28,7 @@
 #include "ParallelAlgorithms/RayTracer/EventTrace.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenMath.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Admission.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/CompactImage.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/LiveFrame.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Radix.hpp"
 
@@ -339,14 +340,15 @@ size_t Config::validate(size_t workers, bool distributed,
   check(std::getenv("SPECTRE_SCREEN_STENCIL") == nullptr,
         "Remove SPECTRE_SCREEN_STENCIL and use ScreenTiles.StencilPolicy");
   Partition l(width, height, side);
-  check(!verify || l.cells() <= 196608,
+  check(!snapshot.compact || snapshot.frame != nullptr);
+  check(!verify || snapshot.compact || l.cells() <= 196608,
         "ScreenTiles verification or tile limit exceeded");
   check(!distributed || mode >= 4);
   return plan_storage(width, height, side, workers, reserved, policy,
                       mode < 4      ? StorageModel::Streaming
                       : distributed ? StorageModel::Radix
                                     : StorageModel::Legacy,
-                      chunk, direct, snapshot.frame.get())
+                      chunk, direct, snapshot.frame.get(), snapshot.compact)
       .admit(capacity);
 }
 Ids Config::placement(size_t workers, const Ids& excluded) const {
@@ -460,6 +462,7 @@ struct Workspace {
   Stream stream = Stream::Boundary;
   size_t cursor = 0;
   std::vector<Light> light{};
+  std::vector<unsigned char> assessments{};
   std::vector<diffuse::Prediction> predictions{};
   std::vector<Score> scores{};
   std::vector<Mixture> mixtures{};
@@ -628,12 +631,17 @@ struct Workspace {
     };
     std::vector<A> classes;
     auto& qids = geometry().keys();
+    const bool compact = state.live && state.live->plan.snapshot.compact;
+    if (compact)
+      assessments.reserve(qids.size());
     predictions.reserve(qids.size());
     light.reserve(qids.size());
     for (auto q : qids) {
       auto x = reconstruct(layout, q, center(q / 8));
       predictions.push_back(x);
       classes.push_back(x.assessment);
+      if (compact)
+        assessments.push_back(static_cast<unsigned char>(x.assessment));
       light.push_back(x.excursion ? Light(diffuse_skies(x.sky))
                       : layout.plane() && x.assessment == A::ModelAbsent
                           ? Light(Colors{})
@@ -762,13 +770,19 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
       continue;
     auto k = index_of(ids, keys[j]);
     changed[k] = true;
-    light[k] = replacement(
-        {keys[j], {}, Status::Completed, decode(values.data() + 5 * j)});
+    const auto answer = decode(values.data() + 5 * j);
+    if (c.snapshot.compact)
+      assessments.at(k) = static_cast<unsigned char>(answer.assessment);
+    light[k] = replacement({keys[j], {}, Status::Completed, answer});
   }
   discard_inputs();
   sample(state, tile, "refilter");
   std::ofstream file;
-  if (c.verify) {
+  const bool comparison = c.verify && !c.snapshot.compact;
+  std::optional<compact_image::Shard> shard;
+  if (c.snapshot.compact)
+    shard.emplace(c, tile);
+  if (comparison) {
     file.exceptions(std::ios::badbit | std::ios::failbit);
     file.open(
         std::string(layout.plane() && c.snapshot.operation == Operation::Render
@@ -848,7 +862,13 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
       provider.check_pixel(c.mode, layout, p, pixel);
       ++stats.scalar;
     }
-    if (c.verify) {
+    if (shard) {
+      std::array<double, 4> fractions{};
+      for (auto [j, w] : taps)
+        fractions.at(assessments.at(j)) += w / pixel.denominator;
+      shard->append(p, pixel, fractions);
+    }
+    if (comparison) {
       write(static_cast<double>(p));
       write(static_cast<double>(taps.size()));
       write(pixel.denominator);
@@ -871,7 +891,7 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
       stats.mixing += s.mixing;
       stats.geometry ^= mix(q ^ bits(s.influence) ^ mix(bits(s.mixing)) ^
                             bits(s.sigma.value_or(-1.)));
-      if (c.verify) {
+      if (comparison) {
         write(static_cast<double>(q));
         write(s.boundary);
         write(s.influence);
@@ -913,7 +933,9 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
   }
   if (live)
     std::printf("DIRTY,%zu,%zu,%s\n", gen, tile, dirty_pixels.c_str());
-  if (c.mode >= 5) {
+  if (shard)
+    shard->close();
+  else if (c.mode >= 5) {
     const auto before = now();
     file.write(reinterpret_cast<const char*>(buffer.data()),
                static_cast<std::streamsize>(buffer.size() * sizeof(double)));
@@ -1236,8 +1258,9 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
             sample(*this, tile, "baseline");
             if (live) {
               const auto before_output = now();
-              work->baseline(generation, l.plane() && c.snapshot.operation ==
-                                                          Operation::Render);
+              if (!c.snapshot.compact)
+                work->baseline(generation, l.plane() && c.snapshot.operation ==
+                                                            Operation::Render);
               if (c.mode >= 5)
                 std::printf(
                     "REVERSE,%zu,%.12f,%.12f,%.12f,%zu,%zu,%zu,%zu,%zu,%zu,%"
@@ -1382,12 +1405,23 @@ std::vector<Message> Controller::begin(const Config& c, size_t workers,
       check(tiles == 1 && owners.empty());
       const auto planned =
           s.planning_workers ? c.validate(s.planning_workers, true) : actual;
+      if (s.compact) {
+        auto output =
+            compact_image::plan(c.width, c.height, c.side,
+                                s.planning_workers ? s.planning_workers
+                                                   : workers - reserved.size());
+        std::printf("COMPACT_PLAN,%zu,%zu,%zu,%zu\n", output.disk,
+                    output.memory, output.slot, output.tiles);
+      }
       std::printf("VALIDATED,%zu,%zu,%zu,%zu,%zu\n", c.width, c.height, planned,
                   c.layout().cells() > (1UL << 24) ? 2UL : 1UL,
-                  c.width * c.height <= 196608 ? 1UL : 0UL);
+                  s.compact || c.width * c.height <= 196608 ? 1UL : 0UL);
       return {};
     }
-    check_outputs(c);
+    if (s.compact)
+      compact_image::begin(c);
+    else
+      check_outputs(c);
   }
   check(tiles == Partition(c.width, c.height, c.side).count() &&
         owners.empty());
