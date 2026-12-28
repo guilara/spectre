@@ -117,5 +117,13 @@ add_test(NAME Unit.ParallelAlgorithms.RayTracer.DiffuseTile
   COMMAND Test_DiffuseTile)
 set_tests_properties(Unit.ParallelAlgorithms.RayTracer.DiffuseTile
   PROPERTIES LABELS "unit;parallelalgorithms")
+add_spectre_executable(Test_PerspectiveFilter EXCLUDE_FROM_ALL
+  Test_PerspectiveFilter.cpp)
+target_link_libraries(Test_PerspectiveFilter PRIVATE RayTracerCore)
+add_dependencies(Test_RayTracer Test_PerspectiveFilter)
+add_test(NAME Unit.ParallelAlgorithms.RayTracer.PerspectiveFilter
+  COMMAND Test_PerspectiveFilter)
+set_tests_properties(Unit.ParallelAlgorithms.RayTracer.PerspectiveFilter
+  PROPERTIES LABELS "unit;parallelalgorithms")
 
 add_subdirectory(ScreenTiles)

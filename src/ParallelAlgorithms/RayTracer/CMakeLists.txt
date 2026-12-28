@@ -19,6 +19,7 @@ spectre_target_sources(
   DiffuseRenderer.cpp
   DiffuseTile.cpp
   SourceFilter.cpp
+  PerspectiveFilter.cpp
   SphericalFilter.cpp
   DiffuseSession.cpp
   KerrSolver.cpp
@@ -46,6 +47,7 @@ set_property(SOURCE
   DiffuseRenderer.cpp
   DiffuseTile.cpp
   SourceFilter.cpp
+  PerspectiveFilter.cpp
   SphericalFilter.cpp
   DiffuseSession.cpp
   ScreenMesh.cpp
@@ -65,6 +67,7 @@ spectre_target_headers(
   DiffuseRenderer.hpp
   DiffuseTile.hpp
   SourceFilter.hpp
+  PerspectiveFilter.hpp
   SphericalFilter.hpp
   DiffuseSession.hpp
   KerrSolver.hpp

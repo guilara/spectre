@@ -48,6 +48,10 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.PhysicalOptions",
     p.parse(text);
     return p.get<OptionTags::ScreenTiles>();
   };
+  auto perspective = input;
+  perspective.replace(perspective.find("FullSphere"), 10, "Perspective");
+  CHECK_THROWS_WITH(parse(perspective), Catch::Matchers::ContainsSubstring(
+                                            "Only FullSphere is supported"));
   auto defaults = input;
   for (const std::string key :
        {"    Shuffle: 0\n", "    Seed: 5\n", ", PlanningWorkers: 2"})

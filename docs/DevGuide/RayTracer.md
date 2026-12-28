@@ -1727,3 +1727,53 @@ historical ScreenRequests.txt and owner-local events files. Keep the
 original generation, batch, 256 × 128 layout, exact pose, numerical
 settings, selection count and digest vetoes. Use the historical modes
 for older requests and sparse probes.
+
+### Serial perspective footprints
+
+`ParallelAlgorithms/RayTracer/PerspectiveFilter.hpp` provides a serial
+square-pixel layout in `ray_tracing::screen`. ScreenTiles YAML still
+accepts FullSphere only. For an existing event and background, use
+
+~~~cpp
+using namespace ray_tracing;
+const screen::PerspectiveFilter grid(
+    width, height, horizontal_degrees, screen::PerspectiveBoundary::Margin);
+auto camera = Camera::from_observer(event, grid.projection(), {width, height},
+                                    true, duration);
+background.initialize(camera.time_bounds(0));
+camera.initialize(0, background);
+const auto p = grid.cell(0, 0);
+const auto center = grid.direction(camera, grid.center(p));
+const auto sample = grid.direction(camera, grid.sample(8 * p));
+const auto momentum = camera.launch_momentum(sample.direction);
+const auto variation =
+    camera.launch_variation(center.direction, center.tangents[0]);
+~~~
+
+Use degrees strictly between 0 and 180. The vertical angle follows
+from the visible aspect and focal length. The constructor rejects
+unresolvable slopes and cell counts. Each positive axis is limited to
+2²¹−2, with at most 2²⁶ cells including the margin. Integer Camera indices
+are centers. The fractional sample already includes the half-pixel
+conversion. Its two coordinates increase right and down.
+
+Use `PerspectiveBoundary::Margin` for an uncropped optical field or
+`PerspectiveBoundary::Clip` for a detector with finite support. Bind
+PerspectiveC8-v1 IDs to the event, solver, visible dimensions and
+horizontal angle. Visible cells come first in row order. Margin appends
+two rows above and two below, each including the corners, then the left
+and right two columns in each visible row. C8 key `8 * cell + slot`
+uses the same digital shift stream for both policies. Keep the boundary
+choice in the filter identity. Never look up these IDs in a sphere cache.
+
+Pass a table of `8 * grid.cells()` diffuse terminals to
+`grid.filter(visible_pixel, terminals)`. Only referenced entries are
+read. Supply a real outcome for each positive tap. A missing record or
+failed solve is an error. A model absence contributes known zero, while
+a numerical miss or incomplete outcome keeps its geometric weight and
+makes the strict mean and flux unavailable. Use `preview_zero` with
+`unknown` for display. The inclusive radius-two Gaussian is measured in
+output pixels. Its weight includes the pinhole solid-angle density and
+one eighth for C8. The visible pixel's integrated solid angle converts
+the mean to flux. The older calibrated gather uses screen weights and
+a midpoint area estimate and has a separate contract.
