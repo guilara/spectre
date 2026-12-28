@@ -18,6 +18,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include "ParallelAlgorithms/RayTracer/EventDispatch.hpp"
@@ -314,7 +315,7 @@ size_t Config::validate(size_t workers, bool distributed) const {
                   l.count() * (2048 + 24 * std::min(side * side, 8 * side));
   if (mode == 4)
     budget = l.count() * (slot + 1048576) + 67108864;
-  // Only active destinations construct the padded transpose stencil.
+  // Only active destinations construct the padded transpose geometry().
   // Reserve a full slot per active tile, plus 16 KiB per padded cell
   // for every parked owner, records and retained forward arrays.
   if (mode >= 5) {
@@ -411,7 +412,36 @@ struct Workspace {
   double issued = 0.;
   size_t request_bytes = 0;
   Totals stats{};
-  Stencil stencil;
+  std::optional<Stencil> stencil{};
+  bool regenerate = false, pack = false, use_template = false;
+  const Stencil& geometry() const { return stencil.value(); }
+  void interval(const char* operation, double begin, size_t scratch = 0) const {
+    if (measuring())
+      std::printf("GEOMETRY,%zu,%s,%.12f,%.12f,%zu,%zu\n", tile, operation,
+                  begin, now(), stencil ? stencil->storage() : 0, scratch);
+  }
+  void park() {
+    check(stencil.has_value() && stream == Stream::Reverse && !plan);
+    const double begin = measuring() ? now() : 0.;
+    size_t conversion = 0;
+    if (regenerate)
+      stencil.reset();
+    else if (pack)
+      conversion = stencil->compact();
+    interval("park", begin, conversion);
+  }
+  void restore() {
+    check(regenerate == !stencil.has_value());
+    if (regenerate) {
+      const double begin = measuring() ? now() : 0.;
+      const auto targets = layout.pixels(tile);
+      stencil.emplace(layout, targets, use_template);
+      interval("rebuild", begin,
+               stencil->scratch_bytes() + targets.capacity() * sizeof(size_t));
+    }
+    check(geometry().keys().size() == light.size() &&
+          geometry().pixels().size() == pixels.size());
+  }
   Ids keys{}, halo{};
   std::vector<double> values{};
   std::optional<Receipts> plan{};
@@ -422,8 +452,24 @@ struct Workspace {
   std::vector<Score> scores{};
   std::vector<Mixture> mixtures{};
   std::vector<Pixel> pixels{};
-  Workspace(const Partition& l, size_t id, const Ids& targets)
-      : layout(l), tile(id), stencil(l, targets) {}
+  Workspace(const Partition& l, size_t id, const Ids& targets,
+            bool primary = false)
+      : layout(l), tile(id) {
+    // Study variants are scoped to instrumented analytic workspaces.
+    if (primary && measuring()) {
+      if (const char* value = std::getenv("SPECTRE_SCREEN_STENCIL")) {
+        const std::string_view name(value);
+        regenerate = name == "rebuild" || name == "rebuild-template";
+        pack = name == "compact";
+        use_template = name == "template" || name == "rebuild-template";
+        check(regenerate || pack || use_template || name == "retain",
+              "Invalid stencil experiment");
+      }
+    }
+    const double begin = measuring() ? now() : 0.;
+    stencil.emplace(layout, targets, use_template);
+    interval(primary ? "initial" : "boundary", begin, stencil->scratch_bytes());
+  }
   void prepare(const Config& c, size_t gen, Stream pass, Ids ids) {
     keys = std::move(ids);
     stream = pass;
@@ -437,7 +483,7 @@ struct Workspace {
 
     stats.storage =
         std::max(stats.storage,
-                 stencil.storage() + keys.capacity() * 8 +
+                 geometry().storage() + keys.capacity() * 8 +
                      values.capacity() * 8 + scores.capacity() * sizeof(Score) +
                      predictions.capacity() * sizeof(diffuse::Prediction) +
                      light.capacity() * sizeof(Light) +
@@ -558,14 +604,14 @@ struct Workspace {
   }
   void publish(TileState& state) {
     std::vector<A> classes;
-    for (auto q : stencil.keys()) {
+    for (auto q : geometry().keys()) {
       auto x = values.at(index_of(keys, q / 8));
       check(x >= 0 && x <= 3 && x == std::floor(x));
       classes.push_back(static_cast<A>(static_cast<int>(x)));
     }
     state.values.resize(2 * state.boundary.size());
     for (size_t i = 0; i < state.boundary.size(); ++i) {
-      auto m = stencil.mixture(i, classes);
+      auto m = geometry().mixture(i, classes);
       state.values[2 * i] = m.denominator;
       state.values[2 * i + 1] = m.mixed;
     }
@@ -579,7 +625,7 @@ struct Workspace {
       return unpack(values.data() + 21 * index_of(keys, p));
     };
     std::vector<A> classes;
-    auto& qids = stencil.keys();
+    auto& qids = geometry().keys();
     predictions.reserve(qids.size());
     light.reserve(qids.size());
     for (auto q : qids) {
@@ -588,7 +634,7 @@ struct Workspace {
       classes.push_back(x.assessment);
       light.push_back(x.excursion ? Light(diffuse_skies(x.sky)) : Light{});
     }
-    auto& pix = stencil.pixels();
+    auto& pix = geometry().pixels();
     scores.reserve(8 * pix.size());
     for (size_t i = 0; i < pix.size(); ++i) {
       const auto p = pix[i];
@@ -603,8 +649,8 @@ struct Workspace {
               std::max(score.severity.value_or(0.), *x.excursion / .01);
         scores.push_back(score);
       }
-      mixtures.push_back(stencil.mixture(i, classes));
-      pixels.push_back(stencil.filter(i, light));
+      mixtures.push_back(geometry().mixture(i, classes));
+      pixels.push_back(geometry().filter(i, light));
       stats.area_mixing += pixels.back().omega * mixtures.back().mixed;
     }
     auto support = layout.pixels(tile, 2);
@@ -617,7 +663,9 @@ struct Workspace {
                   classes.capacity() * sizeof(A) + support.capacity() * 8);
   }
   void transpose() {
+    const double begin = measuring() ? now() : 0.;
     Stencil outer(layout, keys);
+    interval("outer", begin, outer.storage() + outer.scratch_bytes());
     stats.storage += outer.storage();
     if (measuring())
       std::printf("TEMP,%.12f,%zu,%zu,%zu\n", now(), tile,
@@ -625,7 +673,7 @@ struct Workspace {
     size_t local = 0, remote = 0;
     for (auto p : layout.pixels(tile, 2)) {
       const bool mine = layout.owner(p) == tile;
-      auto& s = mine ? stencil : outer;
+      auto& s = mine ? geometry() : outer;
       auto j = mine ? local++ : remote++;
       check(s.pixels().at(j) == p);
       Mixture m =
@@ -661,7 +709,7 @@ struct Workspace {
       file.write(reinterpret_cast<const char*>(&v), sizeof(v));
     };
     for (size_t i = 0; i < pixels.size(); ++i) {
-      auto p = stencil.pixels()[i];
+      auto p = geometry().pixels()[i];
       const auto& pixel = pixels[i];
       write(double(p));
       write(pixel.omega);
@@ -670,7 +718,7 @@ struct Workspace {
         for (double x : a)
           write(x);
       for (size_t q = 8 * p; q < 8 * p + 8; ++q) {
-        const auto& x = predictions.at(index_of(stencil.keys(), q));
+        const auto& x = predictions.at(index_of(geometry().keys(), q));
         for (double v : x.sky)
           write(v);
         write(x.excursion.value_or(NAN));
@@ -685,7 +733,7 @@ struct Workspace {
 void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
                        const TileState& state) {
   const auto* live = state.live.get();
-  const auto& ids = stencil.keys();
+  const auto& ids = geometry().keys();
   std::vector<bool> changed(ids.size());
   for (size_t j = 0; j < keys.size(); ++j) {
     if (live && values[5 * j] == -1.)
@@ -727,11 +775,12 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
   if (live)
     dirty_pixels.reserve(pixels.size());
   for (size_t i = 0; i < pixels.size(); ++i) {
-    auto p = stencil.pixels()[i];
+    auto p = geometry().pixels()[i];
     auto x = p % c.width, y = p / c.width;
     check(x == r.x + i % r.width && y == r.y + i / r.width &&
           layout.owner(p) == tile);
-    auto taps = stencil.taps(i);
+    std::array<SphericalOccurrence, 200> scratch;
+    auto taps = geometry().taps(i, scratch);
     stats.taps += taps.size();
     bool dirty = false;
     for (auto entry : taps)
@@ -744,7 +793,7 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
           traced = true;
         }
       }
-    auto pixel = dirty ? stencil.filter(i, light) : pixels[i];
+    auto pixel = dirty ? geometry().filter(i, light) : pixels[i];
     stats.pixels++;
     stats.dirty += dirty;
     if (live)
@@ -846,7 +895,9 @@ std::array<std::array<size_t, 2>, 15> TileState::storage() const {
       add(5, live->mask->bytes());
   }
   if (work) {
-    result[6] = {work->stencil.logical_bytes(), work->stencil.storage()};
+    if (work->stencil)
+      result[6] = {work->geometry().logical_bytes(),
+                   work->geometry().storage()};
     add(7, work->keys);
     add(7, work->halo);
     add(8, work->values);
@@ -1095,7 +1146,9 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
             break;
           case Stream::Reverse: {
             sample(*this, tile, "transpose");
+            const double transpose_start = measuring() ? now() : 0.;
             work->transpose();
+            work->interval("transpose", transpose_start);
             work->discard_inputs();
             sample(*this, tile, "baseline");
             if (live) {
@@ -1106,11 +1159,12 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
                     "REVERSE,%zu,%.12f,%.12f,%.12f,%zu,%zu,%zu,%zu,%zu,%zu,%"
                     "zu\n",
                     tile, t, before_output, now(), work->stats.storage,
-                    work->stencil.storage(), work->halo.capacity(),
+                    work->geometry().storage(), work->halo.capacity(),
                     work->scores.capacity(), work->predictions.capacity(),
                     work->values.capacity(), work->keys.capacity());
               work->stats.compute += now() - t;
               std::vector<diffuse::Prediction>{}.swap(work->predictions);
+              work->park();
               sample(*this, tile, "parked");
               if (live->plan.distributed) {
                 next = Kind::Select;
@@ -1130,31 +1184,38 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
             }
             std::vector<diffuse::Prediction>{}.swap(work->predictions);
             Ids selected;
-            for (auto q : work->stencil.keys())
+            for (auto q : work->geometry().keys())
               if (provider.selected(c.mode, q))
                 selected.push_back(q);
             work->prepare(c, generation, Stream::Direct, std::move(selected));
             break;
           }
-          case Stream::Direct:
+          case Stream::Direct: {
+            const double begin = measuring() ? now() : 0.;
             work->finish(c, generation, provider, *this);
+            work->interval("finish", begin);
             if (c.mode >= 5)
               std::printf("FILTER,%zu,%.12f,%.12f,%zu,%zu,%zu\n", tile, t,
-                          now(), work->stats.storage, work->stencil.storage(),
-                          live->served.size());
+                          now(), work->stats.storage,
+                          work->geometry().storage(), live->served.size());
             complete = true;
             next = live ? Kind::Release : Kind::Prepare;
             break;
+          }
         }
       }
     } else {
       if (live && next == Kind::Correct) {
         check(work && msg.kind == next && work->stream == Stream::Reverse);
+        work->restore();
+        sample(*this, tile, "restored");
+        const double subscription_start = measuring() ? now() : 0.;
         Ids subscriptions;
-        for (auto q : work->stencil.keys())
+        for (auto q : work->geometry().keys())
           if (l.sample_owner(q) != tile || live->selected(q))
             subscriptions.push_back(q);
         work->prepare(c, generation, Stream::Direct, std::move(subscriptions));
+        work->interval("subscribe", subscription_start);
       } else {
         check(msg.kind == next && !work &&
                   (next == Kind::Publish || next == Kind::Render),
@@ -1169,10 +1230,10 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
           }
           work = std::make_shared<Workspace>(l, tile, boundary);
           work->prepare(c, generation, Stream::Boundary,
-                        cells(work->stencil.keys()));
+                        cells(work->geometry().keys()));
         } else {
-          work = std::make_shared<Workspace>(l, tile, pix);
-          auto ids = cells(work->stencil.keys());
+          work = std::make_shared<Workspace>(l, tile, pix, live != nullptr);
+          auto ids = cells(work->geometry().keys());
           for (auto p : pix)
             for (auto k : neighbors(l, p))
               ids.push_back(k);

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <numbers>
@@ -124,11 +125,79 @@ void receipts_test() {
           (pass == Pass::Samples or pass == Pass::Direct ? 1 : 4));
   }
 }
+void packed_test() {
+  std::array<SphericalOccurrence, 1> row{};
+  for (size_t last : std::array<size_t, 3>{65535, 65536, 4294967295UL}) {
+    row[0] = {last, -0.};
+    const PackedTaps packed(row, last + 1);
+    check(packed.bytes(false) == (last == 65535 ? 10 : 12));
+    check(packed.bytes(true) >= packed.bytes(false));
+    row[0] = {0, 1.};
+    packed.unpack(0, row);
+    check(row[0].key == last and std::signbit(row[0].weight));
+    fails([&] { packed.unpack(1, row); });
+    fails([&] { packed.unpack(maximum, row); });
+    fails([&] { PackedTaps bad(row, last); });
+  }
+  fails([&] { PackedTaps bad({}, 4294967297UL); });
+  const Partition l(18, 9, 7);
+  for (size_t t = 0; t < l.count(); ++t) {
+    const auto pixels = l.pixels(t);
+    const Stencil reference(l, pixels);
+    Stencil trial(l, pixels, true);
+    check(trial.keys() == reference.keys() and trial.pixels() == pixels);
+    check(trial.scratch_bytes() > reference.scratch_bytes());
+    const size_t full = trial.storage();
+    const auto conversion = trial.compact();
+    check(conversion > 0 and trial.storage() < full and
+          trial.logical_bytes() <= trial.storage());
+    fails([&] { trial.compact(); });
+    fails([&] { trial.taps(0); });
+    fails([&] { trial.taps(0, {}); });
+    fails([&] { trial.taps(pixels.size(), {}); });
+    std::array<SphericalOccurrence, 200> scratch;
+    std::vector<std::optional<Colors>> light(trial.keys().size(), Colors{1.});
+    light.front().reset();
+    for (size_t i = 0; i < pixels.size(); ++i) {
+      auto a = reference.taps(i, scratch), b = trial.taps(i, scratch);
+      check(a.size() == b.size() and
+            footprint_denominator(a) == footprint_denominator(b));
+      for (size_t j = 0; j < a.size(); ++j)
+        check(a[j].key == b[j].key and
+              std::bit_cast<uint64_t>(a[j].weight) ==
+                  std::bit_cast<uint64_t>(b[j].weight));
+      check(reference.filter(i, light).preview_zero ==
+            trial.filter(i, light).preview_zero);
+    }
+  }
+  fails([&] { Stencil bad(l, Ids{l.cells()}, true); });
+}
 void stencil_test() {
   const Partition l(4, 2, 2);
   const auto all = Partition(4, 2, 4).pixels(0);
   const Stencil st(l, all);
   const SphericalFilter serial(4, 2), uncached(4, 2, false);
+  // Enumerate the 5 by 5 chart around the top left pixel by hand.
+  // The first two and last rows are reflected and shifted by two.
+  constexpr std::array<size_t, 25> cells{4, 5, 6, 7, 4, 0, 1, 2, 3, 0, 2, 3, 0,
+                                         1, 2, 6, 7, 4, 5, 6, 4, 5, 6, 7, 4};
+  size_t next = 0;
+  auto row = st.taps(0);
+  for (size_t j = 0; j < cells.size(); ++j) {
+    const auto cell = cells[j];
+    for (size_t q = 8 * cell; q < 8 * cell + 8; ++q) {
+      auto [u, v] = serial.positions()[q];
+      const double dx = static_cast<int>(j % 5) - 2 + (u - (cell % 4 + .5));
+      const double dv = v - (cell / 4 + .5);
+      const double dy =
+          static_cast<int>(j / 5) - 2 + ((j < 10 || j >= 20) ? -dv : dv);
+      if (dx * dx + dy * dy <= 4. && v > 0.) {
+        check(next < row.size() && st.keys().at(row[next].key) == q);
+        ++next;
+      }
+    }
+  }
+  check(next == row.size());
   check(uncached.positions().empty() and st.keys().size() == 64 and
         st.storage() > 0);
   std::vector<A> classes(64, A::Crossing);
@@ -224,6 +293,7 @@ int main() {
   check(not Kokkos::is_initialized());
   layout_test();
   receipts_test();
+  packed_test();
   stencil_test();
   kernels_test();
   return Kokkos::is_initialized() or Kokkos::is_finalized();

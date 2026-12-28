@@ -94,11 +94,33 @@ class Receipts {
   std::vector<bool> received_;
   size_t missing_, count_;
 };
+/// Lossless, separate arrays for a parked stencil. Keys here are local
+/// indices only. Global physical IDs remain in Stencil::keys().
+class PackedTaps {
+ public:
+  PackedTaps(std::span<const SphericalOccurrence> entries, size_t key_count);
+  size_t bytes(bool reserved) const;
+  void unpack(size_t offset, std::span<SphericalOccurrence> result) const;
+
+ private:
+  std::vector<uint16_t> narrow_{};
+  std::vector<uint32_t> wide_{};
+  std::vector<double> weights_{};
+};
+
 /// Raw geometry scoped to a set of output pixels. Taps retain all aliases.
 /// Key indices refer to the sorted unique physical keys of this stencil.
 class Stencil {
  public:
-  Stencil(const Partition& layout, std::span<const size_t> pixels);
+  Stencil(const Partition& layout, std::span<const size_t> pixels,
+          bool use_template = false);
+  /// Invalidates raw tap spans. Returns additional conversion capacity.
+  size_t compact();
+  /// Decode at most one row. The caller owns scratch for packed rows.
+  std::span<const SphericalOccurrence> taps(
+      size_t row, std::span<SphericalOccurrence> scratch) const;
+  /// Construction scratch estimate excluding node links and allocator slack.
+  size_t scratch_bytes() const { return scratch_bytes_; }
   const std::vector<size_t>& keys() const { return keys_; }
   const std::vector<size_t>& pixels() const { return pixels_; }
   std::span<const SphericalOccurrence> taps(size_t row) const;
@@ -107,10 +129,13 @@ class Stencil {
   size_t storage() const;
   size_t logical_bytes() const {
     return sizeof(size_t) * (keys_.size() + pixels_.size() + offsets_.size()) +
-           sizeof(SphericalOccurrence) * entries_.size();
+           sizeof(SphericalOccurrence) * entries_.size() +
+           (packed_ ? packed_->bytes(false) : 0);
   }
 
  private:
+  std::optional<PackedTaps> packed_{};
+  size_t scratch_bytes_ = 0;
   SphericalFilter geometry_;
   std::vector<size_t> pixels_, keys_, offsets_;
   std::vector<SphericalOccurrence> entries_;

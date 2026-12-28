@@ -6,12 +6,14 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "Framework/TestHelpers.hpp"
@@ -225,6 +227,12 @@ void check_frame(Config c, bool distributed = false) {
       const auto bytes = owner_state.storage();
       for (size_t bin : {0UL, 1UL, 2UL, 3UL, 4UL, 7UL, 8UL, 9UL, 10UL})
         CHECK(bytes[bin][1] == 0);
+      const char* variant = std::getenv("SPECTRE_SCREEN_STENCIL");
+      const bool rebuild = std::getenv("SPECTRE_SCREEN_STORAGE") && variant &&
+                           std::string_view(variant).starts_with("rebuild");
+      CHECK((bytes[6][1] == 0) == rebuild);
+      CHECK_THROWS_AS(serialize_and_deserialize(owner_state),
+                      std::invalid_argument);
       CHECK(bytes[5][1] == 4096);
       CHECK(bytes[12][0] ==
             32768 * sizeof(ray_tracing::screen::diffuse::Score));
@@ -232,6 +240,10 @@ void check_frame(Config c, bool distributed = false) {
     }
     auto reply = tiles.at(i).advance(c, i, static_cast<int>(i % 2), 0,
                                      std::move(msg), mock);
+    if (reply.kind == Kind::Pull && reply.stream == Stream::Direct) {
+      CHECK(tiles[i].storage()[6][0] > 0);
+      CHECK(tiles[i].live->completed_centers == 4096);
+    }
     batched += reply.kind == Kind::ContinueBatch;
     if (delayed && !queue.empty() && reply.kind == Kind::Done)
       progress = true;

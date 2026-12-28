@@ -1471,3 +1471,30 @@ destination. SERVICE_BYTES also updates the owner's tuple count in
 bytes. Charge shared data once at its owner. These samples omit
 allocator metadata, tree links, runtime transport copies and stream
 internals. They supplement the admission model and process RSS.
+
+### Diagnostic stencil experiments
+
+The normal path retains the primary stencil until corrected output.
+For instrumented analytic workspaces only, set
+`SPECTRE_SCREEN_STORAGE=1` and select `SPECTRE_SCREEN_STENCIL`.
+Leave both unset for normal operation. These study controls do not
+alter the input schema, solver choice, scheduling or admission.
+
+- `retain` keeps the standard representation.
+- `rebuild` discards the stencil after transpose and baseline output.
+  Every Correct slot reconstructs from the partition and tile before
+  forming subscriptions, even when the owner bought no direct samples.
+- `compact` packs local indices and binary64 weights separately after
+  baseline output. Offsets and global IDs keep their original width.
+- `template` uses ordered candidate offsets and a construction-local
+  table of exact physical samples for interior primary rows. Seam
+  and pole rows use the ordinary spherical enumeration.
+- `rebuild-template` uses that enumeration for both constructions.
+
+All variants keep the light array indexed by sorted distinct physical
+key. They preserve aliases in tap order. Neighbor service uses separate
+owner records. GEOMETRY reports tile, operation, monotonic start and
+end, current primary bytes and temporary bytes. Construction scratch
+estimates include bucket storage, map payloads and local arrays.
+Outer scratch includes the temporary outer stencil. Packing reports
+the additional capacity while the old entries still exist.
