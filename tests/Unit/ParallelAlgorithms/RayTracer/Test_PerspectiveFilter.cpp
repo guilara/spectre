@@ -33,6 +33,10 @@ void rejects(F f) {
   throw std::runtime_error("Expected perspective rejection");
 }
 void geometry() {
+  const Grid tiny(1, 1, 90., B::Margin);
+  check(tiny.eligible() == 100 and tiny.margin());
+  check(Grid(1, 1, 90., B::Clip).eligible() == 8);
+  rejects([&] { tiny.sample_direction(200); });
   for (double angle : {-1., 0., 1.e-20, 179.99999999, 180., double(NAN)})
     rejects([&] { Grid g(1, 1, angle, B::Clip); });
   rejects([] { Grid g(0, 3, 30., B::Clip); });

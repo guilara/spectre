@@ -31,5 +31,6 @@ class OwnerMask {
   Layout layout_;
   size_t owner_;
   Bytes bytes_;
+  std::vector<size_t> owned_{};
 };
 }  // namespace screen_tiles

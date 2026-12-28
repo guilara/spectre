@@ -50,8 +50,26 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.PhysicalOptions",
   };
   auto perspective = input;
   perspective.replace(perspective.find("FullSphere"), 10, "Perspective");
-  CHECK_THROWS_WITH(parse(perspective), Catch::Matchers::ContainsSubstring(
-                                            "Only FullSphere is supported"));
+  CHECK_THROWS_WITH(parse(perspective),
+                    Catch::Matchers::ContainsSubstring(
+                        "Expected FullSphere or grouped Perspective"));
+  perspective.replace(perspective.find("Perspective"), 11,
+                      "{Perspective: {HorizontalDegrees: 90}}");
+  CHECK_THROWS_WITH(parse(perspective),
+                    Catch::Matchers::ContainsSubstring("requires EligibleV1"));
+  perspective.replace(perspective.find("CountV1"), 7, "EligibleV1");
+  const auto margin = parse(perspective);
+  CHECK(margin.snapshot.frame->margin);
+  CHECK(margin.keys() > 18 * 9 * 8);
+  auto clip = perspective;
+  clip.insert(clip.find("}}"), ", Boundary: Clip");
+  CHECK(parse(clip).keys() == 18 * 9 * 8);
+  clip.replace(clip.find("Clip"), 4, "Mirror");
+  CHECK_THROWS_WITH(parse(clip), Catch::Matchers::ContainsSubstring(
+                                     "Expected Margin or Clip"));
+  perspective.replace(perspective.find("Validate"), 8, "Render");
+  CHECK_THROWS_WITH(parse(perspective),
+                    Catch::Matchers::ContainsSubstring("Synthetic only"));
   auto defaults = input;
   for (const std::string key :
        {"    Shuffle: 0\n", "    Seed: 5\n", ", PlanningWorkers: 2"})

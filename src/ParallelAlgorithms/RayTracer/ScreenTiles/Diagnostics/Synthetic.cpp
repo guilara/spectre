@@ -136,11 +136,19 @@ void summarize(const Config& c, size_t gen, const std::vector<Totals>& results,
     sum.mixing += t.mixing;
     sum.area_mixing += t.area_mixing;
   }
-  check(sum.pixels == c.width * c.height && sum.keys == sum.pixels * 8 &&
+  double area = 4 * pi;
+  if (c.layout().plane()) {
+    const double f =
+        .5 * c.width /
+        std::tan(c.snapshot.frame->horizontal * (std::numbers::pi / 360.));
+    const double u = .5 * c.width / f, v = .5 * c.height / f;
+    area = 4 * std::atan2(u * v, std::sqrt(1 + u * u + v * v));
+  }
+  check(sum.pixels == c.width * c.height && sum.keys == c.keys() &&
             (c.mode >= 4 || sum.selected == (c.mode == 1 ? (sum.keys + 96) / 97
                                              : c.mode == 2 ? sum.keys
                                                            : 0)) &&
-            std::abs(sum.weight - 4 * pi) < 1.e-10 &&
+            std::abs(sum.weight - area) < 1.e-10 &&
             std::abs(sum.mixing - sum.area_mixing) < 1.e-10,
         "Screen coverage or closure failure");
   if (c.mode == 1 && c.width == 4096 && c.height == 3072) {

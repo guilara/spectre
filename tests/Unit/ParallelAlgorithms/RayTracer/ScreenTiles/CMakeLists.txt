@@ -3,6 +3,7 @@
 
 set(LIBRARY_SOURCES
   Test_Admission.cpp
+  Test_PerspectiveTiles.cpp
   Test_PhysicalFrame.cpp
   Test_PhysicalOptions.cpp
   Test_DirectBudget.cpp

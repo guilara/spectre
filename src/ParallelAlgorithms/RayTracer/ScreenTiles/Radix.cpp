@@ -109,13 +109,14 @@ void Selection::accept(const Histogram& sum, size_t owners) {
 Histogram scan(const Round& r, const OwnerMask::Layout& layout, size_t tile,
                std::span<const Score> scores, std::optional<OwnerMask>& mask) {
   const auto n = OwnerMask::payload_size(layout, tile);
-  const auto rect = layout.rectangle(tile);
+  const auto owned = layout.owned(tile);
   require(!mask && scores.size() == 8 * n &&
-          r.population == 8 * layout.cells() && r.target <= r.population &&
-          r.digit <= r.prefix.size());
+          (layout.plane() ? r.population <= 8 * layout.cells()
+                          : r.population == 8 * layout.cells()) &&
+          r.target <= r.population && r.digit <= r.prefix.size());
   Histogram h{r};
   h.contributors = 1;
-  h.examined = scores.size();
+  h.examined = 0;
   const bool final = r.digit == r.prefix.size();
   OwnerMask::Bytes bytes;
   if (final) {
@@ -123,9 +124,14 @@ Histogram scan(const Round& r, const OwnerMask::Layout& layout, size_t tile,
     h.fields = (14695981039346656037ULL ^ tile) * 1099511628211ULL;
   }
   for (size_t i = 0; i < scores.size(); ++i) {
-    const size_t p = (rect.y + i / 8 / rect.width) * layout.width() + rect.x +
-                     i / 8 % rect.width;
+    const size_t p = owned[i / 8];
     const auto& s = scores[i];
+    if (layout.plane() && s.influence == 0.) {
+      validate(s);
+      require(s.mixing == 0.);
+      continue;
+    }
+    ++h.examined;
     require(s.influence > 0.);
     const auto q = 8 * p + i % 8;
     if (!final) {

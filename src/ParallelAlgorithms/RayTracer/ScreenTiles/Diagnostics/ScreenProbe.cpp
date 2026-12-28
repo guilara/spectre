@@ -201,6 +201,25 @@ void solve_member(const FramePlan& plan, size_t id, size_t generation,
         fields.insert(fields.end(), data.begin() + 5, data.begin() + 11);
         fields.push_back(0.);
       }
+      if (plan.snapshot.frame->horizontal != 0.) {
+        if (id < plan.population()) {
+          // Frozen PerspectiveC8-v1 diagnostic. A rank-one derivative
+          // has an exactly representable, known singular value.
+          const auto x = data[0], y = data[1];
+          fields[0] = x < 0.                    ? 3.
+                      : y < .25 * plan.height() ? 1.
+                      : x == plan.width() - 1   ? 2.
+                                                : 0.;
+          fields[1] = fields[0] == 0. ? 0. : 3.;
+          fields[2] = fields[4] = 0.;
+          fields[3] = 1.;
+          std::fill(fields.begin() + 14, fields.end(), 0.);
+          fields[14] = double(1 + id % 3);
+          fields[20] = fields[0] == 0. ? 0. : 3.;
+        } else if ((id - plan.population()) % 29 == 0) {
+          fields[0] = fields[1] = 3.;
+        }
+      }
       record.begin();
       record.commit(std::move(fields), {0, 1, 0});
       return;

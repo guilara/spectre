@@ -46,7 +46,8 @@ std::vector<Message> make_pulls(const Config& c, size_t tile, size_t generation,
 void serve_results(Results& store, Kind stage, bool rendering, int pe, int node,
                    Message& msg) {
   const auto& c = msg.config;
-  const auto cells = c.width * c.height;
+  const auto cells =
+      c.snapshot.frame ? c.snapshot.frame->centers() : c.width * c.height;
   require((stage == Kind::Render || stage == Kind::Release) && msg.count &&
           msg.count <= c.chunk && msg.count == msg.ids.size() &&
           msg.data.empty());

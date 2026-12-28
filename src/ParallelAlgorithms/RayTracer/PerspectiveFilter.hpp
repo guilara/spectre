@@ -34,6 +34,9 @@ class PerspectiveFilter {
   PerspectiveProjection projection() const;
   /// Addressable center count including any exterior rectangle.
   size_t cells() const;
+  size_t eligible() const;
+  Vector sample_direction(size_t key) const;
+  bool margin() const { return boundary_ == PerspectiveBoundary::Margin; }
   /// Cell index for signed column and row, visible cells numbered first.
   size_t cell(int64_t x, int64_t y) const;
   /// Camera indices of the center, including exterior centers.

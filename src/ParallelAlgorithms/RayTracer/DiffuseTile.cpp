@@ -51,6 +51,29 @@ Partition::Partition(size_t w, size_t h, size_t side)
   columns_ = 1 + (w - 1) / side;
   count_ = product(columns_, 1 + (h - 1) / side);
 }
+Partition::Partition(size_t w, size_t h, size_t side, double angle, bool margin)
+    : Partition(w, h, side) {
+  if (angle != 0.)
+    plane_.emplace(
+        w, h, angle,
+        margin ? PerspectiveBoundary::Margin : PerspectiveBoundary::Clip);
+  else
+    require(!margin);
+}
+std::vector<size_t> Partition::owned(size_t id) const {
+  auto result = pixels(id);
+  if (!plane_ || !plane_->margin())
+    return result;
+  const auto r = rectangle(id);
+  for (int64_t y = int64_t(r.y) - 2; y < int64_t(r.y + r.height) + 2; ++y)
+    for (int64_t x = int64_t(r.x) - 2; x < int64_t(r.x + r.width) + 2; ++x) {
+      const auto p = plane_->cell(x, y);
+      if (p >= width_ * height_ && owner(p) == id)
+        result.push_back(p);
+    }
+  std::sort(result.begin(), result.end());
+  return result;
+}
 Tile Partition::rectangle(size_t id) const {
   require(id < count_);
   const size_t x = (id % columns_) * side_, y = (id / columns_) * side_;
@@ -58,6 +81,11 @@ Tile Partition::rectangle(size_t id) const {
 }
 size_t Partition::owner(size_t p) const {
   require(p < cells());
+  if (p >= width_ * height_) {
+    const auto [x, y] = plane_->center(p);
+    p = size_t(std::clamp(y, 0., double(height_ - 1))) * width_ +
+        size_t(std::clamp(x, 0., double(width_ - 1)));
+  }
   return p / width_ / side_ * columns_ + p % width_ / side_;
 }
 size_t Partition::sample_owner(size_t key) const {
@@ -67,7 +95,7 @@ size_t Partition::sample_owner(size_t key) const {
 std::vector<size_t> Partition::pixels(size_t id, size_t halo) const {
   const auto r = rectangle(id);
   require(halo <= 2);
-  if (halo != 0) {
+  if (halo != 0 && !plane_) {
     grid(*this);
   }
   std::vector<size_t> result;
@@ -76,6 +104,10 @@ std::vector<size_t> Partition::pixels(size_t id, size_t halo) const {
     for (size_t i = 0; i < r.width + 2 * halo; ++i) {
       if (halo == 0) {
         result.push_back((r.y + j) * width_ + r.x + i);
+      } else if (plane_) {
+        const auto x = r.x + i - halo, y = r.y + j - halo;
+        if (x < width_ && y < height_)
+          result.push_back(y * width_ + x);
       } else {
         const auto [x, y] =
             fold_spherical({width_, height_, true, 0.},
@@ -171,10 +203,11 @@ void Receipts::accept(const Packet& packet, std::span<std::byte> output) {
   --missing_;
 }
 Stencil::Stencil(const Partition& l, std::span<const size_t> pixels)
-    : geometry_(l.width(), l.height(), false),
-      pixels_(pixels.begin(), pixels.end()) {
+    : plane_(l.plane()), pixels_(pixels.begin(), pixels.end()) {
   require(std::is_sorted(pixels.begin(), pixels.end()) and
           std::adjacent_find(pixels.begin(), pixels.end()) == pixels.end());
+  if (!plane_)
+    geometry_.emplace(l.width(), l.height(), false);
   entries_.reserve(product(pixels.size(), 112));
   offsets_.reserve(pixels.size() + 1);
   std::unordered_map<size_t, size_t> index;
@@ -183,7 +216,12 @@ Stencil::Stencil(const Partition& l, std::span<const size_t> pixels)
   // Index each physical cell once. Use the mask to avoid requesting unused
   // slots.
   for (size_t p : pixels) {
-    auto row = geometry_.occurrences(p);
+    std::vector<SphericalOccurrence> row;
+    if (plane_) {
+      for (auto [q, w] : plane_->occurrences(p))
+        row.push_back({q, w});
+    } else
+      row = geometry_->occurrences(p);
     for (auto& e : row) {
       index[e.key / 8] |= size_t{1} << (e.key % 8);
     }
@@ -256,9 +294,23 @@ Pixel Stencil::filter(size_t row,
   for (auto [i, u] : entries) {
     buffer[n++] = {u, light[i]};
   }
-  return filter_pixel(geometry_.area(pixels_[row]), std::span(buffer).first(n));
+  return filter_pixel(
+      plane_ ? plane_->area(pixels_[row]) : geometry_->area(pixels_[row]),
+      std::span(buffer).first(n));
 }
 std::array<size_t, 4> neighbors(const Partition& l, size_t p) {
+  if (l.plane()) {
+    const auto [x, y] = l.plane()->center(p);
+    const int64_t h = l.plane()->margin() ? 2 : 0;
+    auto neighbor = [&](int64_t i, int64_t j) {
+      return i < -h || j < -h || i >= int64_t(l.width()) + h ||
+                     j >= int64_t(l.height()) + h
+                 ? p
+                 : l.plane()->cell(i, j);
+    };
+    return {neighbor(x - 1, y), neighbor(x + 1, y), neighbor(x, y - 1),
+            neighbor(x, y + 1)};
+  }
   const auto g = grid(l);
   const auto w = g.width;
   require(p < l.cells());
@@ -284,15 +336,17 @@ Score donor_score(const Center& c, const std::array<Center, 4>& edges) {
   return score;
 }
 Prediction reconstruct(const Partition& l, size_t q, const Center& c) {
-  const auto g = grid(l);
-  const auto t = g.position(q);
+  require(q / 8 < l.cells());
   Prediction x{};
   x.assessment = c.result.assessment;
   x.sky.fill(std::numeric_limits<double>::quiet_NaN());
   if (c.reason == DerivativeReason::Valid) {
     require(x.assessment == SourceAssessment::Crossing);
     const auto y = predict_spherical(
-        c.launch, SphericalFilter(g.width, g.height, false).direction(t),
+        c.launch,
+        l.plane() ? l.plane()->sample_direction(q)
+                  : SphericalFilter(l.width(), l.height(), false)
+                        .direction(grid(l).position(q)),
         c.axes, c.result.sky, c.columns);
     x.sky = y.sky;
     x.excursion = y.excursion;
@@ -302,21 +356,32 @@ Prediction reconstruct(const Partition& l, size_t q, const Center& c) {
 void transpose_row(const Partition& l, size_t owner, size_t p,
                    std::span<const SphericalOccurrence> taps,
                    std::span<const size_t> keys, Mixture mix,
-                   std::span<Score> scores, bool boundary_only) {
+                   std::span<Score> scores, bool boundary_only,
+                   std::span<const size_t> owned) {
   const auto r = l.rectangle(owner);
-  require(scores.size() == 8 * r.width * r.height and mix.denominator > 0. and
-          std::isfinite(mix.denominator) and mix.mixed >= 0. and
-          mix.mixed <= 1.);
-  const double omega = SphericalFilter(l.width(), l.height(), false).area(p);
+  require(scores.size() ==
+              8 * (l.plane() ? owned.size() : r.width * r.height) and
+          mix.denominator > 0. and std::isfinite(mix.denominator) and
+          mix.mixed >= 0. and mix.mixed <= 1.);
+  const double omega =
+      l.plane() ? l.plane()->area(p)
+                : SphericalFilter(l.width(), l.height(), false).area(p);
   for (const auto [j, u] : taps) {
     require(j < keys.size());
     const size_t q = keys[j], cell = q / 8;
     require(cell < l.cells());
     const auto x = cell % l.width() - r.x, y = cell / l.width() - r.y;
-    if (x >= r.width or y >= r.height) {
+    size_t local = y * r.width + x;
+    if (l.plane()) {
+      if (l.owner(cell) != owner)
+        continue;
+      auto it = std::lower_bound(owned.begin(), owned.end(), cell);
+      require(it != owned.end() && *it == cell);
+      local = static_cast<size_t>(it - owned.begin());
+    } else if (x >= r.width or y >= r.height) {
       continue;
     }
-    auto& s = scores[8 * (y * r.width + x) + q % 8];
+    auto& s = scores[8 * local + q % 8];
     const auto weight = u / mix.denominator;
     s.influence = std::fma(weight, omega, s.influence);
     if (not boundary_only or s.boundary) {

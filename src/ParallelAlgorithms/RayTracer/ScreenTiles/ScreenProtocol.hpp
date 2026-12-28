@@ -31,6 +31,10 @@ struct Config {
   StencilPolicy policy = StencilPolicy::Retain;
   DirectBudget direct{};
   Snapshot snapshot{};
+  ray_tracing::screen::diffuse::Partition layout() const;
+  size_t keys() const {
+    return snapshot.frame ? snapshot.frame->keys() : 8 * width * height;
+  }
   void pup(PUP::er& p);
   bool operator==(const Config&) const = default;
   size_t validate(size_t workers, bool distributed = false,

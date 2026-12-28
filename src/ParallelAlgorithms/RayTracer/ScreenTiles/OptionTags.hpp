@@ -105,7 +105,7 @@ struct StencilPolicy {
 struct DirectBudget {
   using type = std::string;
   static constexpr Options::String help{
-      "Legacy, CountV1 Absolute K or CountV1 Fraction A B."};
+      "CountV1 or perspective EligibleV1, Absolute K or Fraction A B."};
 };
 using Required =
     tmpl::list<Width, Height, Side, Frame, Generation, Frames, Seed, Shuffle,

@@ -47,10 +47,19 @@ uint64_t PhysicalFrame::trajectory() const {
   return combine(combine(combine(h, trials), queries), roots);
 }
 uint64_t PhysicalFrame::sampling() const {
+  if (horizontal != 0.)
+    return combine(
+        combine(combine(combine(trajectory(), 0x50433801ULL), width), height),
+        std::bit_cast<uint64_t>(horizontal));
   return combine(combine(combine(trajectory(), width), height),
                  width * height > (1UL << 24) ? 2 : 1);
 }
 uint64_t PhysicalFrame::decision(size_t count) const {
+  // Perspective Gaussian angular measure, EligibleV1 and AM-Sigma v1.
+  if (horizontal != 0.)
+    return combine(
+        combine(combine(combine(sampling(), 0x50474101ULL), margin), eligible),
+        count);
   return combine(combine(sampling(), 0x414d5331ULL), count);
 }
 void PhysicalFrame::pup(PUP::er& p) {
@@ -73,13 +82,16 @@ void PhysicalFrame::pup(PUP::er& p) {
   p | roots;
   p | width;
   p | height;
+  p | horizontal;
+  p | margin;
+  p | eligible;
 }
 bool Snapshot::operator==(const Snapshot& other) const {
   return archive_token == other.archive_token && operation == other.operation &&
          batch == other.batch && planning_workers == other.planning_workers &&
          (frame == other.frame ||
           (frame && other.frame &&
-           frame->sampling() == other.frame->sampling()));
+           frame->decision(0) == other.frame->decision(0)));
 }
 void Snapshot::pup(PUP::er& p) {
   bool present = bool(frame);
@@ -130,7 +142,18 @@ void orient(PhysicalFrame& f, const std::array<double, 3>& focus,
 void validate_physical(const Config& c) {
   const auto& f = *c.snapshot.frame;
   check_background(f);
-  const auto n = ray_tracing::screen::C8{c.width, c.height, true, 0.}.size();
+  const auto layout = c.layout();
+  if (layout.plane()) {
+    if ((c.snapshot.operation != Operation::Validate &&
+         c.snapshot.operation != Operation::Synthetic) ||
+        f.eligible != layout.plane()->eligible())
+      throw std::invalid_argument("Invalid Perspective action or population");
+  } else if (f.eligible || f.margin)
+    throw std::invalid_argument("Unexpected panorama extension");
+  const auto n =
+      layout.plane()
+          ? f.eligible
+          : ray_tracing::screen::C8{c.width, c.height, true, 0.}.size();
   if ((c.snapshot.operation == Operation::Replay) !=
           (c.snapshot.archive_token != 0) ||
       f.width != c.width || f.height != c.height ||
@@ -154,10 +177,10 @@ void validate_physical(const Config& c) {
         "Check target, lookback, escape and work limits");
   ray_tracing::EventDispatch denied(false);
   denied.start = -1.;
-  const auto cells = n / 8;
+  const auto cells = f.centers();
   const auto edge = std::min(c.width - 1, c.side);
   for (size_t id : {size_t{0}, edge, c.width - 1, cells - 1, cells,
-                    cells + 8 * edge, cells + n - 1}) {
+                    cells + 8 * edge, 9 * cells - 1}) {
     auto data = initial_data(f, id);
     for (double v : data)
       if (!std::isfinite(v))
@@ -170,9 +193,7 @@ void validate_physical(const Config& c) {
 }
 void check_outputs(const Config& c) {
   namespace fs = std::filesystem;
-  const auto count =
-      ray_tracing::screen::diffuse::Partition(c.width, c.height, c.side)
-          .count();
+  const auto count = c.layout().count();
   const bool replay = c.snapshot.operation == Operation::Replay;
   const auto bytes =
       sizeof(double) * (152 * c.width * c.height +

@@ -119,7 +119,7 @@ FramePlan FramePlan::read(const Config& c) {
     result.side = c.side;
     result.batch = c.snapshot.batch;
     result.distributed = true;
-    result.count = c.direct.limit(8 * result.population());
+    result.count = c.direct.limit(c.keys());
     require(c.frame == c.snapshot.frame->decision(result.count));
     return result;
   }
@@ -151,12 +151,16 @@ void LiveFrame::authorize(const Message& msg, size_t tile) {
   require(msg.config.direct == plan.budget);
   require(pending.empty() && cursor == 0 && msg.data.empty() &&
           msg.ordinal == 0 && msg.source == 0);
-  const d::Partition layout(plan.width(), plan.height(), plan.side);
-  const auto rect = layout.rectangle(tile);
+  require(plan.snapshot == msg.config.snapshot);
+  const d::Partition layout(
+      plan.width(), plan.height(), plan.side,
+      plan.snapshot.frame ? plan.snapshot.frame->horizontal : 0.,
+      plan.snapshot.frame && plan.snapshot.frame->margin);
+  const auto owned = layout.owned(tile);
   if (msg.kind == Kind::Centers) {
     require(msg.ids.empty() && !msg.count && records.empty() &&
             !completed_centers);
-    for (auto p : layout.pixels(tile)) {
+    for (auto p : owned) {
       // The pilot substitutes explicit incomplete donors outside each 8x8
       // corner.
       if (plan.pilot && (p % 64 >= 8 || (p / 256) % 64 >= 8)) {
@@ -171,13 +175,16 @@ void LiveFrame::authorize(const Message& msg, size_t tile) {
         pending.push_back(p);
     }
   } else {
-    require(msg.kind == Kind::Rays &&
-            completed_centers == rect.width * rect.height && records.empty() &&
-            mask && msg.ids.empty() && msg.decisions.empty() && !msg.count);
-    msg.config.direct.check_request(8 * plan.population(), plan.count);
+    require(msg.kind == Kind::Rays && completed_centers == owned.size() &&
+            records.empty() && mask && msg.ids.empty() &&
+            msg.decisions.empty() && !msg.count);
+    msg.config.direct.check_request(plan.snapshot.frame
+                                        ? plan.snapshot.frame->keys()
+                                        : 8 * plan.population(),
+                                    plan.count);
     require(mask->count() <= plan.count);
     pending.reserve(mask->count());
-    for (auto p : layout.pixels(tile))
+    for (auto p : owned)
       for (size_t q = 8 * p; q < 8 * p + 8; ++q)
         if (selected(q))
           pending.push_back(plan.population() + q);

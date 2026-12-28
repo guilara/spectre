@@ -3,6 +3,7 @@
 
 #include "ParallelAlgorithms/RayTracer/PerspectiveFilter.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 #include <stdexcept>
@@ -48,6 +49,21 @@ PerspectiveProjection PerspectiveFilter::projection() const {
 size_t PerspectiveFilter::cells() const {
   return boundary_ == PerspectiveBoundary::Clip ? width_ * height_
                                                 : (width_ + 4) * (height_ + 4);
+}
+size_t PerspectiveFilter::eligible() const {
+  size_t count = 8 * width_ * height_;
+  for (size_t q = count; q < 8 * cells(); ++q) {
+    const auto [x, y] = sample(q);
+    const auto dx = x - std::clamp(std::round(x), 0., double(width_ - 1));
+    const auto dy = y - std::clamp(std::round(y), 0., double(height_ - 1));
+    count += gaussian_weight(dx, dy) > 0.;
+  }
+  return count;
+}
+Vector PerspectiveFilter::sample_direction(size_t key) const {
+  return screen_direction(projection(), {width_, height_}, true, sample(key),
+                          {0., 1., 0.}, {1., 0., 0.}, {0., 0., 1.})
+      .direction;
 }
 size_t PerspectiveFilter::cell(int64_t x, int64_t y) const {
   const auto w = static_cast<int64_t>(width_),

@@ -157,6 +157,13 @@ void serve(const Partition& l, const TileState& state, Message& msg,
         msg.decisions[j / 8] |= static_cast<uint8_t>(1U << (j % 8));
       }
       const auto& row = state.live->payload(k, msg.stream);
+      if (l.plane()) {
+        const auto t = decode(row.data());
+        check(t.stop <= PhotonStop::SupportEnd &&
+                  ((t.stop == PhotonStop::Source) ==
+                   (t.assessment == A::Crossing)),
+              "Missing or inconsistent perspective terminal");
+      }
       msg.data.insert(msg.data.end(), row.begin(),
                       row.begin() + static_cast<ptrdiff_t>(stride(msg.stream)));
     } else if (msg.stream == Stream::Direct) {
@@ -184,6 +191,10 @@ void serve(const Partition& l, const TileState& state, Message& msg,
     msg.checksum = reply_checksum(msg);
 }
 }  // namespace
+Partition Config::layout() const {
+  const auto& f = snapshot.frame;
+  return Partition(width, height, side, f ? f->horizontal : 0., f && f->margin);
+}
 void Config::pup(PUP::er& p) {
   p | width;
   p | height;
@@ -261,9 +272,7 @@ void Message::pup(PUP::er& p) {
             (config.snapshot.frame ||
              (config.width == 256 && config.height == 128)) &&
             config.side <= 128 &&
-            n == OwnerMask::payload_size(
-                     Partition(config.width, config.height, config.side),
-                     destination));
+            n == OwnerMask::payload_size(config.layout(), destination));
     } else {
       check(count <= 512 && n == (count + 7) / 8);
     }
@@ -309,10 +318,11 @@ size_t Config::validate(size_t workers, bool distributed,
           "Invalid physical execution plan");
     validate_physical(*this);
   }
-  check(workers >= 1 && reserved < workers && width >= 4 && width % 2 == 0 &&
-            height >= 2 && side > 0 &&
-            (side <= 64 || (mode >= 5 && side == 128)) && frame && generation &&
-            frames && frames <= 16 &&
+  check(workers >= 1 && reserved < workers &&
+            ((snapshot.frame && snapshot.frame->horizontal != 0.) ||
+             (width >= 4 && width % 2 == 0 && height >= 2)) &&
+            side > 0 && (side <= 64 || (mode >= 5 && side == 128)) && frame &&
+            generation && frames && frames <= 16 &&
             generation <= std::numeric_limits<size_t>::max() - frames &&
             (shuffle <= 1 || (mode >= 5 && shuffle <= 3)) && reverse <= 1 &&
             chunk && chunk <= 512 &&
@@ -336,7 +346,7 @@ size_t Config::validate(size_t workers, bool distributed,
                       mode < 4      ? StorageModel::Streaming
                       : distributed ? StorageModel::Radix
                                     : StorageModel::Legacy,
-                      chunk, direct)
+                      chunk, direct, snapshot.frame.get())
       .admit(capacity);
 }
 Ids Config::placement(size_t workers, const Ids& excluded) const {
@@ -373,11 +383,14 @@ namespace {
 // Render barrier. A locally parked tile may still owe both kinds of data.
 void retire_centers(TileState& state, size_t tile) {
   auto& frame = *state.live;
-  const auto rect =
-      Partition(frame.plan.width(), frame.plan.height(), frame.plan.side)
-          .rectangle(tile);
+  const auto& f = frame.plan.snapshot.frame;
+  const auto count =
+      Partition(frame.plan.width(), frame.plan.height(), frame.plan.side,
+                f ? f->horizontal : 0., f && f->margin)
+          .owned(tile)
+          .size();
   check(!frame.completed_centers && frame.pending.empty() &&
-        frame.records.size() == rect.width * rect.height);
+        frame.records.size() == count);
   for (const auto& [id, record] : frame.records)
     check(id < frame.plan.population() &&
           record.state == Record::State::Complete &&
@@ -621,23 +634,30 @@ struct Workspace {
       auto x = reconstruct(layout, q, center(q / 8));
       predictions.push_back(x);
       classes.push_back(x.assessment);
-      light.push_back(x.excursion ? Light(diffuse_skies(x.sky)) : Light{});
+      light.push_back(x.excursion ? Light(diffuse_skies(x.sky))
+                      : layout.plane() && x.assessment == A::ModelAbsent
+                          ? Light(Colors{})
+                          : Light{});
     }
     auto& pix = geometry().pixels();
-    scores.reserve(8 * pix.size());
-    for (size_t i = 0; i < pix.size(); ++i) {
-      const auto p = pix[i];
+    const auto owned = layout.owned(tile);
+    scores.reserve(8 * owned.size());
+    for (auto p : owned) {
       auto n = neighbors(layout, p);
       auto s = donor_score(
           center(p), {center(n[0]), center(n[1]), center(n[2]), center(n[3])});
       for (size_t j = 0; j < 8; ++j) {
         auto score = s;
-        auto& x = predictions.at(index_of(qids, 8 * p + j));
+        const auto x = p < layout.width() * layout.height()
+                           ? predictions.at(index_of(qids, 8 * p + j))
+                           : reconstruct(layout, 8 * p + j, center(p));
         if (x.excursion)
           score.severity =
               std::max(score.severity.value_or(0.), *x.excursion / .01);
         scores.push_back(score);
       }
+    }
+    for (size_t i = 0; i < pix.size(); ++i) {
       mixtures.push_back(geometry().mixture(i, classes));
       pixels.push_back(geometry().filter(i, light));
       stats.area_mixing += pixels.back().omega * mixtures.back().mixed;
@@ -645,6 +665,14 @@ struct Workspace {
     auto support = layout.pixels(tile, 2);
     std::set_difference(support.begin(), support.end(), pix.begin(), pix.end(),
                         std::back_inserter(halo));
+    if (layout.plane()) {
+      std::erase_if(halo, [&](size_t p) {
+        const auto taps = layout.plane()->occurrences(p);
+        return std::none_of(taps.begin(), taps.end(), [&](auto e) {
+          return layout.sample_owner(e.key) == tile;
+        });
+      });
+    }
     sample(state, tile, "forward");
     if (measuring())
       std::printf("TEMP,%.12f,%zu,%zu,%zu\n", now(), tile,
@@ -659,15 +687,19 @@ struct Workspace {
     if (measuring())
       std::printf("TEMP,%.12f,%zu,%zu,%zu\n", now(), tile,
                   outer.logical_bytes(), outer.storage());
+    const auto owned = layout.owned(tile);
     size_t local = 0, remote = 0;
     for (auto p : layout.pixels(tile, 2)) {
       const bool mine = layout.owner(p) == tile;
+      if (!mine && (remote >= keys.size() || keys[remote] != p))
+        continue;
       auto& s = mine ? geometry() : outer;
       auto j = mine ? local++ : remote++;
       check(s.pixels().at(j) == p);
       Mixture m =
           mine ? mixtures[j] : Mixture{values.at(2 * j), values.at(2 * j + 1)};
-      transpose_row(layout, tile, p, s.taps(j), s.keys(), m, scores, false);
+      transpose_row(layout, tile, p, s.taps(j), s.keys(), m, scores, false,
+                    owned);
     }
     check(local == pixels.size() && remote == keys.size());
     if (measuring())
@@ -769,6 +801,11 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
     check(x == r.x + i % r.width && y == r.y + i / r.width &&
           layout.owner(p) == tile);
     auto taps = geometry().taps(i);
+    if (layout.plane() && std::getenv("SPECTRE_SCREEN_INCIDENCE")) {
+      for (auto [j, w] : taps)
+        std::printf("INCIDENCE,%zu,%zu,%zu,%.17g,%d\n", tile, p, ids[j], w,
+                    int(changed[j]));
+    }
     stats.taps += taps.size();
     bool dirty = false;
     for (auto entry : taps)
@@ -787,7 +824,8 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
     if (live)
       dirty_pixels.push_back(dirty ? '1' : '0');
     stats.strict += pixel.unknown == 0.;
-    check(std::abs(pixel.preview_zero[0] + pixel.unknown - 1.) < 1.e-12 &&
+    check((layout.plane() ||
+           std::abs(pixel.preview_zero[0] + pixel.unknown - 1.) < 1.e-12) &&
           pixel.denominator == mixtures[i].denominator);
     uint64_t hash = mix(p) ^ bits(pixel.unknown);
     for (size_t j = 0; j < 8; ++j) {
@@ -846,6 +884,28 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
       output_time += now() - before;
     }
   }
+  if (layout.plane()) {
+    const auto owned = layout.owned(tile);
+    for (size_t i = pixels.size(); i < owned.size(); ++i) {
+      for (size_t j = 0; j < 8; ++j) {
+        const auto q = 8 * owned[i] + j;
+        const auto& s = scores[8 * i + j];
+        const bool bought = live->selected(q);
+        if (s.influence > 0.) {
+          ++stats.keys;
+          stats.selected += bought;
+          stats.weight += s.influence;
+          stats.mixing += s.mixing;
+          check(changed.at(index_of(ids, q)) == bought);
+        } else
+          check(!bought);
+        std::printf("EXTERIOR,%zu,%zu,%d,%.17g,%.17g,%.17g,%.17g,%d\n", tile, q,
+                    int(s.boundary), s.influence, s.mixing,
+                    s.sigma.value_or(NAN), s.severity.value_or(NAN),
+                    int(bought));
+      }
+    }
+  }
   if (live)
     std::printf("DIRTY,%zu,%zu,%s\n", gen, tile, dirty_pixels.c_str());
   if (c.mode >= 5) {
@@ -902,7 +962,7 @@ std::array<std::array<size_t, 2>, 15> TileState::storage() const {
 
 Histogram TileState::contribute(const Config& c, size_t tile, const Round& r) {
   check(next == Kind::Select && live && live->plan.distributed && work &&
-        work->tile == tile && r.frame == c.frame &&
+        r.population == c.keys() && work->tile == tile && r.frame == c.frame &&
         r.generation == generation && r.target == live->plan.count &&
         r.digit == ((r.target == 0 || r.target == r.population)
                         ? r.prefix.size()
@@ -925,7 +985,7 @@ Histogram TileState::contribute(const Config& c, size_t tile, const Round& r) {
 Message TileState::advance(const Config& c, size_t tile, int pe, int node,
                            Message msg, const Provider& provider) {
   double t = now();
-  Partition l(c.width, c.height, c.side);
+  const auto l = c.layout();
   check(msg.config == c && msg.destination == tile && tile < l.count(),
         "Wrong screen configuration or destination");
   if (c.mode >= 5 && msg.kind == Kind::Prepare)
@@ -944,6 +1004,9 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
     generation = msg.generation;
     next = Kind::Publish;
     if (c.mode >= 4) {
+      if (l.plane())
+        check(c.snapshot.operation == Operation::Synthetic,
+              "Perspective requires Synthetic");
       live = std::make_shared<LiveFrame>(FramePlan::read(c));
       // Placement has already consumed the weights.
       Ids{}.swap(live->plan.costs);
@@ -1007,7 +1070,7 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
     if (live && (next == Kind::Centers || next == Kind::Rays)) {
       auto& a = *live;
       check(c.direct == a.plan.budget, "Stale direct budget");
-      c.direct.check_request(8 * l.cells(), a.plan.count);
+      c.direct.check_request(c.keys(), a.plan.count);
       if (msg.kind == next)
         a.authorize(msg, tile);
       else
@@ -1249,9 +1312,11 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
           work = std::make_shared<Workspace>(l, tile, pix, live != nullptr,
                                              c.policy);
           auto ids = cells(work->geometry().keys());
-          for (auto p : pix)
+          for (auto p : l.owned(tile)) {
+            ids.push_back(p);
             for (auto k : neighbors(l, p))
               ids.push_back(k);
+          }
           std::sort(ids.begin(), ids.end());
           ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
           work->prepare(c, generation, Stream::Forward, std::move(ids));
@@ -1294,14 +1359,19 @@ std::vector<Message> Controller::begin(const Config& c, size_t workers,
     const auto& f = *s.frame;
     const auto actual = c.validate(workers, true, reserved.size());
     std::printf("PHYSICAL,1,%lu,%lu,%lu,%zu,%zu,%zu\n", f.trajectory(),
-                f.sampling(), c.frame, c.width * c.height,
-                c.direct.limit(8 * c.width * c.height), actual);
+                f.sampling(), c.frame, f.centers(), c.direct.limit(c.keys()),
+                actual);
+    if (f.horizontal != 0.) {
+      const auto k = c.direct.limit(c.keys());
+      std::printf("EligibleV1,%zu,%zu,%zu,%zu,%zu\n", f.centers(),
+                  8 * f.centers(), c.keys(), k, f.centers() + k);
+    }
     if (s.operation == Operation::Validate) {
       check(tiles == 1 && owners.empty());
       const auto planned =
           s.planning_workers ? c.validate(s.planning_workers, true) : actual;
       std::printf("VALIDATED,%zu,%zu,%zu,%zu,%zu\n", c.width, c.height, planned,
-                  c.width * c.height > (1UL << 24) ? 2UL : 1UL,
+                  c.layout().cells() > (1UL << 24) ? 2UL : 1UL,
                   c.width * c.height <= 196608 ? 1UL : 0UL);
       return {};
     }
@@ -1313,12 +1383,12 @@ std::vector<Message> Controller::begin(const Config& c, size_t workers,
   auto budget = c.validate(workers, plan.distributed, reserved.size());
   if (c.mode >= 4) {
     std::printf("BUDGET,C8-r0-v%zu,%s,%zu,%zu,%zu,%zu,%s\n",
-                c.width * c.height > (1UL << 24) ? 2UL : 1UL,
+                c.layout().cells() > (1UL << 24) ? 2UL : 1UL,
                 c.direct.kind == DirectBudget::Kind::Legacy     ? "Legacy"
                 : c.direct.kind == DirectBudget::Kind::Absolute ? "Absolute"
                                                                 : "Fraction",
-                c.direct.value, c.direct.denominator,
-                c.direct.limit(8 * c.width * c.height), plan.count,
+                c.direct.value, c.direct.denominator, c.direct.limit(c.keys()),
+                plan.count,
                 c.snapshot.frame   ? "PhysicalFrame"
                 : plan.expected    ? "Radix1"
                 : plan.distributed ? "Replay"
@@ -1333,9 +1403,8 @@ std::vector<Message> Controller::begin(const Config& c, size_t workers,
   if (c.mode >= 5)
     std::printf("BEGIN,%.12f\n", now());
   if (plan.distributed)
-    selection = std::make_shared<Selection>(c.frame, c.generation,
-                                            8 * c.width * c.height, plan.count,
-                                            plan.expected);
+    selection = std::make_shared<Selection>(c.frame, c.generation, c.keys(),
+                                            plan.count, plan.expected);
   else if (c.mode >= 4)
     ranking = std::make_shared<FrameRanking>(plan);
   generation = c.generation;
@@ -1390,8 +1459,9 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
             msg.checksum == results[id].geometry);
     if (stage == Kind::Rays) {
       check(selected_target && committed <= *selected_target &&
-            msg.count <= *selected_target - committed &&
-            msg.count <= 8 * c.side * c.side);
+                msg.count <= *selected_target - committed &&
+                msg.count <= 8 * OwnerMask::payload_size(c.layout(), id),
+            "Direct commits exceed frame or owner population");
       committed += msg.count;
     }
     slots[pe] = n;
@@ -1401,7 +1471,9 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
     if (stage == (c.mode >= 4 ? Kind::Correct : Kind::Render)) {
       auto r = Partition(c.width, c.height, c.side).rectangle(id);
       if (c.mode != 3)
-        check(t.pixels == r.width * r.height && t.keys == 8 * t.pixels);
+        check(t.pixels == r.width * r.height &&
+              (c.layout().plane() ? t.keys >= 8 * t.pixels
+                                  : t.keys == 8 * t.pixels));
       if (ranking)
         check(t.selected == results[id].selected);
       results[id] = t;

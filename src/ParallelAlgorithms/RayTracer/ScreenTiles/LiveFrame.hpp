@@ -36,7 +36,9 @@ struct FramePlan {
   size_t height() const {
     return snapshot.frame ? snapshot.frame->height : 128;
   }
-  size_t population() const { return width() * height(); }
+  size_t population() const {
+    return snapshot.frame ? snapshot.frame->centers() : width() * height();
+  }
   static FramePlan parse(const Config& c, const std::string& text);
   static FramePlan read(const Config& c);
 };

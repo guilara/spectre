@@ -6,6 +6,7 @@
 
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/WrappedGr.hpp"
 #include "ParallelAlgorithms/RayTracer/EventTrace.hpp"
+#include "ParallelAlgorithms/RayTracer/PerspectiveFilter.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/Camera.hpp"
 #include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/KerrSchild.hpp"
 
@@ -20,22 +21,34 @@ Launch analytic_launch(const ray_tracing::ObserverState& observer, double spin,
 namespace {
 using namespace ray_tracing;
 namespace d = ray_tracing::screen::diffuse;
+screen::PerspectiveFilter plane(const PhysicalFrame& f) {
+  return {f.width, f.height, f.horizontal,
+          f.margin ? screen::PerspectiveBoundary::Margin
+                   : screen::PerspectiveBoundary::Clip};
+}
 struct Prepared {
   screen::Point point;
   WrappedGr<gr::Solutions::KerrSchild> background;
   Camera camera;
   Prepared(const PhysicalFrame& f, d::Kind kind, size_t key)
-      : point(d::event_pixel({f.width, f.height, "", ""}, kind, key)),
+      : point(f.horizontal != 0.
+                  ? (kind == d::Kind::Center ? plane(f).center(key)
+                                             : plane(f).sample(key))
+                  : d::event_pixel({f.width, f.height, "", ""}, kind, key)),
         background(gr::Solutions::KerrSchild{f.mass, {0., 0., f.spin}, {}}),
-        camera(Camera::from_observer(f.event, SphericalProjection{{360., 180.}},
-                                     {f.width, f.height}, true, f.duration)) {
+        camera(Camera::from_observer(
+            f.event,
+            f.horizontal != 0.
+                ? CameraProjection{plane(f).projection()}
+                : CameraProjection{SphericalProjection{{360., 180.}}},
+            {f.width, f.height}, true, f.duration)) {
     background.initialize(camera.time_bounds(0));
     camera.initialize(0, background);
   }
 };
 }  // namespace
 std::array<double, 21> initial_data(const PhysicalFrame& f, size_t id) {
-  const auto n = f.width * f.height;
+  const auto n = f.centers();
   const bool center = id < n;
   Prepared p(f, center ? d::Kind::Center : d::Kind::Direct,
              center ? id : id - n);
@@ -59,6 +72,8 @@ std::array<double, 21> initial_data(const PhysicalFrame& f, size_t id) {
   return data;
 }
 Launch analytic_launch(const PhysicalFrame& f, d::Kind kind, size_t key) {
+  if (f.horizontal != 0.)
+    throw std::invalid_argument("Perspective Render disabled");
   Prepared p(f, kind, key);
   TraceOptions t{};
   t.abs_tol = f.absolute;

@@ -23,6 +23,15 @@ struct PhysicalFrame {
          escape = 0., absolute = 1.e-9, relative = 1.e-9;
   size_t trials = 12000, queries = 90000, roots = 150000;
   size_t width = 256, height = 128;
+  double horizontal = 0.;
+  bool margin = false;
+  size_t eligible = 0;
+  size_t centers() const {
+    return margin ? (width + 4) * (height + 4) : width * height;
+  }
+  size_t keys() const {
+    return horizontal != 0. ? eligible : 8 * width * height;
+  }
   uint64_t trajectory() const;
   uint64_t sampling() const;
   uint64_t decision(size_t count) const;

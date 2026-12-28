@@ -32,6 +32,15 @@ using Ids = std::vector<size_t>;
 using A = SourceAssessment;
 constexpr size_t maximum = std::numeric_limits<size_t>::max();
 void layout_test() {
+  const Partition clipped(3, 1, 1, 90., false);
+  check(clipped.pixels(0, 2) == Ids{0, 1, 2});
+  check(neighbors(clipped, 0) == std::array<size_t, 4>{0, 1, 0, 0});
+  const Partition margin(3, 1, 1, 90., true);
+  check(margin.owned(0).size() == 15);
+  check(margin.owned(1).size() == 5);
+  check(margin.owned(2).size() == 15);
+  check(margin.sample_owner(8 * margin.plane()->cell(-2, 2)) == 0);
+  fails([&] { Partition invalid(2, 1, 1, 0., true); });
   fails([] { Partition l(1, 1, 0); });
   fails([] { Partition l(maximum, 2, 1); });
   const Partition rect(65, 33, 32);

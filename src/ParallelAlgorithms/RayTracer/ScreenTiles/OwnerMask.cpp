@@ -3,6 +3,7 @@
 
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/OwnerMask.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <limits>
 #include <stdexcept>
@@ -12,12 +13,16 @@ namespace screen_tiles {
 size_t OwnerMask::payload_size(const Layout& layout, size_t owner) {
   if (layout.cells() > std::numeric_limits<size_t>::max() / 8)
     throw std::invalid_argument("C8 index overflow");
+  if (layout.plane())
+    return layout.owned(owner).size();
   const auto r = layout.rectangle(owner);
   return r.width * r.height;
 }
 
 OwnerMask::OwnerMask(Layout layout, size_t owner, Bytes bytes)
     : layout_(layout), owner_(owner), bytes_(std::move(bytes)) {
+  if (layout.plane())
+    owned_ = layout.owned(owner);
   if (bytes_.size() != payload_size(layout, owner))
     throw std::invalid_argument("Wrong owner mask size");
 }
@@ -29,9 +34,9 @@ OwnerMask::Bytes OwnerMask::extract(const Layout& layout, size_t owner,
   if (global.size() != (layout.cells() + 7) / 8)
     throw std::invalid_argument("Wrong frame mask size");
   Bytes result(n);
-  const auto r = layout.rectangle(owner);
+  const auto owned = layout.owned(owner);
   for (size_t i = 0; i < n; ++i) {
-    const auto p = (r.y + i / r.width) * layout.width() + r.x + i % r.width;
+    const auto p = owned[i];
     result[i] = static_cast<uint8_t>(global[p / 8] >> (8 * (p % 8)));
   }
   return result;
@@ -43,7 +48,10 @@ bool OwnerMask::selected(size_t q) const {
   const auto r = layout_.rectangle(owner_);
   const size_t p = q / 8;
   const auto i =
-      (p / layout_.width() - r.y) * r.width + p % layout_.width() - r.x;
+      layout_.plane()
+          ? size_t(std::lower_bound(owned_.begin(), owned_.end(), p) -
+                   owned_.begin())
+          : (p / layout_.width() - r.y) * r.width + p % layout_.width() - r.x;
   return (bytes_.at(i) & (1U << (q % 8))) != 0;
 }
 

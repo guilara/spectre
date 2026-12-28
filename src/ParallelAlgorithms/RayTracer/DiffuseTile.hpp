@@ -6,19 +6,24 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
 
-#include "ParallelAlgorithms/RayTracer/DiffuseRenderer.hpp"
+#include "ParallelAlgorithms/RayTracer/PerspectiveFilter.hpp"
 
 namespace ray_tracing::screen::diffuse {
 /// Pure rectangular partition. Tile numbers are independent of placement.
 class Partition {
  public:
   Partition(size_t width, size_t height, size_t side);
+  Partition(size_t width, size_t height, size_t side, double angle,
+            bool margin);
+  const auto& plane() const { return plane_; }
+  std::vector<size_t> owned(size_t id) const;
   size_t count() const { return count_; }
-  size_t cells() const { return width_ * height_; }
+  size_t cells() const { return plane_ ? plane_->cells() : width_ * height_; }
   size_t width() const { return width_; }
   size_t height() const { return height_; }
   size_t side() const { return side_; }
@@ -31,6 +36,7 @@ class Partition {
   size_t admission(size_t id, size_t limit) const;
 
  private:
+  std::optional<PerspectiveFilter> plane_{};
   size_t width_, height_, side_, columns_, count_;
 };
 
@@ -111,7 +117,8 @@ class Stencil {
   }
 
  private:
-  SphericalFilter geometry_;
+  std::optional<SphericalFilter> geometry_{};
+  std::optional<PerspectiveFilter> plane_{};
   std::vector<size_t> pixels_, keys_, offsets_;
   std::vector<SphericalOccurrence> entries_;
 };
@@ -125,7 +132,8 @@ Prediction reconstruct(const Partition& layout, size_t key,
 void transpose_row(const Partition& layout, size_t owner, size_t pixel,
                    std::span<const SphericalOccurrence> taps,
                    std::span<const size_t> keys, Mixture mixture,
-                   std::span<Score> scores, bool boundary_only);
+                   std::span<Score> scores, bool boundary_only,
+                   std::span<const size_t> owned = {});
 /// Project a completed reply onto all local uses. Failed execution is an error.
 std::optional<Colors> replacement(const Reply<Terminal>& row);
 }  // namespace ray_tracing::screen::diffuse

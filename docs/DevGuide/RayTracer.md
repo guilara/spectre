@@ -1731,8 +1731,8 @@ for older requests and sparse probes.
 ### Serial perspective footprints
 
 `ParallelAlgorithms/RayTracer/PerspectiveFilter.hpp` provides a serial
-square-pixel layout in `ray_tracing::screen`. ScreenTiles YAML still
-accepts FullSphere only. For an existing event and background, use
+square-pixel layout in `ray_tracing::screen`.
+For an existing event and background, use
 
 ~~~cpp
 using namespace ray_tracing;
@@ -1777,3 +1777,68 @@ output pixels. Its weight includes the pinhole solid-angle density and
 one eighth for C8. The visible pixel's integrated solid angle converts
 the mean to flux. The older calibrated gather uses screen weights and
 a midpoint area estimate and has a separate contract.
+
+### Distributed diagnostic perspective frames
+
+Use the [example](../../tests/InputFiles/RayTracing/ScreenPerspective.yaml)
+in an empty working directory. Set S to the absolute source root and B to
+the absolute build root. Run the local multicore executable with
+
+~~~sh
+export OMP_NUM_THREADS=1 OMP_MAX_ACTIVE_LEVELS=1 OMP_PROC_BIND=false
+export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+export BLIS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+"$B/bin/charmrun" ++local +p2 "$B/bin/ScreenTiles" \
+    --input-file "$S/tests/InputFiles/RayTracing/ScreenPerspective.yaml"
+~~~
+
+In PhysicalFrame replace the panorama projection and budget together.
+
+~~~yaml
+# Keep the same centered observer and visible resolution.
+Projection:
+  # Square pixels with f = Width / (2 tan(horizontal angle / 2)).
+  Perspective:
+    # Full opening in degrees. Vertical opening follows the aspect ratio.
+    HorizontalDegrees: 90
+    # Default Margin. Clip restricts the Gaussian to visible cells.
+    Boundary: Margin
+# Globally select one tenth of distinct keys with positive influence.
+DirectBudget: EligibleV1 Fraction 1 10
+~~~
+
+Use positive visible dimensions, including odd sizes. The serial limits
+above apply. The exterior belongs to the nearest visible tile, retaining
+its actual camera coordinates. Four-neighbor assessment comparisons end
+at the chosen rectangle. The outermost four corners still supply context.
+Only visible targets contribute area or receive output. Margin requires a
+scene outside the crop. Unknown exterior light remains unknown.
+
+Execution.Action must be Validate or Synthetic. Validate checks launches
+and aggregate capacity without scheduling samples. Set PlanningWorkers
+to model another eligible worker count during validation. Zero uses the
+runtime. Synthetic sends deterministic records through the same owner,
+Radix, sparse correction and release actions as the panorama. No solver
+starts are permitted. Replay and Render are rejected for perspective.
+Use a fresh generation and working directory for each execution. Keep
+the explicit StencilPolicy, either Retain or Regenerate. Both produce
+the same comparison rows. The diagnostic writer permits at most 196608
+visible pixels. It writes baseline and tile files and logs exterior scores.
+Set SPECTRE_SCREEN_INCIDENCE=1 for verbose per-tap diagnostic logging.
+
+The EligibleV1 line gives center count C, slot count 8C, eligible count Q,
+direct cap K and logical work C+K. Margin has C=(W+4)(H+4). Clip has
+C=WH. Eligibility uses the nearest visible pixel center within two pixels.
+Use EligibleV1 Absolute K for an exact prefix up to Q. Fraction A B
+requires 0 ≤ A ≤ B and positive B and takes floor(QA/B) once. The
+ordinary record index is C+q within the decision. Pull streams carry
+center or C8 keys separately. Use the sampling identity for common
+visible launches and the decision identity for filtered results.
+FullSphere retains CountV1 and its own identities.
+
+The diagnostic center classes in order are incomplete for x < 0,
+known absent for y < H/4, numerical miss at x = W−1, otherwise crossing.
+Crossings use forward sky and a rank-one angular derivative of length
+1 + (cell mod 3). Directs use the launch direction except for keys
+divisible by 29, which remain incomplete. This fixture tests changes in
+availability. Its brightness has no geodesic interpretation.

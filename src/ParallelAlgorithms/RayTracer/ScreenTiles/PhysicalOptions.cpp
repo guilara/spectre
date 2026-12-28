@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "ParallelAlgorithms/RayTracer/PerspectiveFilter.hpp"
 #include "ParallelAlgorithms/RayTracer/SharedSampling.hpp"
 
 namespace screen_tiles::OptionTags {
@@ -155,9 +156,22 @@ struct ArchiveToken {
   static constexpr Options::String help{
       "Optional verified request token for replay only."};
 };
+struct Perspective {
+  static constexpr Options::String help{"Centered square pixels."};
+};
+struct HorizontalDegrees {
+  using group = Perspective;
+  using type = double;
+  static constexpr Options::String help{"Horizontal full angle in degrees."};
+};
+struct Boundary {
+  using group = Perspective;
+  using type = std::string;
+  static constexpr Options::String help{"Margin (default) or Clip."};
+};
 struct Projection {
   using type = std::string;
-  static constexpr Options::String help{"FullSphere only."};
+  static constexpr Options::String help{"FullSphere or a Perspective group."};
 };
 using Base =
     tmpl::list<Projection, Width, Height, Generation, DirectBudget, Side, Chunk,
@@ -171,6 +185,24 @@ Config parse(const Options::Option& option) {
   Options::Parser<tmpl::push_back<Base, ArchiveToken, Legs...>> p(
       ScreenTiles::help);
   auto copy = YAML::Clone(option.node());
+  PhysicalFrame f{};
+  const bool plane = copy["Projection"].IsMap();
+  if (plane) {
+    auto node = copy["Projection"];
+    if (!node["Perspective"].IsMap())
+      throw std::invalid_argument("Expected Perspective group");
+    if (!node["Perspective"]["Boundary"].IsDefined())
+      node["Perspective"]["Boundary"] = "Margin";
+    Options::Parser<tmpl::list<HorizontalDegrees, Boundary>> group(
+        ScreenTiles::help);
+    group.parse(Options::Option{node, option.context()});
+    f.horizontal = group.get<HorizontalDegrees>();
+    const auto boundary = group.get<Boundary>();
+    if (boundary != "Margin" && boundary != "Clip")
+      throw std::invalid_argument("Expected Margin or Clip");
+    f.margin = boundary == "Margin";
+    copy["Projection"] = "Perspective";
+  }
   // Default only execution details, never the live action or its budget.
   if (copy["Execution"].IsMap() &&
       !copy["Execution"]["PlanningWorkers"].IsDefined())
@@ -183,8 +215,8 @@ Config parse(const Options::Option& option) {
     copy["ArchiveToken"] = 0;
   p.parse(Options::Option{copy, option.context()});
   auto get = [&p]<class Tag>(Tag) { return p.template get<Tag>(); };
-  if (get(Projection{}) != "FullSphere")
-    throw std::invalid_argument("Only FullSphere is supported");
+  if (get(Projection{}) != (plane ? "Perspective" : "FullSphere"))
+    throw std::invalid_argument("Expected FullSphere or grouped Perspective");
   Config c{};
   c.width = get(Width{});
   c.height = get(Height{});
@@ -195,8 +227,21 @@ Config parse(const Options::Option& option) {
   c.capacity = get(Capacity{});
   c.seed = get(Seed{});
   c.shuffle = get(Shuffle{});
-  const auto n = ray_tracing::screen::C8{c.width, c.height, true, 0.}.size();
-  c.direct = screen_tiles::DirectBudget::parse(get(DirectBudget{}));
+  auto budget = get(DirectBudget{});
+  if (plane) {
+    using namespace ray_tracing::screen;
+    f.eligible = PerspectiveFilter(c.width, c.height, f.horizontal,
+                                   f.margin ? PerspectiveBoundary::Margin
+                                            : PerspectiveBoundary::Clip)
+                     .eligible();
+    if (!budget.starts_with("EligibleV1 "))
+      throw std::invalid_argument("Perspective requires EligibleV1");
+    budget.replace(0, 10, "CountV1");
+  }
+  const auto n =
+      plane ? f.eligible
+            : ray_tracing::screen::C8{c.width, c.height, true, 0.}.size();
+  c.direct = screen_tiles::DirectBudget::parse(budget);
   const auto stencil = get(StencilPolicy{});
   if (stencil != "Regenerate" && stencil != "Retain")
     throw std::invalid_argument("Unknown StencilPolicy");
@@ -217,7 +262,10 @@ Config parse(const Options::Option& option) {
   s.archive_token = get(ArchiveToken{});
   s.batch = get(Batch{});
   s.planning_workers = get(PlanningWorkers{});
-  PhysicalFrame f{};
+  if (plane && s.operation != Operation::Validate &&
+      s.operation != Operation::Synthetic)
+    throw std::invalid_argument(
+        "Perspective permits Validate and Synthetic only");
   f.width = c.width;
   f.height = c.height;
   f.mass = get(Mass{});

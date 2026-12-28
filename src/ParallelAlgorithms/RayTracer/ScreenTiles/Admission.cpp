@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "ParallelAlgorithms/RayTracer/PerspectiveFilter.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Radix.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenProtocol.hpp"
 #include "ParallelAlgorithms/RayTracer/SharedSampling.hpp"
@@ -34,15 +35,29 @@ size_t StoragePlan::admit(size_t capacity) const {
 
 StoragePlan plan_storage(size_t width, size_t height, size_t side,
                          size_t workers, size_t reserved, StencilPolicy policy,
-                         StorageModel model, size_t chunk,
-                         DirectBudget budget) {
+                         StorageModel model, size_t chunk, DirectBudget budget,
+                         const PhysicalFrame* frame) {
   // Check operands before arithmetic. With <= 2^26 cells and tiles,
   // <= 2^31 PEs and side <= 128 even 2^30 bytes per tile fits size_t.
   static_assert(std::numeric_limits<size_t>::digits >= 64);
-  const size_t keys = ray_tracing::screen::C8{width, height, true, 0.}.size();
+  const bool plane = frame && frame->horizontal != 0.;
+  if (plane) {
+    using namespace ray_tracing::screen;
+    const PerspectiveFilter grid(width, height, frame->horizontal,
+                                 frame->margin ? PerspectiveBoundary::Margin
+                                               : PerspectiveBoundary::Clip);
+    if (frame->width != width || frame->height != height ||
+        grid.eligible() != frame->eligible || model != StorageModel::Radix ||
+        budget.kind == DirectBudget::Kind::Legacy)
+      throw std::invalid_argument("Invalid perspective plan");
+  }
+  const size_t keys =
+      plane ? frame->eligible
+            : ray_tracing::screen::C8{width, height, true, 0.}.size();
   if ((model == StorageModel::Streaming &&
        budget.kind != DirectBudget::Kind::Legacy) ||
-      width < 4 || width % 2 || height < 2 || !side || side > 128 ||
+      (!plane && (width < 4 || width % 2 || height < 2)) || !side ||
+      side > 128 ||
       workers > static_cast<size_t>(std::numeric_limits<int>::max()) ||
       reserved >= workers || !chunk || chunk > 512 ||
       (policy != StencilPolicy::Retain &&
@@ -51,7 +66,8 @@ StoragePlan plan_storage(size_t width, size_t height, size_t side,
        model != StorageModel::Legacy)) {
     throw std::invalid_argument("Invalid ScreenTiles storage plan");
   }
-  const size_t n = keys / 8;
+  const size_t n = width * height;
+  const size_t donors = plane ? frame->centers() : n;
   const size_t tiles = ((width - 1) / side + 1) * ((height - 1) / side + 1);
   const size_t active = std::min(workers - reserved, tiles);
   StoragePlan plan{tiles, active, keys, 200 * n,           152 * 8 * n,
@@ -79,15 +95,16 @@ StoragePlan plan_storage(size_t width, size_t height, size_t side,
   const size_t ledger = tiles * 4 * requests * 128;
   // 8 lights per padded cell. Scores, mixtures, pixels and mask per
   // resident pixel. Reserve vector growth for the latter two arrays.
-  const size_t parked =
-      control + ledger + tiles * halo * 8 * 80 + n * (8 * 56 + 64 + 512 + 1);
+  const size_t parked = control + ledger + tiles * halo * 8 * 80 +
+                        donors * (8 * 56 + 1 + (plane ? 8 : 0)) +
+                        n * (64 + 512);
   // Up to 200 ordered entries, 112 initially reserved, doubling to 224.
   // Growth overlap is charged to the active construction slot.
   const size_t stencil = n * (224 * 16 + 16) + tiles * (8 + 64 * halo);
   const size_t resident =
       parked + (policy == StencilPolicy::Retain ? stencil : 0);
   // Aggregate worst case, including every ordinary record in one process.
-  const size_t centers = n * 512;
+  const size_t centers = donors * 512;
   // One retained map node, 5 doubles (up to 8 capacity), one pending
   // ID and insertion slack per authorized key. No distribution discount.
   // Subscription vectors and the served ledger remain population-sized.
