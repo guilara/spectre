@@ -51,6 +51,7 @@ FramePlan FramePlan::parse(const Config& c, const std::string& text) {
     hash = update(hash, b);
   require(hash >> 1 == c.frame);
   FramePlan result{};
+  result.budget = c.direct;
   auto& o = result.observer;
   std::istringstream in(text);
   in >> result.spin >> o.epoch;
@@ -60,25 +61,37 @@ FramePlan FramePlan::parse(const Config& c, const std::string& text) {
     for (auto& x : *leg)
       in >> x;
   size_t generation{};
-  in >> generation >> result.pilot >> result.count >> std::ws;
-  if (in.peek() == 'R') {
+  in >> generation >> result.pilot >> std::ws;
+  const bool prefix = in.peek() == 'P';
+  if (prefix) {
     std::string version;
     in >> version;
+    require(version == "Prefix1" && c.mode == 5 && !result.pilot &&
+            c.direct.kind != DirectBudget::Kind::Legacy);
+    result.count = c.direct.limit(8 * cells);
     result.distributed = true;
-    if (version == "Radix1") {
-      auto& veto = result.expected.emplace();
-      in >> veto[0] >> veto[1];
-    } else {
-      require(version == "Radix1Free" && c.mode == 5);
-    }
   } else {
-    in >> result.order >> result.prefix >> result.mask >> result.scores;
+    in >> result.count >> std::ws;
+    c.direct.check_request(8 * cells, result.count);
+    if (in.peek() == 'R') {
+      std::string version;
+      in >> version;
+      result.distributed = true;
+      if (version == "Radix1") {
+        auto& veto = result.expected.emplace();
+        in >> veto[0] >> veto[1];
+      } else {
+        require(version == "Radix1Free" && c.mode == 5);
+      }
+    } else {
+      in >> result.order >> result.prefix >> result.mask >> result.scores;
+    }
   }
   require(in && generation == c.generation &&
           (result.spin == 0. || result.spin == .999) && result.pilot <= 1 &&
-          result.count == (result.pilot        ? 8UL
-                           : result.spin == 0. ? 10929UL
-                                               : 6929UL));
+          (prefix || result.count == (result.pilot        ? 8UL
+                                      : result.spin == 0. ? 10929UL
+                                                          : 6929UL)));
   if (c.mode >= 5) {
     result.side = c.side;
     in >> result.batch;
@@ -109,6 +122,7 @@ bool LiveFrame::selected(size_t q) const {
   return mask->selected(q);
 }
 void LiveFrame::authorize(const Message& msg, size_t tile) {
+  require(msg.config.direct == plan.budget);
   require(pending.empty() && cursor == 0 && msg.data.empty() &&
           msg.ordinal == 0 && msg.source == 0);
   const d::Partition layout(256, 128, plan.side);
@@ -133,6 +147,8 @@ void LiveFrame::authorize(const Message& msg, size_t tile) {
     require(msg.kind == Kind::Rays &&
             completed_centers == plan.side * plan.side && records.empty() &&
             mask && msg.ids.empty() && msg.decisions.empty() && !msg.count);
+    msg.config.direct.check_request(8 * cells, plan.count);
+    require(mask->count() <= plan.count);
     pending.reserve(mask->count());
     for (auto p : layout.pixels(tile))
       for (size_t q = 8 * p; q < 8 * p + 8; ++q)

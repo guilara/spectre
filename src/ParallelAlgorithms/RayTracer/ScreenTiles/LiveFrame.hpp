@@ -25,6 +25,7 @@ struct FramePlan {
   ray_tracing::ObserverState observer{};
   double spin{};
   size_t pilot{}, count{};
+  DirectBudget budget{};
   size_t side = 64, batch = 1;
   Ids costs{};
   uint64_t order{}, prefix{}, mask{}, scores{};

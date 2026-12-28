@@ -1080,7 +1080,8 @@ export MKL_NUM_THREADS=1 OMP_PROC_BIND=false
 ~~~
 
 Use `ScreenTiles --help` for the group summary. Keep the 14 required
-settings and optional `StencilPolicy` under the single `ScreenTiles` group. Keep
+settings and optional `StencilPolicy` and `DirectBudget` under the
+single `ScreenTiles` group. Keep
 `ResourceInfo` at the document root. The
 [annotated input](../../tests/InputFiles/RayTracing/ScreenTiles.yaml)
 shows the metadata and required options.
@@ -1136,6 +1137,7 @@ Only idle states support serialization for restart.
 | Reverse | 0 for ascending chunk order, 1 for descending order |
 | Capacity | Renderer admission budget in bytes across all PEs |
 | StencilPolicy | Optional Retain (default) or Regenerate for correction |
+| DirectBudget | Optional Legacy (default) or CountV1 for modes 4–6 |
 | Mode | 0–2 synthetic, 3 probe, 4 analytic, 5 replay, 6 timed analytic |
 | Verify | 0 for streaming, 1 to write comparison files |
 | Fault | 0 for normal runs, 1 for direct failure, 2 for a missing payload |
@@ -1514,3 +1516,46 @@ when splitting a job. No installed-memory discovery or per-PE division
 is performed. A successful plan alone grants no permission to solve.
 The analytic and replay inputs remain restricted to the original
 256 by 128 pose, generation, selection and event contracts.
+
+### Limiting ordinary launches
+
+For modes 4–6 set one optional scalar in the ScreenTiles group.
+For example, to authorize up to one tenth of the physical C8 keys,
+add this line alongside the required settings.
+
+~~~yaml
+  # Cap ordinary attempts at floor(8 × Width × Height / 10).
+  DirectBudget: CountV1 Fraction 1 10
+~~~
+
+Alternatively use `DirectBudget: CountV1 Absolute 4096`. Use unsigned
+decimal integers. An absolute cap must fit the population Q = 8WH.
+Fractions require 0 ≤ numerator ≤ denominator and positive denominator.
+The integer calculation rounds down once. Omission or `Legacy` reserves
+Q ordinary records. The limit excludes tangent centers and counts
+distinct physical launches, including incomplete terminals. Repeated
+filter uses consume no attempts. Failed callbacks stop progress.
+The limit permits no retries and makes no metric-query guarantee.
+
+An existing exact request keeps its original count and vetoes. A cap
+below that count rejects the request before array insertion. For
+solver-free mode 5 only, keep the same pose and replace the remainder
+of ScreenRequests.txt with e.g. `17 0 Prefix1 16` for generation 17,
+pilot off and batch 16. Keep placement weights if required. Recompute
+the Frame token. Prefix1 requires CountV1 and selects exactly its limit,
+including zero or the whole population. Provide trusted per-tile replay
+files for the selected prefix in increasing physical ID order after the
+centers. Missing or mismatched records fail. Prefix1 cannot launch a
+solver. No count version overrides historical replay identities.
+
+BUDGET reports sampling version, budget kind, numerator or absolute
+count, denominator, resolved ceiling, requested count and selection
+path. BOUNDARY_MISSED reports the unselected boundary population at
+the distributed cutoff. DIRECT_COMMITTED counts completed ordinary
+records, including restored records during replay.
+
+Pass the same DirectBudget to plan_storage after the chunk argument.
+The plan charges 384 bytes per authorized ordinary record across all
+owners. Candidate-sized lights, masks, ledgers and active work remain
+independent of this cap. Lowering it cannot reduce the render stage.
+Capacity failures never shorten a prefix automatically.

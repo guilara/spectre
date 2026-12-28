@@ -44,6 +44,8 @@ void exhaust() {
       Histogram sum{r};
       for (size_t i : {1UL, 3UL, 0UL, 2UL})
         sum = Combine{}(sum, scan(r, l, i, local[i], masks[i]));
+      if (r.digit == 25)
+        CHECK(sum.missed_boundary == (k < 14 ? 14 - k : 0));
       controller.accept(sum, 4);
       CHECK_THROWS_AS(controller.accept(sum, 4), std::invalid_argument);
     }
@@ -107,7 +109,7 @@ void failures() {
   a.combine(Data{h});
   CHECK(std::get<0>(a.data()).bins[8] == 2);
   CHECK(serialize_and_deserialize(h).round == s.round);
-  CHECK(a.size() == (7 + 256 + 5) * sizeof(uint64_t) + 25);
+  CHECK(a.size() == (7 + 256 + 6) * sizeof(uint64_t) + 25);
   std::optional<OwnerMask> mask;
   const OwnerMask::Layout l(1, 1, 1);
   std::vector<Score> rows(8, Score{true, 1., 1.});

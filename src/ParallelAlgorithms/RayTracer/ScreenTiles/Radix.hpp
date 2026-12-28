@@ -40,7 +40,8 @@ struct Round {
 struct Histogram {
   Round round{};
   std::array<uint64_t, 256> bins{};
-  uint64_t contributors{}, examined{}, selected{}, decisions{}, fields{};
+  uint64_t contributors{}, examined{}, selected{}, decisions{}, fields{},
+      missed_boundary{};
   template <class P>
   void pup(P& p) {
     p | round;
@@ -50,6 +51,7 @@ struct Histogram {
     p | selected;
     p | decisions;
     p | fields;
+    p | missed_boundary;
   }
 };
 

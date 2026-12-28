@@ -361,6 +361,10 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.LiveFrame",
     hash = (hash ^ b) * 1099511628211ULL;
   c.frame = hash >> 1;
   auto plan = FramePlan::parse(c, input);
+  auto denied_config = c;
+  denied_config.direct = DirectBudget::parse("CountV1 Absolute 7");
+  CHECK_THROWS_WITH(FramePlan::parse(denied_config, input),
+                    Catch::Matchers::ContainsSubstring("exceed DirectBudget"));
   CHECK(plan.observer.position[0] == 2.);
   CHECK(plan.count == 8);
   auto bad = c;
@@ -434,6 +438,39 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.LiveFrame",
   CHECK(live.served.empty());
   CHECK_THROWS_AS(step(install), std::invalid_argument);
   CHECK_THROWS_AS(live.selected(512), std::invalid_argument);
+  auto stale = rays;
+  stale.config.direct = denied_config.direct;
+  CHECK_THROWS_AS(live.authorize(stale, 0), std::invalid_argument);
+  live.plan.count = 7;
+  CHECK_THROWS_AS(live.authorize(rays, 0), std::invalid_argument);
+  CHECK(live.pending.empty());
+  live.plan.count = 8;
+  // A failed callback consumes its entry. No retry or replacement.
+  auto failed = tile;
+  failed.live = std::make_shared<LiveFrame>(live);
+  const Provider fail{
+      e.selected,
+      e.center,
+      e.direct,
+      e.check_pixel,
+      e.after_service,
+      e.probe,
+      e.finish,
+      *+[](const FramePlan&, size_t, size_t, size_t, int, Record& record) {
+        record.begin();
+        throw std::runtime_error("Injected direct failure");
+      }};
+  CHECK_THROWS_WITH(failed.advance(c, 0, 0, 0, rays, fail),
+                    "Injected direct failure");
+  CHECK(failed.live->cursor == 0);
+  CHECK(failed.live->records.size() == 1);
+  CHECK_THROWS_AS(failed.advance(c, 0, 0, 0, rays, fail),
+                  std::invalid_argument);
+  Message skipped{
+      c, 1, 0, 0, 1, static_cast<size_t>(Kind::Rays), Kind::ContinueBatch};
+  CHECK_THROWS_AS(failed.advance(c, 0, 0, 0, skipped, fail),
+                  std::invalid_argument);
+  CHECK(failed.live->records.size() == 1);
   live.authorize(rays, 0);
   CHECK(live.pending.size() == 8);
   CHECK(live.selected(7));
@@ -505,6 +542,7 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.LiveFrame",
   check_frame(c);
   check_frame(c, true);
   c.policy = StencilPolicy::Regenerate;
+  c.direct = DirectBudget::parse("CountV1 Absolute 8");
   check_frame(c, true);
   c.mode = 6;
   check_frame(c);

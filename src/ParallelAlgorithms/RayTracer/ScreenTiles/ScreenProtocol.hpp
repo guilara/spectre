@@ -12,6 +12,8 @@
 #include <pup_stl.h>
 #include <vector>
 
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/DirectBudget.hpp"
+
 namespace ray_tracing::screen::diffuse {
 class Partition;
 struct Center;
@@ -26,6 +28,7 @@ struct Config {
   size_t width, height, side, frame, generation, frames, seed, shuffle, chunk,
       reverse, capacity, mode, verify, fault;
   StencilPolicy policy = StencilPolicy::Retain;
+  DirectBudget direct{};
   void pup(PUP::er& p);
   bool operator==(const Config&) const = default;
   size_t validate(size_t workers, bool distributed = false,
@@ -129,7 +132,7 @@ struct TileState {
 };
 /// Stage barrier and one active destination per actual PE.
 struct Controller {
-  size_t generation = 0, completed = 0;
+  size_t generation = 0, completed = 0, committed = 0;
   Kind stage = Kind::Prepare;
   Ids owners{}, seen{}, slots{}, excluded{};
   std::vector<Totals> results{};

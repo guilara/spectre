@@ -19,7 +19,8 @@ struct ScreenTiles {
       "or analytic probes. Seed affects placement only. Chunk limits "
       "message records. The probe file sets solve batches. Verify and Fault "
       "control diagnostics. Optional StencilPolicy is Retain (default) or "
-      "Regenerate. See the annotated ScreenTiles.yaml example."};
+      "Regenerate. DirectBudget defaults to Legacy. Use CountV1 Absolute K or "
+      "CountV1 Fraction A B."};
 };
 struct Width {
   using type = size_t;
@@ -99,9 +100,15 @@ struct StencilPolicy {
   static constexpr Options::String help{
       "Retain (default) or Regenerate the stencil before correction."};
 };
-using Leaves =
+struct DirectBudget {
+  using type = std::string;
+  static constexpr Options::String help{
+      "Legacy, CountV1 Absolute K or CountV1 Fraction A B."};
+};
+using Required =
     tmpl::list<Width, Height, Side, Frame, Generation, Frames, Seed, Shuffle,
-               Chunk, Reverse, Capacity, Mode, Verify, Fault, StencilPolicy>;
+               Chunk, Reverse, Capacity, Mode, Verify, Fault>;
+using Leaves = tmpl::push_back<Required, StencilPolicy, DirectBudget>;
 }  // namespace screen_tiles::OptionTags
 
 namespace Options {
@@ -115,6 +122,8 @@ struct create_from_yaml<screen_tiles::Config> {
     auto node = YAML::Clone(option.node());
     if (node.IsMap() && !node["StencilPolicy"].IsDefined())
       node["StencilPolicy"] = "Retain";
+    if (node.IsMap() && !node["DirectBudget"].IsDefined())
+      node["DirectBudget"] = "Legacy";
     Parser<screen_tiles::OptionTags::Leaves> parser(
         screen_tiles::OptionTags::ScreenTiles::help);
     parser.parse(Option{node, option.context()});
@@ -122,10 +131,14 @@ struct create_from_yaml<screen_tiles::Config> {
     if (value != "Retain" && value != "Regenerate")
       PARSE_ERROR(option.context(),
                   "StencilPolicy must be Retain or Regenerate");
-    return parser.apply<tmpl::pop_back<screen_tiles::OptionTags::Leaves>>(
-        [&value](auto... args) {
-          return Config{args..., value == "Retain" ? StencilPolicy::Retain
-                                                   : StencilPolicy::Regenerate};
+    const auto direct = screen_tiles::DirectBudget::parse(
+        parser.get<screen_tiles::OptionTags::DirectBudget>());
+    return parser.apply<screen_tiles::OptionTags::Required>(
+        [&value, direct](auto... args) {
+          return Config{args...,
+                        value == "Retain" ? StencilPolicy::Retain
+                                          : StencilPolicy::Regenerate,
+                        direct};
         });
   }
 };

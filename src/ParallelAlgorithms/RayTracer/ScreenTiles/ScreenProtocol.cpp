@@ -197,6 +197,9 @@ void Config::pup(PUP::er& p) {
   p | verify;
   p | fault;
   p | policy;
+  p | direct.kind;
+  p | direct.value;
+  p | direct.denominator;
 }
 void Totals::pup(PUP::er& p) {
   p | pixels;
@@ -283,6 +286,7 @@ void Controller::pup(PUP::er& p) {
   check((!ranking && !selection && !selected_target) || p.isSizing());
   p | generation;
   p | completed;
+  p | committed;
   p | stage;
   p | owners;
   p | seen;
@@ -320,11 +324,15 @@ size_t Config::validate(size_t workers, bool distributed,
                       mode < 4      ? StorageModel::Streaming
                       : distributed ? StorageModel::Radix
                                     : StorageModel::Legacy,
-                      chunk)
+                      chunk, direct)
       .admit(capacity);
 }
 Ids Config::placement(size_t workers, const Ids& excluded) const {
   validate(workers, mode >= 4, excluded.size());
+  if (direct.kind != DirectBudget::Kind::Legacy) {
+    const auto request = FramePlan::read(*this);
+    validate(workers, request.distributed, excluded.size());
+  }
   Ids eligible;
   for (size_t i = 0; i < workers; ++i)
     if (std::find(excluded.begin(), excluded.end(), i) == excluded.end())
@@ -877,7 +885,9 @@ Histogram TileState::contribute(const Config& c, size_t tile, const Round& r) {
   check(next == Kind::Select && live && live->plan.distributed && work &&
         work->tile == tile && r.frame == c.frame &&
         r.generation == generation && r.target == live->plan.count &&
-        r.digit == work->digit);
+        r.digit == ((r.target == 0 || r.target == r.population)
+                        ? r.prefix.size()
+                        : work->digit));
   auto h = scan(r, work->layout, tile, work->scores, live->mask);
   if (work->digit == 0)
     retire_centers(*this);
@@ -977,6 +987,8 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
     }
     if (live && (next == Kind::Centers || next == Kind::Rays)) {
       auto& a = *live;
+      check(c.direct == a.plan.budget, "Stale direct budget");
+      c.direct.check_request(8 * l.cells(), a.plan.count);
       if (msg.kind == next)
         a.authorize(msg, tile);
       else
@@ -987,12 +999,18 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
         a.started = t;
       const size_t limit = std::min(a.pending.size(), a.cursor + a.plan.batch);
       while (a.cursor < limit) {
-        const auto id = a.pending.at(a.cursor++);
+        // Keep the consumed map entry on failure. Only a validated
+        // commit advances the cursor, so a stale continuation cannot
+        // skip a failed key or refund its attempt.
+        const auto id = a.pending.at(a.cursor);
         check((next == Kind::Centers
                    ? id < l.cells() && l.owner(id) == tile
                    : id >= l.cells() &&
                          l.sample_owner(id - l.cells()) == tile &&
                          a.selected(id - l.cells())));
+        if (next == Kind::Rays)
+          check(a.records.size() < a.pending.size() &&
+                a.pending.size() <= a.plan.count);
         auto [it, inserted] = a.records.try_emplace(id);
         check(inserted);
         if (c.mode == 5) {
@@ -1006,7 +1024,10 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
         } else
           provider.solve(a.plan, id, generation, tile, pe, it->second);
         check(it->second.state == Record::State::Complete &&
-              it->second.work.attempts == 1);
+              it->second.work.attempts == 1 &&
+              (next != Kind::Rays || (it->second.fields.size() == 5 &&
+                                      it->second.fields.capacity() <= 8)));
+        ++a.cursor;
       }
       if (c.mode >= 5) {
         double duration = now() - t;
@@ -1037,6 +1058,10 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
       }
       Message done{c, generation, tile,           0,  static_cast<size_t>(next),
                    0, Kind::Done, Stream::Direct, pe, node};
+      if (next == Kind::Rays) {
+        check(a.cursor == a.records.size() && a.cursor == a.mask->count());
+        done.count = a.cursor;
+      }
       sample(*this, tile, "batch");
       a.cursor = 0;
       Ids{}.swap(a.pending);
@@ -1240,6 +1265,17 @@ std::vector<Message> Controller::begin(const Config& c, size_t workers,
         owners.empty());
   const auto plan = c.mode >= 4 ? FramePlan::read(c) : FramePlan{};
   auto budget = c.validate(workers, plan.distributed, reserved.size());
+  if (c.mode >= 4) {
+    std::printf("BUDGET,C8-r0-v1,%s,%zu,%zu,%zu,%zu,%s\n",
+                c.direct.kind == DirectBudget::Kind::Legacy     ? "Legacy"
+                : c.direct.kind == DirectBudget::Kind::Absolute ? "Absolute"
+                                                                : "Fraction",
+                c.direct.value, c.direct.denominator,
+                c.direct.limit(8 * c.width * c.height), plan.count,
+                plan.expected      ? "Radix1"
+                : plan.distributed ? "Replay"
+                                   : "Legacy");
+  }
   excluded = reserved;
   std::printf("STENCIL,%s,%zu\n",
               c.policy == StencilPolicy::Retain ? "Retain" : "Regenerate",
@@ -1304,6 +1340,12 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
             msg.data.empty() && msg.decisions.empty() &&
             msg.count == results[id].selected &&
             msg.checksum == results[id].geometry);
+    if (stage == Kind::Rays) {
+      check(selected_target && committed <= *selected_target &&
+            msg.count <= *selected_target - committed &&
+            msg.count <= 8 * c.side * c.side);
+      committed += msg.count;
+    }
     slots[pe] = n;
     const auto& t = msg.totals;
     if (stage == Kind::Render && ranking)
@@ -1381,9 +1423,11 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
       Ids{}.swap(ranking->mask);
       selected_target = installed;
       stage = Kind::Rays;
-    } else if (stage == Kind::Rays)
+    } else if (stage == Kind::Rays) {
+      check(selected_target && committed == *selected_target);
+      std::printf("DIRECT_COMMITTED,%zu,%zu\n", generation, committed);
       stage = Kind::Correct;
-    else if (stage == Kind::Correct)
+    } else if (stage == Kind::Correct)
       stage = Kind::Release;
     else
       stage = stage == Kind::Publish  ? Kind::Render
@@ -1408,6 +1452,8 @@ std::vector<Message> Controller::reduce(const Config& c, const Histogram& sum) {
               sum.bins[1], sum.selected, now());
   if (!selection->complete)
     return {};
+  c.direct.check_request(sum.round.population, sum.selected);
+  std::printf("BOUNDARY_MISSED,%zu,%lu\n", generation, sum.missed_boundary);
   selected_target = selection->round.target;
   selection.reset();
   stage = Kind::Rays;

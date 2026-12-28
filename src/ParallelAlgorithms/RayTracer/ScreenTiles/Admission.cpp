@@ -23,22 +23,26 @@ size_t StoragePlan::admit(size_t capacity) const {
     const char* stage = need == render      ? "render"
                         : need == selection ? "selection"
                                             : "correction";
-    throw std::invalid_argument(std::string("ScreenTiles aggregate ") + stage +
-                                " requires " + std::to_string(need) +
-                                " bytes, Capacity is " +
-                                std::to_string(capacity) + " bytes");
+    throw std::invalid_argument(
+        std::string("ScreenTiles aggregate ") + stage + " requires " +
+        std::to_string(need) + " bytes, Capacity is " +
+        std::to_string(capacity) + " bytes for direct limit " +
+        std::to_string(direct_limit));
   }
   return need;
 }
 
 StoragePlan plan_storage(size_t width, size_t height, size_t side,
                          size_t workers, size_t reserved, StencilPolicy policy,
-                         StorageModel model, size_t chunk) {
+                         StorageModel model, size_t chunk,
+                         DirectBudget budget) {
   // Check operands before arithmetic. With <= 2^26 cells and tiles,
   // <= 2^31 PEs and side <= 128 even 2^30 bytes per tile fits size_t.
   static_assert(std::numeric_limits<size_t>::digits >= 64);
   const size_t keys = ray_tracing::screen::C8{width, height, true, 0.}.size();
-  if (width < 4 || width % 2 || height < 2 || !side || side > 128 ||
+  if ((model == StorageModel::Streaming &&
+       budget.kind != DirectBudget::Kind::Legacy) ||
+      width < 4 || width % 2 || height < 2 || !side || side > 128 ||
       workers > static_cast<size_t>(std::numeric_limits<int>::max()) ||
       reserved >= workers || !chunk || chunk > 512 ||
       (policy != StencilPolicy::Retain &&
@@ -50,7 +54,8 @@ StoragePlan plan_storage(size_t width, size_t height, size_t side,
   const size_t n = keys / 8;
   const size_t tiles = ((width - 1) / side + 1) * ((height - 1) / side + 1);
   const size_t active = std::min(workers - reserved, tiles);
-  StoragePlan plan{tiles, active, keys, 200 * n, 152 * 8 * n, 0, 0, 0};
+  StoragePlan plan{tiles, active, keys, 200 * n,           152 * 8 * n,
+                   0,     0,      0,    budget.limit(keys)};
   const size_t area = std::min(width, side) * std::min(height, side);
   const size_t padded =
       (std::min(width, side) + 8) * (std::min(height, side) + 8);
@@ -83,7 +88,10 @@ StoragePlan plan_storage(size_t width, size_t height, size_t side,
       parked + (policy == StencilPolicy::Retain ? stencil : 0);
   // Aggregate worst case, including every ordinary record in one process.
   const size_t centers = n * 512;
-  const size_t ordinary = keys * 384;
+  // One retained map node, 5 doubles (up to 8 capacity), one pending
+  // ID and insertion slack per authorized key. No distribution discount.
+  // Subscription vectors and the served ledger remain population-sized.
+  const size_t ordinary = plan.direct_limit * 384;
   const size_t selector =
       model == StorageModel::Legacy
           ? std::max<size_t>(67108864, keys * 256)

@@ -58,6 +58,7 @@ Histogram Combine::operator()(Histogram a, const Histogram& b) const {
   add(a.contributors, b.contributors);
   add(a.examined, b.examined);
   add(a.selected, b.selected);
+  add(a.missed_boundary, b.missed_boundary);
   a.fields ^= b.fields;
   a.decisions ^= b.decisions;
   return a;
@@ -81,7 +82,8 @@ void Selection::accept(const Histogram& sum, size_t owners) {
     add(total, n);
   if (round.digit == round.prefix.size()) {
     const bool interior = round.target && round.target < round.population;
-    require(total == round.population && sum.selected == round.target &&
+    require(sum.missed_boundary <= round.population - round.target &&
+            total == round.population && sum.selected == round.target &&
             sum.bins[0] == round.target - interior &&
             sum.bins[1] == static_cast<uint64_t>(interior) &&
             sum.bins[2] == round.population - round.target &&
@@ -141,6 +143,8 @@ Histogram scan(const Round& r, const OwnerMask::Layout& layout, size_t tile,
                           : key == r.prefix                            ? 1
                                                                        : 2;
     add(h.bins[bucket], 1);
+    if (bucket == 2 && s.boundary)
+      ++h.missed_boundary;
     if (bucket < 2)
       bytes[i / 8] |= static_cast<uint8_t>(1U << (i % 8));
     for (auto x : {double(s.boundary), s.influence, s.mixing,

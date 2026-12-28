@@ -4,6 +4,7 @@
 add_spectre_library(ScreenTileProtocol)
 spectre_target_sources(ScreenTileProtocol PRIVATE
   Admission.cpp
+  DirectBudget.cpp
   AnalyticLaunch.cpp
   LiveFrame.cpp
   OwnerMask.cpp
@@ -15,6 +16,7 @@ spectre_target_headers(ScreenTileProtocol
   INCLUDE_DIRECTORY ${CMAKE_SOURCE_DIR}/src
   HEADERS
   Admission.hpp
+  DirectBudget.hpp
   AnalyticLaunch.hpp
   LiveFrame.hpp
   OwnerMask.hpp

@@ -23,6 +23,21 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.Admission",
   CHECK(plan.required() <
         plan_storage(8192, 6144, 32, 70, 2, StencilPolicy::Retain, radix)
             .required());
+  const auto tenth = DirectBudget::parse("CountV1 Fraction 1 10");
+  const auto limited =
+      plan_storage(8192, 6144, 32, 70, 2, regen, radix, 512, tenth);
+  CHECK(limited.direct_limit == 40265318);
+  CHECK(plan.correction - limited.correction ==
+        384 * (plan.keys - limited.direct_limit));
+  CHECK(limited.required() == plan.render);
+  CHECK(limited.admit(limited.required()) == limited.required());
+  CHECK(limited.admit(limited.required() + 1) == limited.required());
+  CHECK_THROWS_WITH(
+      limited.admit(limited.required() - 1),
+      Catch::Matchers::ContainsSubstring("direct limit 40265318"));
+  CHECK_THROWS_AS(
+      plan_storage(4, 2, 1, 1, 0, regen, StorageModel::Streaming, 512, tenth),
+      std::invalid_argument);
   const auto need = plan.required();
   CHECK_THROWS_WITH(plan.admit(need - 1), Catch::Matchers::ContainsSubstring(
                                               "aggregate correction requires " +

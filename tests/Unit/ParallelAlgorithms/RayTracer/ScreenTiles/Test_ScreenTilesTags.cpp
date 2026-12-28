@@ -64,6 +64,15 @@ SPECTRE_TEST_CASE("Unit.Executables.ScreenTilesTags", "[Unit][Parallel]") {
                                       1,   7,   0,  1073741824, 3, 0, 1};
   const auto& c = tuples::get<Settings>(tags);
   CHECK(c == expected);
+  const auto capped = parse(input + "  DirectBudget: CountV1 Fraction 1 10\n");
+  const auto& config = tuples::get<Settings>(capped);
+  CHECK(config.direct.limit(262144) == 26214);
+  CHECK(serialize_and_deserialize(config) == config);
+  CHECK_THROWS_AS(config.validate(1), std::invalid_argument);
+  CHECK_THROWS_WITH(
+      parse(input +
+            "  DirectBudget: Legacy\n  DirectBudget: CountV1 Absolute 2\n"),
+      Catch::Matchers::ContainsSubstring("DirectBudget"));
   const auto regen = parse(input + "  StencilPolicy: Regenerate\n");
   const auto& changed = tuples::get<Settings>(regen);
   CHECK(changed.policy == screen_tiles::StencilPolicy::Regenerate);
