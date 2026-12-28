@@ -29,6 +29,7 @@
 #include "ParallelAlgorithms/RayTracer/ScreenMath.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Admission.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/CompactImage.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/GroupedImage.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/LiveFrame.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Radix.hpp"
 
@@ -340,6 +341,10 @@ size_t Config::validate(size_t workers, bool distributed,
   check(std::getenv("SPECTRE_SCREEN_STENCIL") == nullptr,
         "Remove SPECTRE_SCREEN_STENCIL and use ScreenTiles.StencilPolicy");
   Partition l(width, height, side);
+  if (!snapshot.attempt || snapshot.recover >= snapshot.attempt ||
+      (snapshot.recover && snapshot.operation != Operation::Synthetic) ||
+      (!snapshot.region && snapshot.attempt != 1))
+    throw std::invalid_argument("Invalid Grouped attempt");
   check(!snapshot.compact || snapshot.frame != nullptr);
   check(!verify || snapshot.compact || l.cells() <= 196608,
         "ScreenTiles verification or tile limit exceeded");
@@ -348,7 +353,8 @@ size_t Config::validate(size_t workers, bool distributed,
                       mode < 4      ? StorageModel::Streaming
                       : distributed ? StorageModel::Radix
                                     : StorageModel::Legacy,
-                      chunk, direct, snapshot.frame.get(), snapshot.compact)
+                      chunk, direct, snapshot.frame.get(), snapshot.compact,
+                      snapshot.region)
       .admit(capacity);
 }
 Ids Config::placement(size_t workers, const Ids& excluded) const {
@@ -933,7 +939,10 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
   }
   if (live)
     std::printf("DIRTY,%zu,%zu,%s\n", gen, tile, dirty_pixels.c_str());
-  if (shard)
+  if (c.snapshot.region) {
+    grouped::stage(c, tile, shard->release(),
+                   [&](size_t q) { return live->selected(q); });
+  } else if (shard)
     shard->close();
   else if (c.mode >= 5) {
     const auto before = now();
@@ -1195,9 +1204,12 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
       live.reset();
       sample(*this, tile, "released");
       next = Kind::Prepare;
-      return {
+      Message done{
           c, generation, tile,           0,  static_cast<size_t>(Kind::Release),
           0, Kind::Done, Stream::Direct, pe, node};
+      if (c.snapshot.region)
+        done.ids = grouped::verify(c, tile, pe);
+      return done;
     }
     if (live && msg.kind == Kind::More) {
       check(next == Kind::More && work && msg.ordinal == work->sent &&
@@ -1410,6 +1422,11 @@ std::vector<Message> Controller::begin(const Config& c, size_t workers,
             compact_image::plan(c.width, c.height, c.side,
                                 s.planning_workers ? s.planning_workers
                                                    : workers - reserved.size());
+        if (s.region)
+          output =
+              grouped::plan(c.width, c.height, c.side, s.region,
+                            s.planning_workers ? s.planning_workers
+                                               : workers - reserved.size());
         std::printf("COMPACT_PLAN,%zu,%zu,%zu,%zu\n", output.disk,
                     output.memory, output.slot, output.tiles);
       }
@@ -1418,7 +1435,10 @@ std::vector<Message> Controller::begin(const Config& c, size_t workers,
                   s.compact || c.width * c.height <= 196608 ? 1UL : 0UL);
       return {};
     }
-    if (s.compact)
+    if (s.region) {
+      if (!grouped::begin(c))
+        return {};
+    } else if (s.compact)
       compact_image::begin(c);
     else
       check_outputs(c);
@@ -1510,6 +1530,8 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
             "Direct commits exceed frame or owner population");
       committed += msg.count;
     }
+    if (stage == Kind::Release && c.snapshot.region)
+      grouped::accept(c, id, msg.ids);
     slots[pe] = n;
     const auto& t = msg.totals;
     if (stage == Kind::Render && ranking)
@@ -1593,9 +1615,11 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
       check(selected_target && committed == *selected_target);
       std::printf("DIRECT_COMMITTED,%zu,%zu\n", generation, committed);
       stage = Kind::Correct;
-    } else if (stage == Kind::Correct)
+    } else if (stage == Kind::Correct) {
+      if (c.snapshot.region)
+        grouped::seal(c);
       stage = Kind::Release;
-    else
+    } else
       stage = stage == Kind::Publish  ? Kind::Render
               : stage == Kind::Render ? Kind::Release
                                       : Kind::Publish;

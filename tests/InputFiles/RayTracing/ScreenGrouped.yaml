@@ -1,0 +1,102 @@
+# Distributed under the MIT License.
+# See LICENSE.txt for details.
+
+# Select the ray tracing executable.
+Executable: ScreenTiles
+# Run only the solver-free configuration.
+Testing:
+  # Check both option parsing and synthetic execution.
+  Check: parse;execute
+---
+# Configure one screen.
+ScreenTiles:
+  # Resolve one event without a request file.
+  PhysicalFrame:
+    # Center a square-pixel pinhole on the visible plane.
+    Projection:
+      # Continue the visible plane without widening the camera.
+      Perspective:
+        # Full horizontal opening in degrees.
+        HorizontalDegrees: 90
+        # Include two exterior cells per edge (default) or use Clip.
+        Boundary: Margin
+    # Visible columns.
+    Width: 18
+    # Set the number of visible rows.
+    Height: 11
+    # Use a positive unique output generation.
+    Generation: 202
+    # Select exactly floor(the positive-weight key count divided by 10).
+    DirectBudget: EligibleV1 Fraction 1 10
+    # Allow partial tiles on both axes.
+    Side: 7
+    # Limit each message to this many records.
+    Chunk: 512
+    # Admit at most this many renderer bytes.
+    Capacity: 2147483648
+    # Rebuild filter taps before correction.
+    StencilPolicy: Regenerate
+    # Use a fixed placement seed.
+    Seed: 113
+    # Assign tiles cyclically.
+    Shuffle: 0
+    # Specify background settings.
+    Background:
+      # Positive mass in geometric units.
+      Mass: 1
+      # Signed dimensionless spin along z.
+      SpinZ: 0
+    # Specify observer settings.
+    Observer:
+      # Coordinate time.
+      Epoch: 0
+      # Cartesian Kerr-Schild event.
+      Position: [10, 0, 0]
+      # Static, Velocity, Prograde, Retrograde or Tetrad.
+      Motion: Static
+      # Cartesian target point.
+      LookAt: [0, 1, 0]
+      # Coordinate up reference.
+      Up: [0, 0, 1]
+    # Specify solver settings.
+    Solver:
+      # Coordinate radius of source sphere.
+      TargetRadius: 100
+      # Positive coordinate integration time.
+      Lookback: 220
+      # Logarithmic launch-relative energy threshold.
+      EnergyLimit: 5
+      # Optional outward cutoff, zero disables.
+      EscapeRadius: 0
+      # Positive absolute tolerance.
+      AbsoluteTolerance: 1.e-9
+      # Positive relative tolerance.
+      RelativeTolerance: 1.e-9
+      # Trial ceiling per member.
+      MaxTrials: 12000
+      # Query ceiling per member.
+      MaxQueries: 90000
+      # Root work ceiling per member.
+      MaxRootWork: 150000
+    # Specify execution settings.
+    Execution:
+      # Validate only or run solver-free Synthetic.
+      Action: Synthetic
+      # Write verified rectangles independently of compute tiles.
+      Output: Grouped
+      # Storage side in pixels, default 256, maximum 512.
+      RegionSide: 16
+      # Positive number for this exclusive attempt.
+      Attempt: 1
+      # Earlier interrupted synthetic attempt or zero for fresh output.
+      RecoverFrom: 0
+      # Members per action, 1 to 64.
+      Batch: 16
+      # Zero uses runtime, positive models eligible workers in Validate.
+      PlanningWorkers: 0
+# Configure runtime exclusions.
+ResourceInfo:
+  # Allow array work on PE zero.
+  AvoidGlobalProc0: false
+  # Let the runtime place singletons.
+  Singletons: Auto

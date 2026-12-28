@@ -64,6 +64,12 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.PhysicalOptions",
   auto product = perspective;
   product.insert(product.find("Action:"), "Output: Compact, ");
   CHECK(parse(product).snapshot.compact);
+  auto grouped = product;
+  grouped.replace(grouped.find("Compact"), 7, "Grouped");
+  CHECK(parse(grouped).snapshot.region == 256);
+  grouped.insert(grouped.find("Action:"), "RegionSide: 0, ");
+  CHECK_THROWS_WITH(parse(grouped),
+                    Catch::Matchers::ContainsSubstring("Empty Grouped region"));
   auto replay = product;
   replay.replace(replay.find("Validate"), 8, "Replay");
   CHECK_THROWS_WITH(parse(replay), Catch::Matchers::ContainsSubstring(

@@ -1888,3 +1888,34 @@ strict intensity equals the preview and flux is intensity times solid
 angle. Otherwise both strict fields are NaNs. The original footprint
 denominator is unavailable. Use Comparison for baseline, decision
 diagnostics or per-key predictions.
+
+### Grouped screen images
+
+Choose `Execution.Output: Grouped` for rectangular v2 storage. The
+[solver-free deck](../../tests/InputFiles/RayTracing/ScreenGrouped.yaml)
+uses compute side 7 and storage side 16. RegionSide defaults to 256
+and accepts 1 through 512. Keep the working directory private and on
+one filesystem with hard links. Start with a fresh generation and
+Attempt 1. Validate reports COMPACT_PLAN in the same units as above,
+with a region count and space for scratch included in the disk plan.
+Allow separate space for previous attempts and filesystem overhead.
+
+Correct writes disjoint rows and selection bits to temporary files.
+After every producer acknowledges, Release assigns each region to
+one tile. Its PE checks the contributing fragments, writes the region
+and reads it back. The controller checks the receipts and publishes
+grouped_GENERATION/manifest by exclusive hard link. Retain that file
+and all numbered .sti2 files in the referenced attempt directory.
+Use screen_tiles::grouped::read with the matching Config. Even a Crop
+validates every region. Discard all callback results on any error.
+
+For an interrupted Synthetic job only, first confirm that every writer
+has exited. Keep the generation, scientific input, build and storage
+grid unchanged. Set RecoverFrom to the old attempt and choose a larger
+unused Attempt. PE count and compute side can change. A valid published
+frame returns GROUP_COMPLETE. Otherwise the job repeats global selection
+and correction. Reuse requires identical decisions and regenerated
+bytes. Treat all linked files as immutable. A missing decision forces
+fresh region writes. Never edit an old attempt to repair a frame.
+Recovery does not authorize physical work. Local process interruption
+is distinct from power loss, migration and multi-node failures.

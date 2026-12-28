@@ -144,7 +144,25 @@ struct Output {
   using group = Execution;
   using type = std::string;
   static constexpr Options::String help{
-      "Comparison (default) or Compact lossless owner shards."};
+      "Comparison (default), Compact or Grouped."};
+};
+struct RegionSide {
+  using group = Execution;
+  using type = size_t;
+  static constexpr Options::String help{
+      "Grouped output side in pixels, 1 to 512."};
+};
+struct Attempt {
+  using group = Execution;
+  using type = size_t;
+  static constexpr Options::String help{
+      "Exclusive positive Grouped attempt number."};
+};
+struct RecoverFrom {
+  using group = Execution;
+  using type = size_t;
+  static constexpr Options::String help{
+      "Earlier synthetic attempt or zero for fresh output."};
 };
 struct Batch {
   using group = Execution;
@@ -184,7 +202,8 @@ using Base =
                Capacity, StencilPolicy, Seed, Shuffle, Mass, SpinZ, Epoch,
                Position, Motion, TargetRadius, Lookback, EnergyLimit,
                EscapeRadius, AbsoluteTolerance, RelativeTolerance, MaxTrials,
-               MaxQueries, MaxRootWork, Action, Output, Batch, PlanningWorkers>;
+               MaxQueries, MaxRootWork, Action, Output, RegionSide, Attempt,
+               RecoverFrom, Batch, PlanningWorkers>;
 
 template <class... Legs>
 Config parse(const Options::Option& option) {
@@ -213,6 +232,13 @@ Config parse(const Options::Option& option) {
   if (copy["Execution"].IsMap() &&
       !copy["Execution"]["PlanningWorkers"].IsDefined())
     copy["Execution"]["PlanningWorkers"] = 0;
+  if (copy["Execution"].IsMap() && !copy["Execution"]["RegionSide"].IsDefined())
+    copy["Execution"]["RegionSide"] = 256;
+  if (copy["Execution"].IsMap() && !copy["Execution"]["Attempt"].IsDefined())
+    copy["Execution"]["Attempt"] = 1;
+  if (copy["Execution"].IsMap() &&
+      !copy["Execution"]["RecoverFrom"].IsDefined())
+    copy["Execution"]["RecoverFrom"] = 0;
   if (copy["Execution"].IsMap() && !copy["Execution"]["Output"].IsDefined())
     copy["Execution"]["Output"] = "Comparison";
   if (!copy["Shuffle"].IsDefined())
@@ -266,7 +292,15 @@ Config parse(const Options::Option& option) {
   else if (action != "Validate")
     throw std::invalid_argument("Unknown physical action");
   const auto output = get(Output{});
-  s.compact = output == "Compact";
+  s.compact = output == "Compact" || output == "Grouped";
+  s.attempt = get(Attempt{});
+  s.recover = get(RecoverFrom{});
+  if (output == "Grouped") {
+    s.region = get(RegionSide{});
+    if (!s.region)
+      throw std::invalid_argument("Empty Grouped region");
+  } else if (get(RegionSide{}) != 256 || s.attempt != 1 || s.recover)
+    throw std::invalid_argument("Expected Grouped output");
   if (!s.compact && output != "Comparison")
     throw std::invalid_argument("Unknown physical Output");
   if (s.compact && s.operation == Operation::Replay)

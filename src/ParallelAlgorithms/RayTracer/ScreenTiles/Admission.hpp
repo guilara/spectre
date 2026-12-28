@@ -26,5 +26,5 @@ StoragePlan plan_storage(size_t width, size_t height, size_t side,
                          StorageModel model, size_t chunk = 512,
                          DirectBudget budget = {},
                          const PhysicalFrame* frame = nullptr,
-                         bool compact = false);
+                         bool compact = false, size_t region = 0);
 }  // namespace screen_tiles

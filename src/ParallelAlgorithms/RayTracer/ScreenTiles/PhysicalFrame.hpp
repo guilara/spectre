@@ -43,6 +43,7 @@ struct Snapshot {
   Operation operation = Operation::Validate;
   size_t batch = 1, planning_workers = 0, archive_token = 0;
   bool compact = false;
+  size_t region = 0, attempt = 1, recover = 0;
   bool operator==(const Snapshot& other) const;
   void pup(PUP::er& p);
 };

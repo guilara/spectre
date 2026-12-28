@@ -14,6 +14,7 @@
 #include <span>
 #include <stdexcept>
 #include <unistd.h>
+#include <utility>
 
 #include "Informer/InfoFromBuild.hpp"
 #include "ParallelAlgorithms/RayTracer/DiffuseRenderer.hpp"
@@ -83,7 +84,7 @@ Plan checked(const Config& c) {
   return p;
 }
 // Fixed descriptor. Layout and generation are separate from the decision.
-Bytes descriptor(const Config& c, const std::string& source) {
+Bytes describe(const Config& c, const std::string& source) {
   const auto p = checked(c);
   const auto& f = *c.snapshot.frame;
   const bool synthetic = c.snapshot.operation == Operation::Synthetic;
@@ -200,34 +201,41 @@ uint64_t scan(const Config& c, uint64_t identity, const Visitor& visit,
     require(get(bytes, 88) == sum);
     digest = (digest ^ sum) * 1099511628211ULL;
     for (size_t i = 0; i < r.w * r.h; ++i) {
-      size_t offset = i * row;
-      auto real = [&]() {
-        auto v = get(payload, offset);
-        offset += 8;
-        return std::bit_cast<double>(v);
-      };
-      Pixel p{};
-      p.denominator = std::numeric_limits<double>::quiet_NaN();
-      p.omega = real();
-      p.unknown = real();
-      for (size_t j = 0; j < 8; ++j) {
-        p.preview_zero[j] = real();
-        p.intensity[j] = p.unknown > 0.
-                             ? std::numeric_limits<double>::quiet_NaN()
-                             : p.preview_zero[j];
-        p.flux[j] = p.omega * p.intensity[j];
-      }
-      Fractions f{};
-      for (auto& x : f)
-        x = real();
-      validate(p, f);
-      if (visit)
-        visit((r.y + i / r.w) * c.width + r.x + i % r.w, p, f);
+      decode(payload.subspan(i * row, row),
+             (r.y + i / r.w) * c.width + r.x + i % r.w, visit);
     }
   }
   return digest;
 }
 }  // namespace
+Bytes descriptor(const Config& c, const std::string& source) {
+  return describe(c, source);
+}
+void decode(View payload, size_t index, const Visitor& visit) {
+  require(payload.size() == row);
+  size_t offset = 0;
+  auto real = [&]() {
+    auto v = get(payload, offset);
+    offset += 8;
+    return std::bit_cast<double>(v);
+  };
+  Pixel p{};
+  p.denominator = std::numeric_limits<double>::quiet_NaN();
+  p.omega = real();
+  p.unknown = real();
+  for (size_t j = 0; j < 8; ++j) {
+    p.preview_zero[j] = real();
+    p.intensity[j] = p.unknown > 0. ? std::numeric_limits<double>::quiet_NaN()
+                                    : p.preview_zero[j];
+    p.flux[j] = p.omega * p.intensity[j];
+  }
+  Fractions f{};
+  for (auto& x : f)
+    x = real();
+  validate(p, f);
+  if (visit)
+    visit(index, p, f);
+}
 Plan plan(size_t width, size_t height, size_t side, size_t workers) {
   // Bounds also cover all products below, including partial edge owners.
   static_assert(sizeof(size_t) >= 8);
@@ -268,13 +276,21 @@ void Shard::append(size_t index, const Pixel& p, const Fractions& f) {
     real(x);
   ++written_;
 }
-void Shard::close() {
+Bytes Shard::release() {
   require(written_ == count_ && bytes_.size() == header + count_ * row);
   auto sum = hash(View(bytes_).subspan(header));
   for (unsigned i = 0; i < 8; ++i)
     bytes_[88 + i] = static_cast<unsigned char>(sum >> (8 * i));
-  store(path_, bytes_);
-  bytes_.clear();
+  return std::move(bytes_);
+}
+void Shard::close() {
+  auto complete = release();
+  try {
+    store(path_, complete);
+  } catch (...) {
+    bytes_ = std::move(complete);
+    throw;
+  }
 }
 void publish(const Config& c, const std::string& source) {
   auto b = descriptor(c, source);

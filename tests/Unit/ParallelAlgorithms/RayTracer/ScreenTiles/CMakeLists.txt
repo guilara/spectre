@@ -4,6 +4,7 @@
 set(LIBRARY_SOURCES
   Test_Admission.cpp
   Test_CompactImage.cpp
+  Test_GroupedImage.cpp
   Test_PerspectiveTiles.cpp
   Test_PhysicalFrame.cpp
   Test_PhysicalOptions.cpp

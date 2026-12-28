@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -31,6 +32,7 @@ class Shard {
         const std::string& converted_from = {});
   void append(size_t index, const Pixel& pixel, const Fractions& fractions);
   void close();
+  std::vector<unsigned char> release();
 
  private:
   std::string path_;
@@ -38,6 +40,11 @@ class Shard {
   std::vector<unsigned char> bytes_;
 };
 void publish(const Config& config, const std::string& converted_from = {});
+using Visitor = std::function<void(size_t, const Pixel&, const Fractions&)>;
+std::vector<unsigned char> descriptor(const Config& config,
+                                      const std::string& source);
+void decode(std::span<const unsigned char> record, size_t index,
+            const Visitor& visit);
 /// Streaming validation against an expected descriptor. Visitor results
 /// remain provisional until read returns successfully.
 void read(const Config& config,

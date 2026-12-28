@@ -87,9 +87,10 @@ void PhysicalFrame::pup(PUP::er& p) {
   p | eligible;
 }
 bool Snapshot::operator==(const Snapshot& other) const {
-  return compact == other.compact && archive_token == other.archive_token &&
-         operation == other.operation && batch == other.batch &&
-         planning_workers == other.planning_workers &&
+  return region == other.region && attempt == other.attempt &&
+         recover == other.recover && compact == other.compact &&
+         archive_token == other.archive_token && operation == other.operation &&
+         batch == other.batch && planning_workers == other.planning_workers &&
          (frame == other.frame ||
           (frame && other.frame &&
            frame->decision(0) == other.frame->decision(0)));
@@ -110,6 +111,9 @@ void Snapshot::pup(PUP::er& p) {
   p | planning_workers;
   p | archive_token;
   p | compact;
+  p | region;
+  p | attempt;
+  p | recover;
   if (p.isUnpacking())
     frame = std::make_shared<const PhysicalFrame>(value);
 }
