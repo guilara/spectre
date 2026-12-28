@@ -20,6 +20,15 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.Diffuse",
   CHECK(display_channel(.25) == 128);
   CHECK(display_channel(1., 0.) == 0);
   const DirectionId id{{1, 1, false, .5}, "mesh", "camera", "", true};
+  CHECK(id.signature().starts_with("C8-r0-v1/"));
+  auto large = id;
+  large.grid = {8192, 6144, false, .5};
+  CHECK(large.signature().starts_with("C8-r0-v2/"));
+  const DirectionBlock empty{large, 0, {}};
+  const auto extended = empty.pack();
+  CHECK(DirectionBlock::unpack(large, 0, extended).rows.empty());
+  CHECK_THROWS_AS(DirectionBlock::unpack(id, 0, extended),
+                  std::invalid_argument);
   DirectionBlock b{id, 0, {}};
   b.rows.resize(
       8, Direction{{1., 0., 0.}, 0, Decision::Sky, Origin::Reconstructed});

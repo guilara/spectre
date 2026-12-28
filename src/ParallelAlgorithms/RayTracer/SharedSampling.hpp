@@ -9,7 +9,9 @@
 
 namespace ray_tracing::screen {
 /// Eight scrambled Sobol points per cell, seed 7562000, replicate zero.
-/// Positive dimensions admit up to 2^24 cells in total. Within a grid,
+/// Legacy grids admit up to 2^24 cells. Extended grids admit up to
+/// 2^26 cells with axes <= 2^21 for exact 32-bit fractions in double.
+/// The first 2^24 cells always use the original counters. Within a grid,
 /// key = 8 * (y * width + x) + slot. Changing the width changes this map.
 /// All grids reuse the same digital shifts for a given linear cell index.
 struct C8 {

@@ -9,10 +9,8 @@
 #include <cstring>
 #include <limits>
 #include <map>
-#include <numbers>
 #include <unordered_map>
 
-#include "ParallelAlgorithms/RayTracer/DiffuseFilter.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenMath.hpp"
 
 namespace ray_tracing::screen::diffuse {
@@ -172,100 +170,7 @@ void Receipts::accept(const Packet& packet, std::span<std::byte> output) {
   received_[j] = true;
   --missing_;
 }
-PackedTaps::PackedTaps(std::span<const SphericalOccurrence> entries,
-                       size_t key_count) {
-  require(key_count == 0 or
-          key_count - 1 <= std::numeric_limits<uint32_t>::max());
-  const bool small =
-      key_count == 0 or key_count - 1 <= std::numeric_limits<uint16_t>::max();
-  if (small)
-    narrow_.reserve(entries.size());
-  else
-    wide_.reserve(entries.size());
-  weights_.reserve(entries.size());
-  for (auto [key, weight] : entries) {
-    require(key < key_count);
-    if (small)
-      narrow_.push_back(static_cast<uint16_t>(key));
-    else
-      wide_.push_back(static_cast<uint32_t>(key));
-    weights_.push_back(weight);
-  }
-}
-
-size_t PackedTaps::bytes(bool reserved) const {
-  auto size = [reserved](const auto& v) {
-    return (reserved ? v.capacity() : v.size()) * sizeof(*v.data());
-  };
-  return size(narrow_) + size(wide_) + size(weights_);
-}
-
-void PackedTaps::unpack(size_t offset,
-                        std::span<SphericalOccurrence> result) const {
-  require(offset <= weights_.size() and
-          result.size() <= weights_.size() - offset);
-  for (auto& e : result) {
-    e = {wide_.empty() ? static_cast<size_t>(narrow_[offset])
-                       : static_cast<size_t>(wide_[offset]),
-         weights_[offset]};
-    ++offset;
-  }
-}
-
-namespace {
-// Share only the candidate order. The digital shift is cell-specific.
-// A direct-mapped table lives for one construction, never across grids.
-constexpr auto candidate_offsets = [] {
-  std::array<std::array<int, 2>, 25> result{};
-  size_t n = 0;
-  for (int j = -2; j <= 2; ++j)
-    for (int i = -2; i <= 2; ++i)
-      result[n++] = {i, j};
-  return result;
-}();
-struct Samples {
-  size_t cell = std::numeric_limits<size_t>::max();
-  std::array<Point, 8> positions{};
-  std::array<double, 8> sine{};
-};
-std::vector<SphericalOccurrence> template_row(const C8& grid,
-                                              const SphericalFilter& geometry,
-                                              size_t pixel,
-                                              std::span<Samples> cache) {
-  require(pixel < grid.size() / 8);
-  const size_t x = pixel % grid.width, y = pixel / grid.width;
-  if (x < 2 or y < 2 or x + 2 >= grid.width or y + 2 >= grid.height)
-    return geometry.occurrences(pixel);
-  constexpr double pi = std::numbers::pi;
-  const double scale = 2 * pi * pi / (8. * grid.width * grid.height);
-  std::vector<SphericalOccurrence> result;
-  result.reserve(128);
-  for (auto [i, j] : candidate_offsets) {
-    const double a = (x + .5) + i, b = (y + .5) + j;
-    const size_t cell =
-        static_cast<size_t>(b) * grid.width + static_cast<size_t>(a);
-    auto& block = cache[cell % cache.size()];
-    if (block.cell != cell) {
-      block.cell = cell;
-      for (size_t slot = 0; slot < 8; ++slot) {
-        block.positions[slot] = grid.position(8 * cell + slot);
-        block.sine[slot] =
-            std::sin(pi * block.positions[slot][1] / grid.height);
-      }
-    }
-    for (size_t slot = 0; slot < 8; ++slot) {
-      const auto [u, v] = block.positions[slot];
-      const double kernel = gaussian_weight(i + (u - a), j + (v - b));
-      if (kernel > 0. and v > 0.)
-        result.push_back({8 * cell + slot, kernel * scale * block.sine[slot]});
-    }
-  }
-  return result;
-}
-}  // namespace
-
-Stencil::Stencil(const Partition& l, std::span<const size_t> pixels,
-                 bool use_template)
+Stencil::Stencil(const Partition& l, std::span<const size_t> pixels)
     : geometry_(l.width(), l.height(), false),
       pixels_(pixels.begin(), pixels.end()) {
   require(std::is_sorted(pixels.begin(), pixels.end()) and
@@ -277,13 +182,8 @@ Stencil::Stencil(const Partition& l, std::span<const size_t> pixels,
   offsets_.push_back(0);
   // Index each physical cell once. Use the mask to avoid requesting unused
   // slots.
-  std::vector<Samples> cache(use_template ? 257 : 0);
-  size_t largest_row = 0;
   for (size_t p : pixels) {
-    auto row = use_template ? template_row(grid(l), geometry_, p, cache)
-                            : geometry_.occurrences(p);
-    largest_row =
-        std::max(largest_row, row.capacity() * sizeof(SphericalOccurrence));
+    auto row = geometry_.occurrences(p);
     for (auto& e : row) {
       index[e.key / 8] |= size_t{1} << (e.key % 8);
     }
@@ -295,10 +195,6 @@ Stencil::Stencil(const Partition& l, std::span<const size_t> pixels,
   for (const auto& pair : index) {
     cells.push_back(pair.first);
   }
-  scratch_bytes_ = cache.capacity() * sizeof(Samples) +
-                   index.bucket_count() * sizeof(void*) +
-                   index.size() * sizeof(decltype(index)::value_type) +
-                   std::max(largest_row, cells.capacity() * sizeof(size_t));
   std::sort(cells.begin(), cells.end());
   keys_.reserve(cells.size() * 8);
   for (size_t p : cells) {
@@ -321,30 +217,13 @@ Stencil::Stencil(const Partition& l, std::span<const size_t> pixels,
     e.key = (info >> 8) + static_cast<size_t>(std::popcount(info & below));
   }
 }
-size_t Stencil::compact() {
-  require(not packed_);
-  packed_.emplace(entries_, keys_.size());
-  std::vector<SphericalOccurrence>{}.swap(entries_);
-  return packed_->bytes(true);
-}
-std::span<const SphericalOccurrence> Stencil::taps(
-    size_t row, std::span<SphericalOccurrence> scratch) const {
-  if (not packed_)
-    return taps(row);
-  require(row < pixels_.size());
-  const size_t count = offsets_[row + 1] - offsets_[row];
-  require(count <= scratch.size());
-  packed_->unpack(offsets_[row], scratch.first(count));
-  return scratch.first(count);
-}
 size_t Stencil::storage() const {
   return sizeof(size_t) *
              (keys_.capacity() + pixels_.capacity() + offsets_.capacity()) +
-         sizeof(SphericalOccurrence) * entries_.capacity() +
-         (packed_ ? packed_->bytes(true) : 0);
+         sizeof(SphericalOccurrence) * entries_.capacity();
 }
 std::span<const SphericalOccurrence> Stencil::taps(size_t row) const {
-  require(not packed_ and row < pixels_.size());
+  require(row < pixels_.size());
   return std::span(entries_).subspan(offsets_[row],
                                      offsets_[row + 1] - offsets_[row]);
 }
@@ -371,8 +250,7 @@ Pixel Stencil::filter(size_t row,
                       std::span<const std::optional<Colors>> light) const {
   require(light.size() == keys_.size());
   std::array<Contribution, 200> buffer;
-  std::array<SphericalOccurrence, 200> scratch;
-  const auto entries = taps(row, scratch);
+  const auto entries = taps(row);
   require(entries.size() <= buffer.size());
   size_t n = 0;
   for (auto [i, u] : entries) {

@@ -6,14 +6,12 @@
 #include <array>
 #include <bit>
 #include <cstdint>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <utility>
 
 #include "Framework/TestHelpers.hpp"
@@ -227,9 +225,7 @@ void check_frame(Config c, bool distributed = false) {
       const auto bytes = owner_state.storage();
       for (size_t bin : {0UL, 1UL, 2UL, 3UL, 4UL, 7UL, 8UL, 9UL, 10UL})
         CHECK(bytes[bin][1] == 0);
-      const char* variant = std::getenv("SPECTRE_SCREEN_STENCIL");
-      const bool rebuild = std::getenv("SPECTRE_SCREEN_STORAGE") && variant &&
-                           std::string_view(variant).starts_with("rebuild");
+      const bool rebuild = c.policy == StencilPolicy::Regenerate;
       CHECK((bytes[6][1] == 0) == rebuild);
       CHECK_THROWS_AS(serialize_and_deserialize(owner_state),
                       std::invalid_argument);
@@ -507,6 +503,8 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.LiveFrame",
   REQUIRE(rank.mask.size() == 4096);
   CHECK(rank.mask[0] == 255);
   check_frame(c);
+  check_frame(c, true);
+  c.policy = StencilPolicy::Regenerate;
   check_frame(c, true);
   c.mode = 6;
   check_frame(c);

@@ -78,8 +78,10 @@ struct Start {
     auto c = db::get<typename M::settings_tag>(box);
     db::mutate<Tags::Local<Controller>>(
         [&](auto state) {
-          for (auto& out : state->begin(
-                   c, static_cast<size_t>(cache.number_of_procs()), count))
+          const auto& ignored = cache.get_resource_info().procs_to_ignore();
+          for (auto& out :
+               state->begin(c, static_cast<size_t>(cache.number_of_procs()),
+                            count, Ids(ignored.begin(), ignored.end())))
             send(cache, std::move(out));
         },
         make_not_null(&box));

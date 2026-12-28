@@ -930,14 +930,21 @@ keys must already be valid for reuse. Keep sky, exposure, scheduling,
 owner and generation separate. Never use object addresses as identity.
 
 Use centered full-sphere cameras only. Width must be even and at least
-four, height at least two, with at most 2^24 cells. For column x and row
+four and height at least two. The v1 identity covers up to 2^24 cells.
+Larger grids use C8-r0-v2 with at most 2^26 cells and neither dimension
+above 2^21. This keeps all 32 fractional bits in binary64. For column x and row
 y use center p = width * y + x and direct key q = 8p + slot (0 through 7).
 SharedSampling.cpp defines the eight scrambled Sobol word pairs (seed
 7562000, replicate zero). Its original SplitMix64 shift depends on linear
 cell and axis. The legacy seed records stream provenance, independent of
-the current resolution. C8 positions use pixel edges and axes right then
-down. `event_pixel` gives the corresponding fractional camera index with
-zero at the first center. Do not use calibrated LaunchEncoder rotations.
+the current resolution. For axis a in {0,1} the counter is
+0x470010800c000000 + 2p + a below cell 2^24 on both versions.
+At and above that cell use 0xc70010800c000000 + 2(p - 2^24) + a.
+The high bit separates these counters from the historical replicate
+range. No other replicate is supported. C8 positions use pixel edges
+and axes right then down. `event_pixel` gives the fractional camera
+index with zero at the first center. Do not use calibrated
+LaunchEncoder rotations.
 
 1. Submit a `Request` of one kind with the frame identity, destination,
    generation and unique keys. A worker with an initialized background
@@ -1072,11 +1079,11 @@ export MKL_NUM_THREADS=1 OMP_PROC_BIND=false
   --input-file "$S/tests/InputFiles/RayTracing/ScreenTiles.yaml"
 ~~~
 
-Use `ScreenTiles --help` for the group summary. All 14 screen
-settings are required under the single `ScreenTiles` group. Keep
+Use `ScreenTiles --help` for the group summary. Keep the 14 required
+settings and optional `StencilPolicy` under the single `ScreenTiles` group. Keep
 `ResourceInfo` at the document root. The
 [annotated input](../../tests/InputFiles/RayTracing/ScreenTiles.yaml)
-shows the metadata and full set of options.
+shows the metadata and required options.
 
 Old flat decks are rejected. For example, move these leaves
 
@@ -1128,17 +1135,19 @@ Only idle states support serialization for restart.
 | Chunk | Records per exchange, 1 to 512 |
 | Reverse | 0 for ascending chunk order, 1 for descending order |
 | Capacity | Renderer admission budget in bytes across all PEs |
+| StencilPolicy | Optional Retain (default) or Regenerate for correction |
 | Mode | 0–2 synthetic, 3 probe, 4 analytic, 5 replay, 6 timed analytic |
 | Verify | 0 for streaming, 1 to write comparison files |
 | Fault | 0 for normal runs, 1 for direct failure, 2 for a missing payload |
 
-The centered full sphere must satisfy the C8 limits and fit in at most
-65,536 tiles. The admission budget includes boundary strips and one slot
-per PE. Synthetic mode 0 selects no keys, mode 1 selects keys divisible
+The centered full sphere must satisfy the C8 limits. Admission
+includes boundary strips and one slot per eligible PE up to tile count.
+Synthetic mode 0 selects no keys, mode 1 selects keys divisible
 by 97 and mode 2 selects all keys. Verification writes native double
 rows to `tile_GENERATION_ID` files for screens of at most 196,608 pixels.
 
-Use one to six local PEs. The startup reduction counts all tiles.
+Local validation uses up to six PEs. The startup reduction counts all
+tiles, including when some eligible PEs are idle.
 Preparation acknowledges actual placement before admission. Publish
 computes D and m only for rows within two cells of an edge, including
 seams and poles. Keep these strips available until the next generation.
@@ -1376,7 +1385,7 @@ the smallest accumulated weight, breaking ties by increasing PE.
 Weights must be available before placement. They never affect ranking.
 Use Capacity 2147483648, Verify 1, Frames 1, Chunk 512 and Fault 0.
 One active slot per occupied PE covers temporary work. Parked tiles
-retain their stencils and records. Numeric requests use the serial sort.
+retain their records. Numeric requests use the serial sort.
 
 Replay requires trusted native binary files named events_ID for each
 tile ID. Rows consist of the encoded ID, two fractional camera indices
@@ -1441,7 +1450,7 @@ measures those writes separately from the final WRITE close.
 Each destination closes its receipt plan on the final matching reply.
 It moves the sorted halo into the reverse pass. Transpose consumes
 that list and the returned mixtures. Baseline output consumes the last
-predictions. A parked destination retains its ordered stencil, lights,
+predictions. A parked destination retains lights,
 scores, mixtures and pixels through correction. Corrected rows require
 all five original score fields even after membership validation.
 
@@ -1472,29 +1481,36 @@ bytes. Charge shared data once at its owner. These samples omit
 allocator metadata, tree links, runtime transport copies and stream
 internals. They supplement the admission model and process RSS.
 
-### Diagnostic stencil experiments
+### Stencil policy and admission
 
-The normal path retains the primary stencil until corrected output.
-For instrumented analytic workspaces only, set
-`SPECTRE_SCREEN_STORAGE=1` and select `SPECTRE_SCREEN_STENCIL`.
-Leave both unset for normal operation. These study controls do not
-alter the input schema, solver choice, scheduling or admission.
+For modes 4 through 6 add `StencilPolicy: Regenerate` under `ScreenTiles`
+to release primary geometry after transpose and successful baseline
+output. Every owner reconstructs once inside its existing Correct slot,
+before forming subscriptions. Even zero local purchases can leave remote
+changes. Sorted keys recover the same light indices. Row order, aliases
+and weight arithmetic are unchanged. Retain keeps the original stencil
+through corrected output. Single-pass modes have no parked stencil.
+Remove the obsolete SPECTRE_SCREEN_STENCIL variable before launch.
+STENCIL logs the configured policy and eligible PE count. GEOMETRY
+telemetry gives tile, operation, times, primary capacity and additional
+target or outer stencil bytes. Construction scratch is budgeted separately.
 
-- `retain` keeps the standard representation.
-- `rebuild` discards the stencil after transpose and baseline output.
-  Every Correct slot reconstructs from the partition and tile before
-  forming subscriptions, even when the owner bought no direct samples.
-- `compact` packs local indices and binary64 weights separately after
-  baseline output. Offsets and global IDs keep their original width.
-- `template` uses ordered candidate offsets and a construction-local
-  table of exact physical samples for interior primary rows. Seam
-  and pole rows use the ordinary spherical enumeration.
-- `rebuild-template` uses that enumeration for both constructions.
+Use `screen_tiles::plan_storage` from ScreenTiles/Admission.hpp for a
+constant-space check without a pose, requests or solver. Pass total PEs
+and the number excluded by ResourceInfo. Use Streaming for modes 0–3,
+Radix for distributed selection and Legacy for serial selection.
+The plan reports stage allowances, combined image bytes and an upper
+bound on occurrence count. Call `admit(Capacity)` with aggregate bytes.
+The maximum stage must fit, including all resident owners and every
+potentially simultaneous active slot. Prepare uses the same eligible
+count, and placement retains the original PE numbers.
 
-All variants keep the light array indexed by sorted distinct physical
-key. They preserve aliases in tap order. Neighbor service uses separate
-owner records. GEOMETRY reports tile, operation, monotonic start and
-end, current primary bytes and temporary bytes. Construction scratch
-estimates include bucket storage, map payloads and local arrays.
-Outer scratch includes the temporary outer stencil. Packing reports
-the additional capacity while the old entries still exist.
+Choose Capacity explicitly after leaving headroom for runtime, stacks,
+solver internals, allocator overhead, I/O and the OS. The planner
+assumes a 64-bit build and the current container growth behavior.
+It charges all application storage to one aggregate budget regardless
+of placement. Check the most heavily loaded process and node separately
+when splitting a job. No installed-memory discovery or per-PE division
+is performed. A successful plan alone grants no permission to solve.
+The analytic and replay inputs remain restricted to the original
+256 by 128 pose, generation, selection and event contracts.

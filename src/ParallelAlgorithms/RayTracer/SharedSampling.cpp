@@ -18,7 +18,8 @@ constexpr double pi = std::numbers::pi;
 constexpr uint64_t legacy_sampling_seed = 0x470010000c000000ULL;
 constexpr uint64_t shared_cell_offset = 1ULL << 39;
 // The historical replicate stride was 2^25, with two counters per cell.
-constexpr size_t max_cells = 1UL << 24;
+constexpr size_t legacy_cells = 1UL << 24;
+constexpr size_t max_cells = 1UL << 26;
 
 // SciPy Sobol(2, scramble=True, bits=32, seed=7562000), first eight
 // coordinates multiplied by 2^32 before applying the per-cell digital shift.
@@ -37,8 +38,14 @@ uint32_t shift(const uint64_t index) {
   constexpr uint64_t splitmix64_increment = 0x9e3779b97f4a7c15ULL;
   constexpr uint64_t splitmix64_multiplier_1 = 0xbf58476d1ce4e5b9ULL;
   constexpr uint64_t splitmix64_multiplier_2 = 0x94d049bb133111ebULL;
-  auto x =
-      legacy_sampling_seed + shared_cell_offset + index + splitmix64_increment;
+  // Reserve a separate high-bit namespace above the historical range.
+  // Never carry cell bits into a historical replicate.
+  const uint64_t counter =
+      index < 2 * legacy_cells
+          ? legacy_sampling_seed + shared_cell_offset + index
+          : (legacy_sampling_seed | (1ULL << 63)) + shared_cell_offset +
+                (index - 2 * legacy_cells);
+  auto x = counter + splitmix64_increment;
   x = (x ^ (x >> 30)) * splitmix64_multiplier_1;
   x = (x ^ (x >> 27)) * splitmix64_multiplier_2;
   return static_cast<uint32_t>((x ^ (x >> 31)) >> 32);
@@ -116,8 +123,10 @@ Launch launch(const C8& grid, const uint64_t key) {
 }  // namespace
 size_t C8::size() const {
   if (width == 0 or height == 0 or width > max_cells / height or
+      (width * height > legacy_cells and
+       std::max(width, height) > (1UL << 21)) or
       (not panorama and (not std::isfinite(focal) or focal <= 0))) {
-    throw std::invalid_argument("Invalid C8 grid or replicate field overflow");
+    throw std::invalid_argument("Invalid C8 grid or sampling address overflow");
   }
   return net.size() * width * height;
 }

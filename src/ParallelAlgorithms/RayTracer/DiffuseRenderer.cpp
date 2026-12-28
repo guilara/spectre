@@ -131,9 +131,11 @@ std::string Frame::identity() const {
         "TargetRadius", "Solver", "AbsTol", "RelTol", "IntegrationTime"}) {
     require(fields.contains(name));
   }
-  return "SphericalFilter-v1/C8-r0-v1/7562000/log/" + std::to_string(width) +
-         "/" + std::to_string(height) + "/" + std::to_string(tangent.size()) +
-         "/" + tangent + ordinary;
+  return std::string(width * height > (1UL << 24)
+                         ? "SphericalFilter-v1/C8-r0-v2/7562000/log/"
+                         : "SphericalFilter-v1/C8-r0-v1/7562000/log/") +
+         std::to_string(width) + "/" + std::to_string(height) + "/" +
+         std::to_string(tangent.size()) + "/" + tangent + ordinary;
 }
 
 Point event_pixel(const Frame& frame, Kind kind, size_t key) {

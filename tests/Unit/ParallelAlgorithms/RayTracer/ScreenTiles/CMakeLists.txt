@@ -2,6 +2,7 @@
 # See LICENSE.txt for details.
 
 set(LIBRARY_SOURCES
+  Test_Admission.cpp
   Test_AnalyticLaunch.cpp
   Test_LiveFrame.cpp
   Test_OwnerMask.cpp

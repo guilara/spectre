@@ -21,12 +21,15 @@ struct Pixel;
 
 namespace screen_tiles {
 using Ids = std::vector<size_t>;
+enum class StencilPolicy { Retain, Regenerate };
 struct Config {
   size_t width, height, side, frame, generation, frames, seed, shuffle, chunk,
       reverse, capacity, mode, verify, fault;
+  StencilPolicy policy = StencilPolicy::Retain;
   void pup(PUP::er& p);
   bool operator==(const Config&) const = default;
-  size_t validate(size_t workers, bool distributed = false) const;
+  size_t validate(size_t workers, bool distributed = false,
+                  size_t reserved = 0) const;
   Ids placement(size_t workers, const Ids& excluded) const;
 };
 
@@ -128,7 +131,7 @@ struct TileState {
 struct Controller {
   size_t generation = 0, completed = 0;
   Kind stage = Kind::Prepare;
-  Ids owners{}, seen{}, slots{};
+  Ids owners{}, seen{}, slots{}, excluded{};
   std::vector<Totals> results{};
   double start = 0;
   std::shared_ptr<FrameRanking> ranking{};
@@ -137,7 +140,8 @@ struct Controller {
   std::optional<size_t> selected_target{};
   std::vector<Message> reduce(const Config& c, const Histogram& sum);
   void pup(PUP::er& p);
-  std::vector<Message> begin(const Config& c, size_t workers, size_t tiles);
+  std::vector<Message> begin(const Config& c, size_t workers, size_t tiles,
+                             const Ids& reserved = {});
   std::vector<Message> accept(const Config& c, const Message& done,
                               FrameSink& finish);
 

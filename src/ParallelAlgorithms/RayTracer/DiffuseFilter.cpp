@@ -43,7 +43,9 @@ std::string DirectionId::signature() const {
   check(not scene.empty() and not primary.empty() and
         (grid.panorama ? (not polar.empty() and primary != polar)
                        : polar.empty()));
-  std::string s = "C8-r0-v1/CT-screen-v1/frame-v1/f64/";
+  std::string s = grid.width * grid.height > (1UL << 24)
+                      ? "C8-r0-v2/CT-screen-v1/frame-v1/f64/"
+                      : "C8-r0-v1/CT-screen-v1/frame-v1/f64/";
   s += std::endian::native == std::endian::little ? "le" : "be";
   s += synthetic ? "/test" : "/physical";
   s += grid.panorama ? "/periodic-x" : "/clip";

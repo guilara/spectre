@@ -27,6 +27,7 @@
 #include "ParallelAlgorithms/RayTracer/DiffuseTile.hpp"
 #include "ParallelAlgorithms/RayTracer/EventTrace.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenMath.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/Admission.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/LiveFrame.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Radix.hpp"
 
@@ -195,6 +196,7 @@ void Config::pup(PUP::er& p) {
   p | mode;
   p | verify;
   p | fault;
+  p | policy;
 }
 void Totals::pup(PUP::er& p) {
   p | pixels;
@@ -285,11 +287,13 @@ void Controller::pup(PUP::er& p) {
   p | owners;
   p | seen;
   p | slots;
+  p | excluded;
   p | results;
   p | start;
 }
-size_t Config::validate(size_t workers, bool distributed) const {
-  check(workers >= 1 && workers <= 6 && width >= 4 && width % 2 == 0 &&
+size_t Config::validate(size_t workers, bool distributed,
+                        size_t reserved) const {
+  check(workers >= 1 && reserved < workers && width >= 4 && width % 2 == 0 &&
             height >= 2 && side > 0 &&
             (side <= 64 || (mode >= 5 && side == 128)) && frame && generation &&
             frames && frames <= 16 &&
@@ -306,53 +310,26 @@ size_t Config::validate(size_t workers, bool distributed) const {
               (side == 32 || side == 64) && !verify)) &&
             verify <= 1 && fault <= 2,
         "Invalid ScreenTiles configuration");
+  check(std::getenv("SPECTRE_SCREEN_STENCIL") == nullptr,
+        "Remove SPECTRE_SCREEN_STENCIL and use ScreenTiles.StencilPolicy");
   Partition l(width, height, side);
-  check(l.count() <= 65536 && (!verify || l.cells() <= 196608),
+  check(!verify || l.cells() <= 196608,
         "ScreenTiles verification or tile limit exceeded");
-  size_t slot = l.admission(0, std::numeric_limits<size_t>::max());
-  // Both boundary vectors, control metadata and producer packet reserves.
-  size_t budget = workers * (slot + 1048576) +
-                  l.count() * (2048 + 24 * std::min(side * side, 8 * side));
-  if (mode == 4)
-    budget = l.count() * (slot + 1048576) + 67108864;
-  // Only active destinations construct the padded transpose geometry().
-  // Reserve a full slot per active tile, plus 16 KiB per padded cell
-  // for every parked owner, records and retained forward arrays.
-  if (mode >= 5) {
-    const auto active = std::min(workers, l.count());
-    budget = active * (slot + 1048576) +
-             (l.count() - active) * (slot / 2 + 1048576) + 67108864;
-    check(capacity <= 2147483648UL);
-  }
-  if (mode >= 4) {
-    // Retained decisions, in-flight install copies and one sparse direct
-    // subscription per active destination (including receipt indices).
-    budget +=
-        l.cells() + std::min(workers, l.count()) *
-                        (3 * side * side + 128 * 8 * (side + 4) * (side + 4));
-  }
-  if (distributed) {
-    check(mode >= 4 && capacity <= 2147483648UL);
-    // Replace the legacy sorter and rectangle staging reserve with
-    // contribution, packed transport and reducer scratch for one round.
-    budget -= 67108864 + std::min(workers, l.count()) * 3 * side * side;
-    budget +=
-        sizeof(Selection) +
-        (l.count() + workers + 1) * (4 * sizeof(Histogram) + 2 * sizeof(Round));
-  }
-  check(capacity >= budget,
-        "ScreenTiles capacity insufficient for slots and boundary strips");
-  return budget;
+  check(!distributed || mode >= 4);
+  return plan_storage(width, height, side, workers, reserved, policy,
+                      mode < 4      ? StorageModel::Streaming
+                      : distributed ? StorageModel::Radix
+                                    : StorageModel::Legacy,
+                      chunk)
+      .admit(capacity);
 }
 Ids Config::placement(size_t workers, const Ids& excluded) const {
-  // Placement precedes request parsing. Check the smaller envelope here,
-  // then enforce the chosen algorithm's full budget in Controller::begin.
-  validate(workers, mode >= 4);
+  validate(workers, mode >= 4, excluded.size());
   Ids eligible;
   for (size_t i = 0; i < workers; ++i)
     if (std::find(excluded.begin(), excluded.end(), i) == excluded.end())
       eligible.push_back(i);
-  check(!eligible.empty());
+  check(eligible.size() == workers - excluded.size());
   Ids owners(Partition(width, height, side).count());
   for (size_t i = 0; i < owners.size(); ++i)
     owners[i] = eligible[i % eligible.size()];
@@ -413,7 +390,7 @@ struct Workspace {
   size_t request_bytes = 0;
   Totals stats{};
   std::optional<Stencil> stencil{};
-  bool regenerate = false, pack = false, use_template = false;
+  bool regenerate = false;
   const Stencil& geometry() const { return stencil.value(); }
   void interval(const char* operation, double begin, size_t scratch = 0) const {
     if (measuring())
@@ -423,21 +400,17 @@ struct Workspace {
   void park() {
     check(stencil.has_value() && stream == Stream::Reverse && !plan);
     const double begin = measuring() ? now() : 0.;
-    size_t conversion = 0;
     if (regenerate)
       stencil.reset();
-    else if (pack)
-      conversion = stencil->compact();
-    interval("park", begin, conversion);
+    interval("park", begin);
   }
   void restore() {
     check(regenerate == !stencil.has_value());
     if (regenerate) {
       const double begin = measuring() ? now() : 0.;
       const auto targets = layout.pixels(tile);
-      stencil.emplace(layout, targets, use_template);
-      interval("rebuild", begin,
-               stencil->scratch_bytes() + targets.capacity() * sizeof(size_t));
+      stencil.emplace(layout, targets);
+      interval("rebuild", begin, targets.capacity() * sizeof(size_t));
     }
     check(geometry().keys().size() == light.size() &&
           geometry().pixels().size() == pixels.size());
@@ -453,22 +426,11 @@ struct Workspace {
   std::vector<Mixture> mixtures{};
   std::vector<Pixel> pixels{};
   Workspace(const Partition& l, size_t id, const Ids& targets,
-            bool primary = false)
-      : layout(l), tile(id) {
-    // Study variants are scoped to instrumented analytic workspaces.
-    if (primary && measuring()) {
-      if (const char* value = std::getenv("SPECTRE_SCREEN_STENCIL")) {
-        const std::string_view name(value);
-        regenerate = name == "rebuild" || name == "rebuild-template";
-        pack = name == "compact";
-        use_template = name == "template" || name == "rebuild-template";
-        check(regenerate || pack || use_template || name == "retain",
-              "Invalid stencil experiment");
-      }
-    }
+            bool primary = false, StencilPolicy policy = StencilPolicy::Retain)
+      : layout(l), tile(id), regenerate(policy == StencilPolicy::Regenerate) {
     const double begin = measuring() ? now() : 0.;
-    stencil.emplace(layout, targets, use_template);
-    interval(primary ? "initial" : "boundary", begin, stencil->scratch_bytes());
+    stencil.emplace(layout, targets);
+    interval(primary ? "initial" : "boundary", begin);
   }
   void prepare(const Config& c, size_t gen, Stream pass, Ids ids) {
     keys = std::move(ids);
@@ -665,7 +627,7 @@ struct Workspace {
   void transpose() {
     const double begin = measuring() ? now() : 0.;
     Stencil outer(layout, keys);
-    interval("outer", begin, outer.storage() + outer.scratch_bytes());
+    interval("outer", begin, outer.storage());
     stats.storage += outer.storage();
     if (measuring())
       std::printf("TEMP,%.12f,%zu,%zu,%zu\n", now(), tile,
@@ -779,8 +741,7 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
     auto x = p % c.width, y = p / c.width;
     check(x == r.x + i % r.width && y == r.y + i / r.width &&
           layout.owner(p) == tile);
-    std::array<SphericalOccurrence, 200> scratch;
-    auto taps = geometry().taps(i, scratch);
+    auto taps = geometry().taps(i);
     stats.taps += taps.size();
     bool dirty = false;
     for (auto entry : taps)
@@ -1232,7 +1193,8 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
           work->prepare(c, generation, Stream::Boundary,
                         cells(work->geometry().keys()));
         } else {
-          work = std::make_shared<Workspace>(l, tile, pix, live != nullptr);
+          work = std::make_shared<Workspace>(l, tile, pix, live != nullptr,
+                                             c.policy);
           auto ids = cells(work->geometry().keys());
           for (auto p : pix)
             for (auto k : neighbors(l, p))
@@ -1273,11 +1235,15 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
   return done;
 }
 std::vector<Message> Controller::begin(const Config& c, size_t workers,
-                                       size_t tiles) {
+                                       size_t tiles, const Ids& reserved) {
   check(tiles == Partition(c.width, c.height, c.side).count() &&
         owners.empty());
   const auto plan = c.mode >= 4 ? FramePlan::read(c) : FramePlan{};
-  auto budget = c.validate(workers, plan.distributed);
+  auto budget = c.validate(workers, plan.distributed, reserved.size());
+  excluded = reserved;
+  std::printf("STENCIL,%s,%zu\n",
+              c.policy == StencilPolicy::Retain ? "Retain" : "Regenerate",
+              workers - excluded.size());
   std::printf("START,%zu,%zu,%zu,%zu,%zu,%zu\n", c.width, c.height, c.side,
               workers, tiles, budget);
   if (c.mode >= 5)
@@ -1301,7 +1267,7 @@ std::vector<Message> Controller::begin(const Config& c, size_t workers,
                 sizeof(Totals), sizeof(Selection));
   start = now();
   std::vector<Message> out;
-  for (size_t i = 0; i < std::min(tiles, workers); ++i)
+  for (size_t i = 0; i < std::min(tiles, workers - excluded.size()); ++i)
     out.push_back({c, generation, 0, i});
   return out;
 }
@@ -1326,7 +1292,7 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
             pe < slots.size() && seen[id] == 0,
         "Stale or duplicate screen completion");
   if (stage == Kind::Prepare) {
-    check(id < completed + slots.size());
+    check(id < completed + slots.size() - excluded.size());
     check(owners[id] == slots.size() || owners[id] == pe);
     owners[id] = pe;
   } else {
@@ -1384,16 +1350,12 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
         return out;
       stage = Kind::Prepare;
       start = now();
-      for (size_t i = 0; i < std::min(n, slots.size()); ++i)
+      for (size_t i = 0; i < std::min(n, slots.size() - excluded.size()); ++i)
         out.push_back({c, generation, 0, i});
       return out;
     }
     if ((ranking || selection) && stage == Kind::Prepare) {
-      auto cyclic = c;
-      cyclic.shuffle = 0;
-      check(owners == c.placement(slots.size(), {}) &&
-            (c.mode >= 5 || !c.shuffle ||
-             owners != cyclic.placement(slots.size(), {})));
+      check(owners == c.placement(slots.size(), excluded));
       for (size_t i = 0; i < n; ++i)
         std::printf("PLACEMENT,%zu,%zu,%zu,%zu\n", generation, c.seed, i,
                     owners[i]);
@@ -1428,7 +1390,7 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
               : stage == Kind::Render ? Kind::Release
                                       : Kind::Publish;
   } else if (stage == Kind::Prepare) {
-    const size_t next = completed + slots.size() - 1;
+    const size_t next = completed + slots.size() - excluded.size() - 1;
     if (next < n)
       out.push_back({c, generation, 0, next});
     return out;

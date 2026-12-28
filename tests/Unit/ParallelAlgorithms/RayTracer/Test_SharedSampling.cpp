@@ -21,6 +21,19 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.SharedSampling",
   CHECK(odd.position(7) == Point{{0x1.1ebbadb2p-1, 0x1.73228708p-2}});
   CHECK(odd.position(8) == Point{{0x1.4212c106p+0, 0x1.bb7be56p-4}});
   CHECK(odd.position(129) == Point{{0x1.22b3699dp+1, 0x1.037c8519p+1}});
+  const C8 extended{8192, 8192, true, 0.};
+  constexpr size_t boundary = 8UL << 24;
+  CHECK(extended.position(boundary - 8) ==
+        Point{{8191. + 48934162 * 0x1p-32, 2047. + 1332950176 * 0x1p-32}});
+  CHECK(extended.position(boundary) ==
+        Point{{1229694700 * 0x1p-32, 2048. + 416387681 * 0x1p-32}});
+  CHECK(extended.position(boundary + 8) ==
+        Point{{1. + 3668569571 * 0x1p-32, 2048. + 1080740467 * 0x1p-32}});
+  CHECK(extended.position(extended.size() - 8) ==
+        Point{{8191. + 2599007644. * 0x1p-32, 8191. + 4151719313. * 0x1p-32}});
+  CHECK_THROWS_AS((C8{8192, 8193, true, 0.}.size()), std::invalid_argument);
+  CHECK_THROWS_AS((C8{1, 1 + (1UL << 24), true, 0.}.size()),
+                  std::invalid_argument);
   const C8 portrait{1, 1UL << 24, true, 0.};
   CHECK(portrait.size() == 1UL << 27);
   CHECK(portrait.position(134217727) ==
@@ -48,8 +61,8 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.SharedSampling",
   CHECK(grid.positions(8, 0).empty());
   CHECK_THROWS_AS(grid.position(grid.size()), std::out_of_range);
   CHECK_THROWS_AS(grid.positions(grid.size(), 1), std::invalid_argument);
-  const C8 bad{4096, 4097, false, .5};
-  CHECK_THROWS_AS(bad.size(), std::invalid_argument);
+  const C8 larger{4096, 4097, false, .5};
+  CHECK(larger.size() == 8UL * 4096 * 4097);
   const LaunchEncoder enc{{4096, 2048, true, 0.}, "frame", "roll"};
   const auto l = enc.encode({0, 4096 * 1024 * 8, 0});
   CHECK(l[0].rolled);

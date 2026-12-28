@@ -62,7 +62,7 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.ScreenReplay",
     bad.capacity = budget - 1;
     CHECK_THROWS_AS(bad.validate(6), std::invalid_argument);
     bad.capacity = c.capacity + 1;
-    CHECK_THROWS_AS(bad.validate(6), std::invalid_argument);
+    CHECK(bad.validate(6) == budget);
     FramePlan p{};
     p.side = s;
     FrameRanking rank(p);

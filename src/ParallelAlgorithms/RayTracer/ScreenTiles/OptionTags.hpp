@@ -5,101 +5,128 @@
 
 #include <cstddef>
 
+#include <string>
+#include "Options/ParseOptions.hpp"
 #include "Options/String.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenProtocol.hpp"
+#include "Utilities/TMPL.hpp"
 
 namespace screen_tiles::OptionTags {
 struct ScreenTiles {
+  using type = Config;
   static constexpr Options::String help{
       "Width and Height set sampling. Mode selects synthetic corrections "
       "or analytic probes. Seed affects placement only. Chunk limits "
       "message records. The probe file sets solve batches. Verify and Fault "
-      "control diagnostics. See the annotated ScreenTiles.yaml example."};
+      "control diagnostics. Optional StencilPolicy is Retain (default) or "
+      "Regenerate. See the annotated ScreenTiles.yaml example."};
 };
 struct Width {
   using type = size_t;
-  using group = ScreenTiles;
   static constexpr Options::String help{
       "Panorama width in pixels, even and at least 4."};
 };
 struct Height {
   using type = size_t;
-  using group = ScreenTiles;
   static constexpr Options::String help{
       "Panorama height in pixels, at least 2."};
 };
 struct Side {
   using type = size_t;
-  using group = ScreenTiles;
   static constexpr Options::String help{
       "Tile side 1 to 64. Study modes also support 128."};
 };
 struct Frame {
   using type = size_t;
-  using group = ScreenTiles;
   static constexpr Options::String help{
       "Positive frame identifier. For modes 3 through 6 use the request file "
       "token."};
 };
 struct Generation {
   using type = size_t;
-  using group = ScreenTiles;
   static constexpr Options::String help{
       "Positive first generation number for message validation."};
 };
 struct Frames {
   using type = size_t;
-  using group = ScreenTiles;
   static constexpr Options::String help{
       "Number of successive generations (1 to 16)."};
 };
 struct Seed {
   using type = size_t;
-  using group = ScreenTiles;
   static constexpr Options::String help{
       "Seed for placement shuffling only. Sampling is unchanged."};
 };
 struct Shuffle {
   using type = size_t;
-  using group = ScreenTiles;
   static constexpr Options::String help{
       "PE placement. 0 cyclic, 1 shuffled. Study modes add 2 blocks and 3 "
       "weighted."};
 };
 struct Chunk {
   using type = size_t;
-  using group = ScreenTiles;
   static constexpr Options::String help{
       "Records per message (1 to 512). The probe file sets the solve batch."};
 };
 struct Reverse {
   using type = size_t;
-  using group = ScreenTiles;
   static constexpr Options::String help{
       "Use 1 to reverse issue order or 0 for forward order."};
 };
 struct Capacity {
   using type = size_t;
-  using group = ScreenTiles;
   static constexpr Options::String help{
       "Aggregate renderer admission budget in bytes."};
 };
 struct Mode {
   using type = size_t;
-  using group = ScreenTiles;
   static constexpr Options::String help{
       "Synthetic corrections (0 none, 1 every 97th key starting at zero, 2 "
       "all), 3 sparse, 4 analytic, 5 replay or 6 timed analytic."};
 };
 struct Verify {
   using type = size_t;
-  using group = ScreenTiles;
   static constexpr Options::String help{
       "Write tile comparisons (1 up to 196608 pixels, 0 off)."};
 };
 struct Fault {
   using type = size_t;
-  using group = ScreenTiles;
   static constexpr Options::String help{
       "Test injection. Use 0 normally, 1 for failure or 2 for a short reply."};
 };
+struct StencilPolicy {
+  using type = std::string;
+  static constexpr Options::String help{
+      "Retain (default) or Regenerate the stencil before correction."};
+};
+using Leaves =
+    tmpl::list<Width, Height, Side, Frame, Generation, Frames, Seed, Shuffle,
+               Chunk, Reverse, Capacity, Mode, Verify, Fault, StencilPolicy>;
 }  // namespace screen_tiles::OptionTags
+
+namespace Options {
+template <>
+struct create_from_yaml<screen_tiles::Config> {
+  template <typename Metavariables>
+  static screen_tiles::Config create(const Option& option) {
+    // All Parser leaves are required. Supply only the missing default on
+    // a private copy, retaining duplicate and unknown key diagnostics.
+    using namespace screen_tiles;
+    auto node = YAML::Clone(option.node());
+    if (node.IsMap() && !node["StencilPolicy"].IsDefined())
+      node["StencilPolicy"] = "Retain";
+    Parser<screen_tiles::OptionTags::Leaves> parser(
+        screen_tiles::OptionTags::ScreenTiles::help);
+    parser.parse(Option{node, option.context()});
+    const auto value = parser.get<screen_tiles::OptionTags::StencilPolicy>();
+    if (value != "Retain" && value != "Regenerate")
+      PARSE_ERROR(option.context(),
+                  "StencilPolicy must be Retain or Regenerate");
+    return parser.apply<tmpl::pop_back<screen_tiles::OptionTags::Leaves>>(
+        [&value](auto... args) {
+          return Config{args..., value == "Retain" ? StencilPolicy::Retain
+                                                   : StencilPolicy::Regenerate};
+        });
+  }
+};
+}  // namespace Options

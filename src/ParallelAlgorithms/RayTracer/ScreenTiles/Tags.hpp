@@ -11,17 +11,9 @@
 namespace screen_tiles::Tags {
 struct Settings : db::SimpleTag {
   using type = Config;
-  using option_tags =
-      tmpl::list<OptionTags::Width, OptionTags::Height, OptionTags::Side,
-                 OptionTags::Frame, OptionTags::Generation, OptionTags::Frames,
-                 OptionTags::Seed, OptionTags::Shuffle, OptionTags::Chunk,
-                 OptionTags::Reverse, OptionTags::Capacity, OptionTags::Mode,
-                 OptionTags::Verify, OptionTags::Fault>;
+  using option_tags = tmpl::list<OptionTags::ScreenTiles>;
   static constexpr bool pass_metavariables = false;
-  template <class... T>
-  static Config create_from_options(const T&... args) {
-    return Config{args...};
-  }
+  static Config create_from_options(const Config& config) { return config; }
 };
 template <class State>
 struct Local : db::SimpleTag {

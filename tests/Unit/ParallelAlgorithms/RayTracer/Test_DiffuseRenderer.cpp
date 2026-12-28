@@ -152,6 +152,16 @@ void frame_test() {
       4, 2,
       fields + "EventMethod=Tangent\nEvolution=DOPRI5/21\nRestartCenter=0\n",
       fields + "EventMethod=Ray\nEvolution=DOPRI5/7\n"};
+  check(f.identity().starts_with("SphericalFilter-v1/C8-r0-v1/"));
+  auto large = f;
+  large.width = 8192;
+  large.height = 6144;
+  for (auto* key : {&large.tangent, &large.ordinary}) {
+    key->replace(key->find("Right=4"), 7, "Right=8192");
+    key->replace(key->find("Down=2"), 6, "Down=6144");
+    key->replace(key->find("Rays=8"), 6, "Rays=50331648");
+  }
+  check(large.identity().starts_with("SphericalFilter-v1/C8-r0-v2/"));
   auto other = f;
   other.tangent += "BackgroundBoostX=1\n";
   rejects([&] { other.identity(); });

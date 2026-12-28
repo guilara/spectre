@@ -64,6 +64,16 @@ SPECTRE_TEST_CASE("Unit.Executables.ScreenTilesTags", "[Unit][Parallel]") {
                                       1,   7,   0,  1073741824, 3, 0, 1};
   const auto& c = tuples::get<Settings>(tags);
   CHECK(c == expected);
+  const auto regen = parse(input + "  StencilPolicy: Regenerate\n");
+  const auto& changed = tuples::get<Settings>(regen);
+  CHECK(changed.policy == screen_tiles::StencilPolicy::Regenerate);
+  CHECK(serialize_and_deserialize(changed) == changed);
+  CHECK(tuples::get<Settings>(parse(input + "  StencilPolicy: Retain\n")) == c);
+  CHECK_THROWS_WITH(parse(input + "  StencilPolicy: Compact\n"),
+                    Catch::Matchers::ContainsSubstring("StencilPolicy"));
+  CHECK_THROWS_WITH(
+      parse(input + "  StencilPolicy: Retain\n  StencilPolicy: Regenerate\n"),
+      Catch::Matchers::ContainsSubstring("StencilPolicy"));
   CHECK(serialize_and_deserialize(c) == expected);
   CHECK(c.validate(4) > 0);
   const auto study = parse(
@@ -78,8 +88,9 @@ SPECTRE_TEST_CASE("Unit.Executables.ScreenTilesTags", "[Unit][Parallel]") {
   CHECK(tuples::get<Control>(tags).generation == 0);
   CHECK_THROWS_WITH(parse(input.substr(0, input.find("  Fault:"))),
                     Catch::Matchers::ContainsSubstring("Fault"));
-  CHECK_THROWS_WITH(parse("Width: 256\n"), Catch::Matchers::ContainsSubstring(
-                                               "Option 'Width' is unused"));
+  CHECK_THROWS_WITH(parse("Width: 256\n"),
+                    Catch::Matchers::ContainsSubstring(
+                        "Option 'Width' is not a valid option"));
   auto invalid = input;
   invalid.replace(invalid.find("Chunk: 7"), 8, "Chunk: 513");
   CHECK_THROWS_AS(tuples::get<Settings>(parse(invalid)).validate(1),
