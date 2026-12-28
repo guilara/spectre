@@ -721,10 +721,11 @@ struct Workspace {
     }
     return packet;
   }
-  void baseline(size_t gen) const {
+  void baseline(size_t gen, bool physical_plane) const {
     std::ofstream file;
     file.exceptions(std::ios::badbit | std::ios::failbit);
-    file.open("baseline_" + std::to_string(gen) + "_" + std::to_string(tile),
+    file.open(std::string(physical_plane ? "render_baseline_" : "baseline_") +
+                  std::to_string(gen) + "_" + std::to_string(tile),
               std::ios::binary);
     auto write = [&](double v) {
       file.write(reinterpret_cast<const char*>(&v), sizeof(v));
@@ -769,8 +770,12 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
   std::ofstream file;
   if (c.verify) {
     file.exceptions(std::ios::badbit | std::ios::failbit);
-    file.open("tile_" + std::to_string(gen) + "_" + std::to_string(tile),
-              std::ios::binary);
+    file.open(
+        std::string(layout.plane() && c.snapshot.operation == Operation::Render
+                        ? "render_tile_"
+                        : "tile_") +
+            std::to_string(gen) + "_" + std::to_string(tile),
+        std::ios::binary);
   }
   std::vector<double> buffer;
   const bool streaming = live && live->plan.distributed;
@@ -1005,8 +1010,9 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
     next = Kind::Publish;
     if (c.mode >= 4) {
       if (l.plane())
-        check(c.snapshot.operation == Operation::Synthetic,
-              "Perspective requires Synthetic");
+        check(c.snapshot.operation == Operation::Synthetic ||
+                  c.snapshot.operation == Operation::Render,
+              "Unsupported perspective provider");
       live = std::make_shared<LiveFrame>(FramePlan::read(c));
       // Placement has already consumed the weights.
       Ids{}.swap(live->plan.costs);
@@ -1230,7 +1236,8 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
             sample(*this, tile, "baseline");
             if (live) {
               const auto before_output = now();
-              work->baseline(generation);
+              work->baseline(generation, l.plane() && c.snapshot.operation ==
+                                                          Operation::Render);
               if (c.mode >= 5)
                 std::printf(
                     "REVERSE,%zu,%.12f,%.12f,%.12f,%zu,%zu,%zu,%zu,%zu,%zu,%"
@@ -1362,6 +1369,11 @@ std::vector<Message> Controller::begin(const Config& c, size_t workers,
                 f.sampling(), c.frame, f.centers(), c.direct.limit(c.keys()),
                 actual);
     if (f.horizontal != 0.) {
+      std::printf("PERSPECTIVE,%s,%.17g,%s\n",
+                  s.operation == Operation::Render      ? "Render"
+                  : s.operation == Operation::Synthetic ? "Synthetic"
+                                                        : "Validate",
+                  f.horizontal, f.margin ? "Margin" : "Clip");
       const auto k = c.direct.limit(c.keys());
       std::printf("EligibleV1,%zu,%zu,%zu,%zu,%zu\n", f.centers(),
                   8 * f.centers(), c.keys(), k, f.centers() + k);

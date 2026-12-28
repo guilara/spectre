@@ -4,9 +4,12 @@
 #include "Framework/TestingFramework.hpp"
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <set>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "Framework/TestHelpers.hpp"
@@ -47,6 +50,24 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.PerspectiveTiles",
   ++c.capacity;
   auto bad = c;
   bad.snapshot.operation = Operation::Render;
+  CHECK(bad.validate(2, true) == need);
+  CHECK(serialize_and_deserialize(bad) == bad);
+  CHECK_FALSE(serialize_and_deserialize(bad) == c);
+  TileState tile{};
+  CHECK(tile.advance(bad, 0, 0, 0, Message{bad, bad.generation, 0, 0},
+                     example_provider)
+            .kind == Kind::Done);
+  CHECK(tile.next == Kind::Centers);
+  CHECK(tile.live->records.empty());
+  for (const std::string prefix : {"render_baseline_", "render_tile_"}) {
+    const auto path = prefix + std::to_string(bad.generation) + "_0";
+    REQUIRE_FALSE(std::filesystem::exists(path));
+    REQUIRE(std::ofstream(path, std::ios::app).good());
+    CHECK_THROWS_WITH(check_outputs(bad), "Output collision: " + path);
+    CHECK_NOTHROW(check_outputs(c));
+    CHECK(std::filesystem::remove(path));
+  }
+  bad.snapshot.operation = Operation::Replay;
   CHECK_THROWS_AS(bad.validate(2, true), std::invalid_argument);
   bad = c;
   bad.frame++;

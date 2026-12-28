@@ -262,10 +262,8 @@ Config parse(const Options::Option& option) {
   s.archive_token = get(ArchiveToken{});
   s.batch = get(Batch{});
   s.planning_workers = get(PlanningWorkers{});
-  if (plane && s.operation != Operation::Validate &&
-      s.operation != Operation::Synthetic)
-    throw std::invalid_argument(
-        "Perspective permits Validate and Synthetic only");
+  if (plane && s.operation == Operation::Replay)
+    throw std::invalid_argument("Perspective Replay is unsupported");
   f.width = c.width;
   f.height = c.height;
   f.mass = get(Mass{});

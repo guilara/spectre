@@ -68,8 +68,12 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.PhysicalOptions",
   CHECK_THROWS_WITH(parse(clip), Catch::Matchers::ContainsSubstring(
                                      "Expected Margin or Clip"));
   perspective.replace(perspective.find("Validate"), 8, "Render");
+  perspective.replace(perspective.find("PlanningWorkers: 2"), 18,
+                      "PlanningWorkers: 0");
+  CHECK(parse(perspective).snapshot.operation == Operation::Render);
+  perspective.replace(perspective.find("Render"), 6, "Replay");
   CHECK_THROWS_WITH(parse(perspective),
-                    Catch::Matchers::ContainsSubstring("Synthetic only"));
+                    Catch::Matchers::ContainsSubstring("Perspective Replay"));
   auto defaults = input;
   for (const std::string key :
        {"    Shuffle: 0\n", "    Seed: 5\n", ", PlanningWorkers: 2"})

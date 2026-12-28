@@ -4,7 +4,11 @@
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/AnalyticLaunch.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/PhysicalFrame.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/WrappedGr.hpp"
+#include "ParallelAlgorithms/RayTracer/DiffuseFilter.hpp"
 #include "ParallelAlgorithms/RayTracer/EventTrace.hpp"
 #include "ParallelAlgorithms/RayTracer/PerspectiveFilter.hpp"
 #include "ParallelAlgorithms/RayTracer/RaySources/Camera.hpp"
@@ -72,8 +76,18 @@ std::array<double, 21> initial_data(const PhysicalFrame& f, size_t id) {
   return data;
 }
 Launch analytic_launch(const PhysicalFrame& f, d::Kind kind, size_t key) {
-  if (f.horizontal != 0.)
-    throw std::invalid_argument("Perspective Render disabled");
+  if (f.horizontal != 0.) {
+    if (kind != d::Kind::Center && kind != d::Kind::Direct)
+      throw std::invalid_argument("Unknown perspective member");
+    if (kind == d::Kind::Direct) {
+      // A context-only address cannot be purchased, even by a bad mask.
+      const auto [x, y] = plane(f).sample(key);
+      if (!(screen::gaussian_weight(
+                x - std::clamp(std::round(x), 0., double(f.width - 1)),
+                y - std::clamp(std::round(y), 0., double(f.height - 1))) > 0.))
+        throw std::invalid_argument("Ineligible perspective direct key");
+    }
+  }
   Prepared p(f, kind, key);
   TraceOptions t{};
   t.abs_tol = f.absolute;

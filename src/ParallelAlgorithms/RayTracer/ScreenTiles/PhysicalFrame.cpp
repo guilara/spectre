@@ -145,7 +145,8 @@ void validate_physical(const Config& c) {
   const auto layout = c.layout();
   if (layout.plane()) {
     if ((c.snapshot.operation != Operation::Validate &&
-         c.snapshot.operation != Operation::Synthetic) ||
+         c.snapshot.operation != Operation::Synthetic &&
+         c.snapshot.operation != Operation::Render) ||
         f.eligible != layout.plane()->eligible())
       throw std::invalid_argument("Invalid Perspective action or population");
   } else if (f.eligible || f.margin)
@@ -204,7 +205,12 @@ void check_outputs(const Config& c) {
     throw std::runtime_error("Insufficient output space or permissions");
   for (size_t t = 0; t < count; ++t) {
     auto suffix = std::to_string(c.generation) + "_" + std::to_string(t);
-    for (auto path : {"tile_" + suffix, "baseline_" + suffix,
+    const std::string prefix = c.snapshot.frame &&
+                                       c.snapshot.frame->horizontal != 0. &&
+                                       c.snapshot.operation == Operation::Render
+                                   ? "render_"
+                                   : "";
+    for (auto path : {prefix + "tile_" + suffix, prefix + "baseline_" + suffix,
                       "restored_" + std::to_string(t)})
       if (fs::exists(fs::symlink_status(path)))
         throw std::runtime_error("Output collision: " + path);
