@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 
 #include "ParallelAlgorithms/RayTracer/DiffuseRenderer.hpp"
@@ -11,6 +12,8 @@
 #include "ParallelAlgorithms/RayTracer/ScreenMesh.hpp"
 
 namespace screen_tiles {
+struct PhysicalFrame;
+struct Record;
 struct Launch {
   ray_tracing::screen::Point point;
   ray_tracing::EventSample sample;
@@ -19,4 +22,8 @@ struct Launch {
 /// The supplied observer is already transported to this event.
 Launch analytic_launch(const ray_tracing::ObserverState& observer, double spin,
                        ray_tracing::screen::diffuse::Kind kind, size_t key);
+Launch analytic_launch(const PhysicalFrame& frame,
+                       ray_tracing::screen::diffuse::Kind kind, size_t key);
+/// Screen coordinates, axes, energy, momentum and tangent variations.
+std::array<double, 21> initial_data(const PhysicalFrame& frame, size_t id);
 }  // namespace screen_tiles

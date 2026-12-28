@@ -1,0 +1,266 @@
+// Distributed under the MIT License.
+// See LICENSE.txt for details.
+
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/OptionTags.hpp"
+
+#include <array>
+#include <memory>
+#include <stdexcept>
+#include <string>
+
+#include "ParallelAlgorithms/RayTracer/SharedSampling.hpp"
+
+namespace screen_tiles::OptionTags {
+namespace {
+struct Background {
+  static constexpr Options::String help{"Physical frame Background settings."};
+};
+struct Mass {
+  using group = Background;
+  using type = double;
+  static constexpr Options::String help{"Positive mass in geometric units."};
+};
+struct SpinZ {
+  using group = Background;
+  using type = double;
+  static constexpr Options::String help{"Signed dimensionless spin along z."};
+};
+struct Observer {
+  static constexpr Options::String help{"Physical frame Observer settings."};
+};
+struct Epoch {
+  using group = Observer;
+  using type = double;
+  static constexpr Options::String help{"Coordinate time."};
+};
+struct Position {
+  using group = Observer;
+  using type = std::array<double, 3>;
+  static constexpr Options::String help{"Cartesian Kerr-Schild event."};
+};
+struct Motion {
+  using group = Observer;
+  using type = std::string;
+  static constexpr Options::String help{
+      "Static, Velocity, Prograde, Retrograde or Tetrad."};
+};
+struct LookAt {
+  using group = Observer;
+  using type = std::array<double, 3>;
+  static constexpr Options::String help{"Cartesian target point."};
+};
+struct Up {
+  using group = Observer;
+  using type = std::array<double, 3>;
+  static constexpr Options::String help{"Coordinate up reference."};
+};
+struct Velocity {
+  using group = Observer;
+  using type = std::array<double, 3>;
+  static constexpr Options::String help{"Coordinate dx/dt."};
+};
+struct FourVelocity {
+  using group = Observer;
+  using type = std::array<double, 4>;
+  static constexpr Options::String help{"Future unit timelike leg."};
+};
+struct Forward {
+  using group = Observer;
+  using type = std::array<double, 4>;
+  static constexpr Options::String help{"Spatial view leg."};
+};
+struct Top {
+  using group = Observer;
+  using type = std::array<double, 4>;
+  static constexpr Options::String help{"Spatial up leg."};
+};
+struct Right {
+  using group = Observer;
+  using type = std::array<double, 4>;
+  static constexpr Options::String help{"Spatial right leg."};
+};
+struct Solver {
+  static constexpr Options::String help{"Physical frame Solver settings."};
+};
+struct TargetRadius {
+  using group = Solver;
+  using type = double;
+  static constexpr Options::String help{"Coordinate radius of source sphere."};
+};
+struct Lookback {
+  using group = Solver;
+  using type = double;
+  static constexpr Options::String help{
+      "Positive coordinate integration time."};
+};
+struct EnergyLimit {
+  using group = Solver;
+  using type = double;
+  static constexpr Options::String help{
+      "Logarithmic launch-relative energy threshold."};
+};
+struct EscapeRadius {
+  using group = Solver;
+  using type = double;
+  static constexpr Options::String help{
+      "Optional outward cutoff, zero disables."};
+};
+struct AbsoluteTolerance {
+  using group = Solver;
+  using type = double;
+  static constexpr Options::String help{"Positive absolute tolerance."};
+};
+struct RelativeTolerance {
+  using group = Solver;
+  using type = double;
+  static constexpr Options::String help{"Positive relative tolerance."};
+};
+struct MaxTrials {
+  using group = Solver;
+  using type = size_t;
+  static constexpr Options::String help{"Trial ceiling per member."};
+};
+struct MaxQueries {
+  using group = Solver;
+  using type = size_t;
+  static constexpr Options::String help{"Query ceiling per member."};
+};
+struct MaxRootWork {
+  using group = Solver;
+  using type = size_t;
+  static constexpr Options::String help{"Root work ceiling per member."};
+};
+struct Execution {
+  static constexpr Options::String help{"Physical frame Execution settings."};
+};
+struct Action {
+  using group = Execution;
+  using type = std::string;
+  static constexpr Options::String help{
+      "Validate, Synthetic, Replay or Render."};
+};
+struct Batch {
+  using group = Execution;
+  using type = size_t;
+  static constexpr Options::String help{"Members per action, 1 to 64."};
+};
+struct PlanningWorkers {
+  using group = Execution;
+  using type = size_t;
+  static constexpr Options::String help{
+      "Zero uses runtime, positive models eligible workers in Validate."};
+};
+struct ArchiveToken {
+  using type = size_t;
+  static constexpr Options::String help{
+      "Optional verified request token for replay only."};
+};
+struct Projection {
+  using type = std::string;
+  static constexpr Options::String help{"FullSphere only."};
+};
+using Base =
+    tmpl::list<Projection, Width, Height, Generation, DirectBudget, Side, Chunk,
+               Capacity, StencilPolicy, Seed, Shuffle, Mass, SpinZ, Epoch,
+               Position, Motion, TargetRadius, Lookback, EnergyLimit,
+               EscapeRadius, AbsoluteTolerance, RelativeTolerance, MaxTrials,
+               MaxQueries, MaxRootWork, Action, Batch, PlanningWorkers>;
+
+template <class... Legs>
+Config parse(const Options::Option& option) {
+  Options::Parser<tmpl::push_back<Base, ArchiveToken, Legs...>> p(
+      ScreenTiles::help);
+  auto copy = YAML::Clone(option.node());
+  // Default only execution details, never the live action or its budget.
+  if (copy["Execution"].IsMap() &&
+      !copy["Execution"]["PlanningWorkers"].IsDefined())
+    copy["Execution"]["PlanningWorkers"] = 0;
+  if (!copy["Shuffle"].IsDefined())
+    copy["Shuffle"] = 0;
+  if (!copy["Seed"].IsDefined())
+    copy["Seed"] = 113;
+  if (!copy["ArchiveToken"].IsDefined())
+    copy["ArchiveToken"] = 0;
+  p.parse(Options::Option{copy, option.context()});
+  auto get = [&p]<class Tag>(Tag) { return p.template get<Tag>(); };
+  if (get(Projection{}) != "FullSphere")
+    throw std::invalid_argument("Only FullSphere is supported");
+  Config c{};
+  c.width = get(Width{});
+  c.height = get(Height{});
+  c.side = get(Side{});
+  c.chunk = get(Chunk{});
+  c.generation = get(Generation{});
+  c.frames = 1;
+  c.capacity = get(Capacity{});
+  c.seed = get(Seed{});
+  c.shuffle = get(Shuffle{});
+  const auto n = ray_tracing::screen::C8{c.width, c.height, true, 0.}.size();
+  c.direct = screen_tiles::DirectBudget::parse(get(DirectBudget{}));
+  const auto stencil = get(StencilPolicy{});
+  if (stencil != "Regenerate" && stencil != "Retain")
+    throw std::invalid_argument("Unknown StencilPolicy");
+  c.policy = stencil == "Regenerate" ? screen_tiles::StencilPolicy::Regenerate
+                                     : screen_tiles::StencilPolicy::Retain;
+  auto& s = c.snapshot;
+  const auto action = get(Action{});
+  if (action == "Render")
+    s.operation = Operation::Render;
+  else if (action == "Replay")
+    s.operation = Operation::Replay;
+  else if (action == "Synthetic")
+    s.operation = Operation::Synthetic;
+  else if (action != "Validate")
+    throw std::invalid_argument("Unknown physical action");
+  c.mode = s.operation == Operation::Replay ? 5 : 6;
+  c.verify = s.operation != Operation::Validate;
+  s.archive_token = get(ArchiveToken{});
+  s.batch = get(Batch{});
+  s.planning_workers = get(PlanningWorkers{});
+  PhysicalFrame f{};
+  f.width = c.width;
+  f.height = c.height;
+  f.mass = get(Mass{});
+  f.spin = get(SpinZ{});
+  f.event.epoch = get(Epoch{});
+  f.event.position = get(Position{});
+  f.target = get(TargetRadius{});
+  f.duration = get(Lookback{});
+  f.energy = get(EnergyLimit{});
+  f.escape = get(EscapeRadius{});
+  f.absolute = get(AbsoluteTolerance{});
+  f.relative = get(RelativeTolerance{});
+  f.trials = get(MaxTrials{});
+  f.queries = get(MaxQueries{});
+  f.roots = get(MaxRootWork{});
+  const auto motion = get(Motion{});
+  if constexpr (sizeof...(Legs) == 4) {
+    f.event.four_velocity = get(FourVelocity{});
+    f.event.forward = get(Forward{});
+    f.event.up = get(Top{});
+    f.event.right = get(Right{});
+  } else {
+    std::array<double, 3> v{};
+    if constexpr (sizeof...(Legs) == 3)
+      v = get(Velocity{});
+    else if (motion == "Prograde" || motion == "Retrograde")
+      v = orbit_velocity(f, motion == "Prograde");
+    else if (motion != "Static")
+      throw std::invalid_argument(
+          "Unknown motion. Supply an evolved event as Tetrad");
+    orient(f, get(LookAt{}), get(Up{}), v);
+  }
+  c.frame = f.decision(c.direct.limit(n));
+  s.frame = std::make_shared<const PhysicalFrame>(f);
+  return c;
+}
+}  // namespace
+Config parse_physical(const Options::Option& option) {
+  const auto node = option.node()["Observer"]["Motion"];
+  if (node.Scalar() == "Tetrad")
+    return parse<FourVelocity, Forward, Top, Right>(option);
+  if (node.Scalar() == "Velocity")
+    return parse<LookAt, Up, Velocity>(option);
+  return parse<LookAt, Up>(option);
+}
+}  // namespace screen_tiles::OptionTags

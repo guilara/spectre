@@ -1,0 +1,194 @@
+// Distributed under the MIT License.
+// See LICENSE.txt for details.
+
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/PhysicalFrame.hpp"
+
+#include <bit>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <pup_stl.h>
+#include <stdexcept>
+#include <unistd.h>
+
+#include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/WrappedGr.hpp"
+#include "ParallelAlgorithms/RayTracer/DiffuseTile.hpp"
+#include "ParallelAlgorithms/RayTracer/EventDispatch.hpp"
+#include "ParallelAlgorithms/RayTracer/RaySources/Camera.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/AnalyticLaunch.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenProtocol.hpp"
+#include "ParallelAlgorithms/RayTracer/SharedSampling.hpp"
+#include "PointwiseFunctions/AnalyticSolutions/GeneralRelativity/KerrSchild.hpp"
+
+namespace screen_tiles {
+namespace {
+uint64_t combine(uint64_t h, uint64_t v) { return (h ^ v) * 1099511628211ULL; }
+void check_background(const PhysicalFrame& f) {
+  if (!(std::isfinite(f.mass) && f.mass > 0. && std::abs(f.spin) < 1.))
+    throw std::invalid_argument(
+        "Expected positive finite Kerr mass and |SpinZ| < 1");
+  const auto& x = f.event.position;
+  if (!(std::isfinite(std::hypot(x[0], x[1], x[2])) &&
+        (x[2] != 0. || std::hypot(x[0], x[1]) > std::abs(f.mass * f.spin))))
+    throw std::invalid_argument("Invalid position or singular Kerr disk");
+}
+}  // namespace
+uint64_t PhysicalFrame::trajectory() const {
+  // v1 fixes centered Kerr, Internal tangent derivatives and no restart.
+  uint64_t h = 0x4b6572725631ULL;
+  for (double x : {mass, spin, event.epoch, target, duration, energy, escape,
+                   absolute, relative})
+    h = combine(h, std::bit_cast<uint64_t>(x));
+  for (auto x : event.position)
+    h = combine(h, std::bit_cast<uint64_t>(x));
+  for (auto leg : {event.four_velocity, event.forward, event.up, event.right})
+    for (double x : leg)
+      h = combine(h, std::bit_cast<uint64_t>(x));
+  return combine(combine(combine(h, trials), queries), roots);
+}
+uint64_t PhysicalFrame::sampling() const {
+  return combine(combine(combine(trajectory(), width), height),
+                 width * height > (1UL << 24) ? 2 : 1);
+}
+uint64_t PhysicalFrame::decision(size_t count) const {
+  return combine(combine(sampling(), 0x414d5331ULL), count);
+}
+void PhysicalFrame::pup(PUP::er& p) {
+  p | event.epoch;
+  p | event.position;
+  p | event.four_velocity;
+  p | event.forward;
+  p | event.up;
+  p | event.right;
+  p | mass;
+  p | spin;
+  p | target;
+  p | duration;
+  p | energy;
+  p | escape;
+  p | absolute;
+  p | relative;
+  p | trials;
+  p | queries;
+  p | roots;
+  p | width;
+  p | height;
+}
+bool Snapshot::operator==(const Snapshot& other) const {
+  return archive_token == other.archive_token && operation == other.operation &&
+         batch == other.batch && planning_workers == other.planning_workers &&
+         (frame == other.frame ||
+          (frame && other.frame &&
+           frame->sampling() == other.frame->sampling()));
+}
+void Snapshot::pup(PUP::er& p) {
+  bool present = bool(frame);
+  p | present;
+  if (!present) {
+    frame.reset();
+    return;
+  }
+  PhysicalFrame value{};
+  if (!p.isUnpacking())
+    value = *frame;
+  p | value;
+  p | operation;
+  p | batch;
+  p | planning_workers;
+  p | archive_token;
+  if (p.isUnpacking())
+    frame = std::make_shared<const PhysicalFrame>(value);
+}
+std::array<double, 3> orbit_velocity(const PhysicalFrame& f, bool prograde) {
+  check_background(f);
+  const auto& x = f.event.position;
+  // Same constant-radius Kerr-Schild orbit as equatorial_orbit_velocity.
+  const double a = f.mass * f.spin;
+  const double r = std::sqrt(x[0] * x[0] + x[1] * x[1] - a * a);
+  const double s = (prograde == (f.spin >= 0.)) ? 1. : -1.;
+  if (x[2] != 0. || !std::isfinite(r) ||
+      !((r - 3 * f.mass) * std::sqrt(r) + 2 * s * a * std::sqrt(f.mass) > 0.))
+    throw std::invalid_argument("Expected timelike equatorial circular orbit");
+  const double w =
+      s * std::sqrt(f.mass) / (r * std::sqrt(r) + s * a * std::sqrt(f.mass));
+  return {-w * x[1], w * x[0], 0.};
+}
+void orient(PhysicalFrame& f, const std::array<double, 3>& focus,
+            const std::array<double, 3>& up,
+            const std::array<double, 3>& velocity) {
+  check_background(f);
+  using namespace ray_tracing;
+  WrappedGr<gr::Solutions::KerrSchild> bg{
+      gr::Solutions::KerrSchild{f.mass, {0., 0., f.spin}, {}}};
+  Camera camera(f.event.position, focus, up, SphericalProjection{{360., 180.}},
+                {f.width, f.height}, true, f.event.epoch, 0., 1, f.duration,
+                false, velocity);
+  bg.initialize(camera.time_bounds(0));
+  camera.initialize(0, bg);
+  f.event = camera.observer_state();
+}
+void validate_physical(const Config& c) {
+  const auto& f = *c.snapshot.frame;
+  check_background(f);
+  const auto n = ray_tracing::screen::C8{c.width, c.height, true, 0.}.size();
+  if ((c.snapshot.operation == Operation::Replay) !=
+          (c.snapshot.archive_token != 0) ||
+      f.width != c.width || f.height != c.height ||
+      c.direct.kind == DirectBudget::Kind::Legacy ||
+      c.frame != f.decision(c.direct.limit(n)) || !c.snapshot.batch ||
+      c.snapshot.batch > 64 ||
+      (c.snapshot.planning_workers &&
+       c.snapshot.operation != Operation::Validate) ||
+      c.snapshot.operation > Operation::Render ||
+      c.mode != (c.snapshot.operation == Operation::Replay ? 5UL : 6UL))
+    throw std::invalid_argument(
+        "Invalid physical frame identity, budget or execution");
+  for (double x : {f.target, f.duration, f.absolute, f.relative, f.energy})
+    if (!(std::isfinite(x) && x > 0.))
+      throw std::invalid_argument("Invalid positive solver setting");
+  const auto& x = f.event.position;
+  if (!(std::hypot(x[0], x[1], x[2]) < f.target && std::isfinite(f.escape) &&
+        f.escape >= 0. && f.event.epoch - f.duration < f.event.epoch &&
+        f.trials && f.queries && f.roots))
+    throw std::invalid_argument(
+        "Check target, lookback, escape and work limits");
+  ray_tracing::EventDispatch denied(false);
+  denied.start = -1.;
+  const auto cells = n / 8;
+  const auto edge = std::min(c.width - 1, c.side);
+  for (size_t id : {size_t{0}, edge, c.width - 1, cells - 1, cells,
+                    cells + 8 * edge, cells + n - 1}) {
+    auto data = initial_data(f, id);
+    for (double v : data)
+      if (!std::isfinite(v))
+        throw std::invalid_argument("Invalid launch");
+    std::printf("LAUNCH,%zu,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g\n", id, data[0],
+                data[1], data[11], data[12], data[13], data[14]);
+  }
+  if (denied.start != -1. || denied.end != 0.)
+    throw std::logic_error("Unexpected validation dispatch");
+}
+void check_outputs(const Config& c) {
+  namespace fs = std::filesystem;
+  const auto count =
+      ray_tracing::screen::diffuse::Partition(c.width, c.height, c.side)
+          .count();
+  const bool replay = c.snapshot.operation == Operation::Replay;
+  const auto bytes =
+      sizeof(double) * (152 * c.width * c.height +
+                        (replay ? 91 * (c.width * c.height +
+                                        c.direct.limit(8 * c.width * c.height))
+                                : 0));
+  if (access(".", W_OK) != 0 || fs::space(".").available < bytes)
+    throw std::runtime_error("Insufficient output space or permissions");
+  for (size_t t = 0; t < count; ++t) {
+    auto suffix = std::to_string(c.generation) + "_" + std::to_string(t);
+    for (auto path : {"tile_" + suffix, "baseline_" + suffix,
+                      "restored_" + std::to_string(t)})
+      if (fs::exists(fs::symlink_status(path)))
+        throw std::runtime_error("Output collision: " + path);
+    if (replay && !fs::is_regular_file("events_" + std::to_string(t)))
+      throw std::runtime_error("Missing replay input");
+  }
+}
+}  // namespace screen_tiles

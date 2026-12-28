@@ -143,20 +143,31 @@ void solve(const auto& plan, size_t id, size_t generation, size_t tile, int pe,
            Record& record, bool fail) {
   std::printf("REQUEST_SOLVE,%zu,%zu,%zu,%d\n", generation, tile, id, pe);
   record.begin();
-  const bool tangent = id < cells;
+  const auto population = [&]() {
+    if constexpr (requires { plan.population(); })
+      return plan.population();
+    else
+      return cells;
+  }();
+  const bool tangent = id < population;
   EventDispatch monitor(tangent);
   try {
     const double start = clock_seconds();
     const auto kind = tangent ? d::Kind::Center : d::Kind::Direct;
-    const size_t key = tangent ? id : id - cells;
-    const auto [point, sample] =
-        analytic_launch(plan.observer, plan.spin, kind, key);
+    const size_t key = tangent ? id : id - population;
+    const auto [point, sample] = [&]() {
+      if constexpr (requires { plan.snapshot; })
+        if (plan.snapshot.frame)
+          return analytic_launch(*plan.snapshot.frame, kind, key);
+      return analytic_launch(plan.observer, plan.spin, kind, key);
+    }();
     const auto terminal = d::direct_reply(key, sample);
     const auto& a = terminal.value;
     require(terminal.work.attempts == 1 && monitor.end > monitor.start &&
             (a.stop == PhotonStop::Source ||
              a.stop == PhotonStop::EnergyLimit ||
-             a.stop == PhotonStop::TimeLimit));
+             a.stop == PhotonStop::TimeLimit ||
+             a.stop == PhotonStop::EscapeRadius));
     auto fields = result_fields(sample, terminal, tangent);
     if (fail)
       throw std::runtime_error("Injected sparse failure before commit");
@@ -181,6 +192,21 @@ void solve(const auto& plan, size_t id, size_t generation, size_t tile, int pe,
 }  // namespace
 void solve_member(const FramePlan& plan, size_t id, size_t generation,
                   size_t tile, int pe, Record& record) {
+  if (plan.snapshot.frame) {
+    if (plan.snapshot.operation == Operation::Synthetic) {
+      const auto data = initial_data(*plan.snapshot.frame, id);
+      std::vector<double> fields{0., 0., data[2], data[3], data[4]};
+      if (id < plan.population()) {
+        fields.insert(fields.end(), data.begin() + 2, data.begin() + 11);
+        fields.insert(fields.end(), data.begin() + 5, data.begin() + 11);
+        fields.push_back(0.);
+      }
+      record.begin();
+      record.commit(std::move(fields), {0, 1, 0});
+      return;
+    }
+    require(plan.snapshot.operation == Operation::Render);
+  }
   solve(plan, id, generation, tile, pe, record, false);
 }
 void serial_probe(size_t frame) {

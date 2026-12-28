@@ -2,6 +2,7 @@
 // See LICENSE.txt for details.
 
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/AnalyticLaunch.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/PhysicalFrame.hpp"
 
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/WrappedGr.hpp"
 #include "ParallelAlgorithms/RayTracer/EventTrace.hpp"
@@ -11,28 +12,71 @@
 namespace screen_tiles {
 Launch analytic_launch(const ray_tracing::ObserverState& observer, double spin,
                        ray_tracing::screen::diffuse::Kind kind, size_t key) {
-  using namespace ray_tracing;
-  namespace d = ray_tracing::screen::diffuse;
-  const auto point = d::event_pixel({256, 128, "", ""}, kind, key);
-  const bool tangent = kind == d::Kind::Center;
-  WrappedGr<gr::Solutions::KerrSchild> background{
-      gr::Solutions::KerrSchild{1., {0., 0., spin}, {}}};
-  auto camera = Camera::from_observer(
-      observer, SphericalProjection{{360., 180.}}, {256, 128}, true, 220.);
-  background.initialize(camera.time_bounds(0));
-  camera.initialize(0, background);
+  PhysicalFrame f{};
+  f.event = observer;
+  f.spin = spin;
+  return analytic_launch(f, kind, key);
+}
+namespace {
+using namespace ray_tracing;
+namespace d = ray_tracing::screen::diffuse;
+struct Prepared {
+  screen::Point point;
+  WrappedGr<gr::Solutions::KerrSchild> background;
+  Camera camera;
+  Prepared(const PhysicalFrame& f, d::Kind kind, size_t key)
+      : point(d::event_pixel({f.width, f.height, "", ""}, kind, key)),
+        background(gr::Solutions::KerrSchild{f.mass, {0., 0., f.spin}, {}}),
+        camera(Camera::from_observer(f.event, SphericalProjection{{360., 180.}},
+                                     {f.width, f.height}, true, f.duration)) {
+    background.initialize(camera.time_bounds(0));
+    camera.initialize(0, background);
+  }
+};
+}  // namespace
+std::array<double, 21> initial_data(const PhysicalFrame& f, size_t id) {
+  const auto n = f.width * f.height;
+  const bool center = id < n;
+  Prepared p(f, center ? d::Kind::Center : d::Kind::Direct,
+             center ? id : id - n);
+  const auto s = p.camera.screen_direction(p.point);
+  if (s.degenerate_pole)
+    throw std::invalid_argument("Degenerate launch pole");
+  const auto momentum = p.camera.launch_momentum(s.direction);
+  std::array<double, 21> data{p.point[0], p.point[1]};
+  data[11] = p.camera.launch_energy(s.direction);
+  for (size_t i = 0; i < 3; ++i) {
+    data[2 + i] = s.direction[i];
+    data[12 + i] = momentum.get(i);
+  }
+  for (size_t a = 0; a < 2; ++a) {
+    auto variation = p.camera.launch_variation(s.direction, s.tangents[a]);
+    for (size_t i = 0; i < 3; ++i) {
+      data[5 + 3 * a + i] = s.tangents[a][i];
+      data[15 + 3 * a + i] = variation.get(i);
+    }
+  }
+  return data;
+}
+Launch analytic_launch(const PhysicalFrame& f, d::Kind kind, size_t key) {
+  Prepared p(f, kind, key);
   TraceOptions t{};
-  t.abs_tol = t.rel_tol = 1.e-9;
+  t.abs_tol = f.absolute;
+  t.rel_tol = f.relative;
+  t.max_redshift = f.energy;
+  if (f.escape > 0.)
+    t.escape_radius = f.escape;
   t.solver.backend = RayBackend::CompactKerr;
   t.solver.beam_method = KerrBeamMethod::Internal;
   EventPolicy policy{};
-  policy.method = tangent ? EventMethod::Tangent : EventMethod::Ray;
-  policy.max_trials = 12000;
-  policy.max_queries = 90000;
-  policy.max_root_work = 150000;
+  policy.method =
+      kind == d::Kind::Center ? EventMethod::Tangent : EventMethod::Ray;
+  policy.max_trials = f.trials;
+  policy.max_queries = f.queries;
+  policy.max_root_work = f.roots;
   policy.restart_center = false;
-
-  return {point, trace_event_sample(background, camera, point, t,
-                                    LightBeamOptions{100., 100.}, policy)};
+  return {p.point,
+          trace_event_sample(p.background, p.camera, p.point, t,
+                             LightBeamOptions{f.target, f.target}, policy)};
 }
 }  // namespace screen_tiles

@@ -12,10 +12,12 @@
 #include "Utilities/TMPL.hpp"
 
 namespace screen_tiles::OptionTags {
+Config parse_physical(const Options::Option& option);
 struct ScreenTiles {
   using type = Config;
   static constexpr Options::String help{
-      "Width and Height set sampling. Mode selects synthetic corrections "
+      "Use PhysicalFrame for a resolved full sphere or legacy options. Width "
+      "and Height set sampling. Mode selects synthetic corrections "
       "or analytic probes. Seed affects placement only. Chunk limits "
       "message records. The probe file sets solve batches. Verify and Fault "
       "control diagnostics. Optional StencilPolicy is Retain (default) or "
@@ -120,6 +122,12 @@ struct create_from_yaml<screen_tiles::Config> {
     // a private copy, retaining duplicate and unknown key diagnostics.
     using namespace screen_tiles;
     auto node = YAML::Clone(option.node());
+    if (node.IsMap() && node["PhysicalFrame"].IsDefined()) {
+      if (node.size() != 1)
+        PARSE_ERROR(option.context(), "PhysicalFrame excludes legacy settings");
+      return screen_tiles::OptionTags::parse_physical(
+          Option{node["PhysicalFrame"], option.context()});
+    }
     if (node.IsMap() && !node["StencilPolicy"].IsDefined())
       node["StencilPolicy"] = "Retain";
     if (node.IsMap() && !node["DirectBudget"].IsDefined())

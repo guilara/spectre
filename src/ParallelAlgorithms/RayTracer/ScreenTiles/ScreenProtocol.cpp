@@ -98,10 +98,13 @@ Terminal decode(const double* v) {
           static_cast<PhotonStop>(static_cast<int>(v[1])),
           {v[2], v[3], v[4]}};
 }
-Center unpack(const double* v) {
+Center unpack(const double* v, bool physical) {
   auto vec = [&](size_t i) { return Vector{v[i], v[i + 1], v[i + 2]}; };
   check(v[20] == static_cast<double>(DerivativeReason::Valid) ||
-        v[20] == static_cast<double>(DerivativeReason::Missing));
+        v[20] == static_cast<double>(DerivativeReason::Missing) ||
+        (physical && v[20] >= 0 &&
+         v[20] <= static_cast<double>(DerivativeReason::Ambiguous) &&
+         v[20] == std::floor(v[20])));
   return {decode(v),
           vec(5),
           {vec(8), vec(11)},
@@ -200,6 +203,7 @@ void Config::pup(PUP::er& p) {
   p | direct.kind;
   p | direct.value;
   p | direct.denominator;
+  p | snapshot;
 }
 void Totals::pup(PUP::er& p) {
   p | pixels;
@@ -253,7 +257,9 @@ void Message::pup(PUP::er& p) {
     size_t n = decisions.size();
     p | n;
     if (kind == Kind::Install) {
-      check(config.mode >= 4 && config.width == 256 && config.height == 128 &&
+      check(config.mode >= 4 &&
+            (config.snapshot.frame ||
+             (config.width == 256 && config.height == 128)) &&
             config.side <= 128 &&
             n == OwnerMask::payload_size(
                      Partition(config.width, config.height, config.side),
@@ -297,6 +303,12 @@ void Controller::pup(PUP::er& p) {
 }
 size_t Config::validate(size_t workers, bool distributed,
                         size_t reserved) const {
+  if (snapshot.frame) {
+    check(distributed && frames == 1 && !fault && shuffle <= 2 && !reverse &&
+              verify == (snapshot.operation != Operation::Validate),
+          "Invalid physical execution plan");
+    validate_physical(*this);
+  }
   check(workers >= 1 && reserved < workers && width >= 4 && width % 2 == 0 &&
             height >= 2 && side > 0 &&
             (side <= 64 || (mode >= 5 && side == 128)) && frame && generation &&
@@ -304,7 +316,7 @@ size_t Config::validate(size_t workers, bool distributed,
             generation <= std::numeric_limits<size_t>::max() - frames &&
             (shuffle <= 1 || (mode >= 5 && shuffle <= 3)) && reverse <= 1 &&
             chunk && chunk <= 512 &&
-            (mode <= 2 ||
+            (snapshot.frame || mode <= 2 ||
              ((mode == 4 || mode == 5 || mode == 6) && width == 256 &&
               height == 128 &&
               (side == 64 ||
@@ -338,6 +350,8 @@ Ids Config::placement(size_t workers, const Ids& excluded) const {
     if (std::find(excluded.begin(), excluded.end(), i) == excluded.end())
       eligible.push_back(i);
   check(eligible.size() == workers - excluded.size());
+  if (snapshot.frame && snapshot.operation == Operation::Validate)
+    return {eligible.front()};
   Ids owners(Partition(width, height, side).count());
   for (size_t i = 0; i < owners.size(); ++i)
     owners[i] = eligible[i % eligible.size()];
@@ -357,12 +371,16 @@ Ids Config::placement(size_t workers, const Ids& excluded) const {
 namespace {
 // Only a controller-issued Install or first Select follows the global
 // Render barrier. A locally parked tile may still owe both kinds of data.
-void retire_centers(TileState& state) {
+void retire_centers(TileState& state, size_t tile) {
   auto& frame = *state.live;
+  const auto rect =
+      Partition(frame.plan.width(), frame.plan.height(), frame.plan.side)
+          .rectangle(tile);
   check(!frame.completed_centers && frame.pending.empty() &&
-        frame.records.size() == frame.plan.side * frame.plan.side);
+        frame.records.size() == rect.width * rect.height);
   for (const auto& [id, record] : frame.records)
-    check(id < 256 * 128 && record.state == Record::State::Complete &&
+    check(id < frame.plan.population() &&
+          record.state == Record::State::Complete &&
           record.fields.size() == 21);
   frame.completed_centers = frame.records.size();
   frame.records.clear();
@@ -592,7 +610,8 @@ struct Workspace {
   }
   void forward(const TileState& state) {
     auto center = [&](size_t p) {
-      return unpack(values.data() + 21 * index_of(keys, p));
+      return unpack(values.data() + 21 * index_of(keys, p),
+                    state.live && state.live->plan.snapshot.frame);
     };
     std::vector<A> classes;
     auto& qids = geometry().keys();
@@ -890,7 +909,7 @@ Histogram TileState::contribute(const Config& c, size_t tile, const Round& r) {
                         : work->digit));
   auto h = scan(r, work->layout, tile, work->scores, live->mask);
   if (work->digit == 0)
-    retire_centers(*this);
+    retire_centers(*this, tile);
   ++work->digit;
   if (work->digit == 1 || live->mask)
     sample(*this, tile, live->mask ? "validated" : "radix");
@@ -969,7 +988,7 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
       OwnerMask local(l, tile, std::move(msg.decisions));
       check(local.count() == msg.count &&
             local.checksum(c.frame, generation) == msg.checksum);
-      retire_centers(*this);
+      retire_centers(*this, tile);
       live->mask.emplace(std::move(local));
       next = Kind::Rays;
       Message ack{c,
@@ -1013,13 +1032,22 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
                 a.pending.size() <= a.plan.count);
         auto [it, inserted] = a.records.try_emplace(id);
         check(inserted);
-        if (c.mode == 5) {
+        if (c.snapshot.frame)
+          check(c.snapshot.operation != Operation::Validate &&
+                c.snapshot == a.plan.snapshot);
+        if (c.mode == 5 || (c.snapshot.frame &&
+                            c.snapshot.operation == Operation::Synthetic)) {
           // Consume the thread-local allowance before invoking the diagnostic.
           // Both nested monitors and a direct integrator entry then fail.
           EventDispatch denied(false);
           denied.start = -1.;
-          check(provider.replay != nullptr);
-          provider.replay(a.replay, tile, id, it->second);
+          if (c.mode != 5)
+            provider.solve(a.plan, id, generation, tile, pe, it->second);
+          else {
+            check(provider.replay != nullptr);
+            provider.replay(a.replay, tile, id, it->second,
+                            c.snapshot.frame ? &a.plan : nullptr);
+          }
           check(denied.start == -1. && denied.end == 0.);
         } else
           provider.solve(a.plan, id, generation, tile, pe, it->second);
@@ -1261,18 +1289,38 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
 }
 std::vector<Message> Controller::begin(const Config& c, size_t workers,
                                        size_t tiles, const Ids& reserved) {
+  if (c.snapshot.frame) {
+    const auto& s = c.snapshot;
+    const auto& f = *s.frame;
+    const auto actual = c.validate(workers, true, reserved.size());
+    std::printf("PHYSICAL,1,%lu,%lu,%lu,%zu,%zu,%zu\n", f.trajectory(),
+                f.sampling(), c.frame, c.width * c.height,
+                c.direct.limit(8 * c.width * c.height), actual);
+    if (s.operation == Operation::Validate) {
+      check(tiles == 1 && owners.empty());
+      const auto planned =
+          s.planning_workers ? c.validate(s.planning_workers, true) : actual;
+      std::printf("VALIDATED,%zu,%zu,%zu,%zu,%zu\n", c.width, c.height, planned,
+                  c.width * c.height > (1UL << 24) ? 2UL : 1UL,
+                  c.width * c.height <= 196608 ? 1UL : 0UL);
+      return {};
+    }
+    check_outputs(c);
+  }
   check(tiles == Partition(c.width, c.height, c.side).count() &&
         owners.empty());
   const auto plan = c.mode >= 4 ? FramePlan::read(c) : FramePlan{};
   auto budget = c.validate(workers, plan.distributed, reserved.size());
   if (c.mode >= 4) {
-    std::printf("BUDGET,C8-r0-v1,%s,%zu,%zu,%zu,%zu,%s\n",
+    std::printf("BUDGET,C8-r0-v%zu,%s,%zu,%zu,%zu,%zu,%s\n",
+                c.width * c.height > (1UL << 24) ? 2UL : 1UL,
                 c.direct.kind == DirectBudget::Kind::Legacy     ? "Legacy"
                 : c.direct.kind == DirectBudget::Kind::Absolute ? "Absolute"
                                                                 : "Fraction",
                 c.direct.value, c.direct.denominator,
                 c.direct.limit(8 * c.width * c.height), plan.count,
-                plan.expected      ? "Radix1"
+                c.snapshot.frame   ? "PhysicalFrame"
+                : plan.expected    ? "Radix1"
                 : plan.distributed ? "Replay"
                                    : "Legacy");
   }

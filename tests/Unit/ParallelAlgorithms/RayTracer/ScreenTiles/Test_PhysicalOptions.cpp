@@ -1,0 +1,70 @@
+// Distributed under the MIT License.
+// See LICENSE.txt for details.
+
+#include "Framework/TestingFramework.hpp"
+
+#include <string>
+#include "Options/ParseOptions.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/OptionTags.hpp"
+
+SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.PhysicalOptions",
+                  "[Unit][Parallel]") {
+  using namespace screen_tiles;
+  const std::string input = R"(ScreenTiles:
+  PhysicalFrame:
+    Projection: FullSphere
+    Width: 18
+    Height: 9
+    Generation: 5
+    DirectBudget: CountV1 Fraction 1 10
+    Side: 8
+    Chunk: 128
+    Capacity: 536870912
+    StencilPolicy: Regenerate
+    Seed: 5
+    Shuffle: 0
+    Background: {Mass: 2, SpinZ: 0.5}
+    Observer:
+      Epoch: 1
+      Position: [10, 0, 0]
+      Motion: Velocity
+      Velocity: [0, 0.1, 0]
+      LookAt: [0, 0, 0]
+      Up: [0, 0, 1]
+    Solver:
+      TargetRadius: 100
+      Lookback: 220
+      EnergyLimit: 5
+      EscapeRadius: 120
+      AbsoluteTolerance: 1.e-9
+      RelativeTolerance: 1.e-9
+      MaxTrials: 12000
+      MaxQueries: 90000
+      MaxRootWork: 150000
+    Execution: {Action: Validate, Batch: 4, PlanningWorkers: 2}
+)";
+  auto parse = [](const std::string& text) {
+    Options::Parser<tmpl::list<OptionTags::ScreenTiles>> p{"Test"};
+    p.parse(text);
+    return p.get<OptionTags::ScreenTiles>();
+  };
+  auto defaults = input;
+  for (const std::string key :
+       {"    Shuffle: 0\n", "    Seed: 5\n", ", PlanningWorkers: 2"})
+    defaults.erase(defaults.find(key), key.size());
+  const auto basic = parse(defaults);
+  CHECK(basic.snapshot.planning_workers == 0);
+  CHECK(basic.shuffle == 0);
+  auto c = parse(input);
+  CHECK(basic.frame == c.frame);
+  REQUIRE(c.snapshot.frame);
+  CHECK(c.snapshot.frame->mass == 2.);
+  CHECK(c.snapshot.frame->event.epoch == 1.);
+  CHECK(c.snapshot.frame->escape == 120.);
+  CHECK(c.direct.limit(18 * 9 * 8) == 129);
+  CHECK(c.placement(1, {}).size() == 1);
+  CHECK_THROWS_WITH(parse(input + "  Mode: 5\n"),
+                    Catch::Matchers::ContainsSubstring("excludes legacy"));
+  CHECK_THROWS_WITH(parse(input + "    Width: 4\n"),
+                    Catch::Matchers::ContainsSubstring("Width"));
+}

@@ -21,7 +21,7 @@
 
 namespace {
 using namespace screen_tiles;
-constexpr Config config{8, 4, 2, 17, 1, 2, 113, 1, 2, 1, 100000000, 1, 0, 0};
+const Config config{8, 4, 2, 17, 1, 2, 113, 1, 2, 1, 100000000, 1, 0, 0};
 struct State : db::SimpleTag {
   using type = TileState;
 };

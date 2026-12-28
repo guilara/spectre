@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/DirectBudget.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/PhysicalFrame.hpp"
 
 namespace ray_tracing::screen::diffuse {
 class Partition;
@@ -29,6 +30,7 @@ struct Config {
       reverse, capacity, mode, verify, fault;
   StencilPolicy policy = StencilPolicy::Retain;
   DirectBudget direct{};
+  Snapshot snapshot{};
   void pup(PUP::er& p);
   bool operator==(const Config&) const = default;
   size_t validate(size_t workers, bool distributed = false,
@@ -109,7 +111,8 @@ struct Provider {
   Message (&probe)(TileState&, const Config&, size_t, int, int, Message);
   FrameSink& finish;
   void (&solve)(const FramePlan&, size_t, size_t, size_t, int, Record&);
-  void (*replay)(std::shared_ptr<Replay>&, size_t, size_t, Record&) = nullptr;
+  void (*replay)(std::shared_ptr<Replay>&, size_t, size_t, Record&,
+                 const FramePlan*) = nullptr;
 };
 struct Workspace;
 struct Probe;

@@ -1079,7 +1079,8 @@ export MKL_NUM_THREADS=1 OMP_PROC_BIND=false
   --input-file "$S/tests/InputFiles/RayTracing/ScreenTiles.yaml"
 ~~~
 
-Use `ScreenTiles --help` for the group summary. Keep the 14 required
+Use `ScreenTiles --help` for the group summary. For a single physical
+event see “One physical panorama” below. For legacy modes keep the 14 required
 settings and optional `StencilPolicy` and `DirectBudget` under the
 single `ScreenTiles` group. Keep
 `ResourceInfo` at the document root. The
@@ -1559,3 +1560,170 @@ The plan charges 384 bytes per authorized ordinary record across all
 owners. Candidate-sized lights, masks, ledgers and active work remain
 independent of this cap. Lowering it cannot reduce the render stage.
 Capacity failures never shorten a prefix automatically.
+
+### One physical panorama
+
+Use `PhysicalFrame` as the only key under `ScreenTiles`. Keep
+`ResourceInfo` at root. The three complete inputs below run without
+a request file. Each uses `Action: Validate`. From a fresh directory
+with absolute source and build paths, try all three.
+
+~~~sh
+export OMP_NUM_THREADS=1 OMP_MAX_ACTIVE_LEVELS=1 OPENBLAS_NUM_THREADS=1
+export MKL_NUM_THREADS=1 OMP_PROC_BIND=false
+for view in Static Orbit Infall; do
+  "$B/bin/charmrun" ++local +p1 "$B/bin/ScreenTiles" \
+    --input-file "$S/tests/InputFiles/RayTracing/Screen${view}.yaml"
+done
+~~~
+
+* [Static Schwarzschild](../../tests/InputFiles/RayTracing/ScreenStatic.yaml)
+  points slightly off center. Change `LookAt` to aim the camera.
+* [Prograde Kerr](../../tests/InputFiles/RayTracing/ScreenOrbit.yaml)
+  uses the instantaneous circular equatorial velocity at the given
+  Cartesian position. Retrograde reverses the orbital sense.
+* [Schwarzschild infall](../../tests/InputFiles/RayTracing/ScreenInfall.yaml)
+  supplies the radial unit-energy infaller at the horizon. Keep all
+  digits when supplying an event from a transported trajectory.
+
+A complete static validation input follows.
+
+~~~yaml
+
+Executable: ScreenTiles
+Testing:
+  Check: parse;execute
+---
+ScreenTiles:
+  PhysicalFrame:
+    Projection: FullSphere
+    Width: 34
+    Height: 19
+    Generation: 1
+    DirectBudget: CountV1 Fraction 1 10
+    Side: 16
+    Chunk: 512
+    Capacity: 2147483648
+    StencilPolicy: Regenerate
+    Seed: 113
+    Shuffle: 0
+    Background:
+      Mass: 1
+      SpinZ: 0
+    Observer:
+      Epoch: 0
+      Position: [10, 0, 0]
+      Motion: Static
+      LookAt: [0, 1, 0]
+      Up: [0, 0, 1]
+    Solver:
+      TargetRadius: 100
+      Lookback: 220
+      EnergyLimit: 5
+      EscapeRadius: 0
+      AbsoluteTolerance: 1.e-9
+      RelativeTolerance: 1.e-9
+      MaxTrials: 12000
+      MaxQueries: 90000
+      MaxRootWork: 150000
+    Execution:
+      Action: Validate
+      Batch: 16
+      PlanningWorkers: 0
+ResourceInfo:
+  AvoidGlobalProc0: false
+  Singletons: Auto
+~~~
+
+Use geometric units with G = c = 1. Coordinates, time, mass and radii
+share the same length unit. The Kerr–Schild hole is centered at rest.
+`SpinZ` is signed Jz/M² with absolute value below one. The backend uses
+a = M SpinZ. Inputs are never divided by mass. `Epoch` is Cartesian
+Kerr–Schild coordinate time at camera frame zero. `Generation` is a
+positive message and output identifier for one exposure.
+
+For instantaneous motion replace the Observer group with e.g.
+
+~~~yaml
+    Observer:
+      Epoch: 0
+      Position: [10, 0, 0]
+      Motion: Velocity
+      Velocity: [0, 0.1, 0]
+      LookAt: [0, 0, 0]
+      Up: [0, 0, 1]
+~~~
+
+Velocity is dx/dt. Static uses zero coordinate velocity and requires a
+timelike stationary worldline. Prograde follows the sign of the spin
+(positive for zero spin). Both circular choices require z = 0 and
+a timelike orbit with r² = x² + y² − a². Stability is not required.
+Camera projects the coordinate displacement to the target and the up
+reference into the local rest space. Up determines roll. To supply
+free fall or a transported orientation, use an already resolved event.
+
+~~~yaml
+    Observer:
+      Epoch: 0
+      Position: [2, 0, 0]
+      Motion: Tetrad
+      FourVelocity: [1.5, -1, 0, 0]
+      Forward: [0.5, -1, 0, 0]
+      Top: [0, 0, 0, 1]
+      Right: [0, 0, 1, 0]
+~~~
+
+This example assumes mass one and zero spin. All four contravariant
+legs use (t,x,y,z). The first is future unit timelike. Forward, Top,
+Right form a positive orthonormal triad. The camera checks the local
+metric without changing supplied legs. This interface never evolves
+a worldline. Supply each event separately.
+
+FullSphere uses 360 by 180 degrees even at 4:3. Center looks forward,
+columns increase rightward and rows downward. Each p = yW + x gets
+one tangent center. C8 node q = 8p + slot uses the edge coordinate
+minus half a pixel on each axis. Longitude wraps and polar reflection
+shifts longitude by half a turn. C8-r0-v2 extends the address range
+above 2²⁴ pixels. Physical records use p and WH + q. CountV1 selects
+exactly the specified prefix of the distributed AM-Sigma order.
+Absolute zero still authorizes every center in a live render.
+
+CompactKerr uses internal analytic tangent derivatives. The target is
+a coordinate sphere enclosing the observer and its radius sets the
+beam length scale. Lookback bounds past coordinate time. EnergyLimit
+bounds log(E/E_camera_launch) using Eulerian energy along the ray.
+EscapeRadius zero disables the optional outward stop. First events
+retain the existing chronological rules. A cutoff can leave light
+incomplete. Preview assigns zero to that weight without renormalizing.
+Tolerances control adaptive error. Trials, metric queries and root
+work are separate positive per-member limits. There is no center
+restart, retry or global query scheduler.
+
+|Action|Behavior|
+|---|---|
+|Validate|Check event, sample launches and admission on one control tile|
+|Synthetic|Exercise all stages with injected unit-sphere answers|
+|Replay|Restore historical Radix1 records under denied dispatch|
+|Render|Authorize live tangent centers and selected ordinary launches|
+
+Only Render authorizes integration. Live qualification is pending.
+For Validate, `PlanningWorkers` above zero additionally models that
+many eligible PEs. Otherwise omit it or set it to zero. VALIDATED
+prints width, height, planned bytes, C8 version and whether tile
+output fits the 196608-pixel limit. Larger inputs support planning
+only. Capacity is aggregate renderer bytes. Shuffle defaults to 0
+(cyclic) with seed 113. Use 1 for a seeded permutation or 2 for
+blocks. Admission accounts for excluded PEs.
+Use an empty writable working directory per execution. Existing
+baseline and final tile files are protected against name collisions
+at preflight. Do not share an output directory with concurrent jobs.
+
+PHYSICAL prints descriptor version, trajectory, sampling and decision
+digests, center and direct counts and actual admission bytes. These
+consistency checks provide no authentication. Execution placement,
+batch and stencil storage do not change the physical sample identity.
+Only the diagnostic Replay action requires a matching `ArchiveToken`,
+historical ScreenRequests.txt and owner-local events files. Keep the
+original generation, batch, 256 × 128 layout, exact pose, numerical
+settings, selection count and digest vetoes. Use the historical modes
+for older requests and sparse probes.

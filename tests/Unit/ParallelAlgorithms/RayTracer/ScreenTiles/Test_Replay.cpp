@@ -27,11 +27,13 @@ ReplayRow event(size_t key) {
   r[60] = 1.;
   return r;
 }
-void mock(std::shared_ptr<Replay>&, size_t, size_t id, Record& r) {
+void mock(std::shared_ptr<Replay>&, size_t, size_t id, Record& r,
+          const FramePlan*) {
   CHECK_THROWS_AS(ray_tracing::EventDispatch(false), std::logic_error);
   restore_member(event(id), id, r);
 }
-void fail(std::shared_ptr<Replay>&, size_t, size_t id, Record& r) {
+void fail(std::shared_ptr<Replay>&, size_t, size_t id, Record& r,
+          const FramePlan*) {
   if (id == 2)
     throw std::runtime_error("Injected replay failure");
   restore_member(event(id), id, r);

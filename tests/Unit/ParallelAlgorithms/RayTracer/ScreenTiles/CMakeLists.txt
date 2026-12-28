@@ -3,6 +3,8 @@
 
 set(LIBRARY_SOURCES
   Test_Admission.cpp
+  Test_PhysicalFrame.cpp
+  Test_PhysicalOptions.cpp
   Test_DirectBudget.cpp
   Test_AnalyticLaunch.cpp
   Test_LiveFrame.cpp

@@ -1,0 +1,92 @@
+# Distributed under the MIT License.
+# See LICENSE.txt for details.
+
+# Select the ray tracing executable.
+Executable: ScreenTiles
+# Run only the solver-free configuration.
+Testing:
+  # Check both option parsing and validation.
+  Check: parse;execute
+---
+# Configure one screen.
+ScreenTiles:
+  # Resolve one event without a request file.
+  PhysicalFrame:
+    # Cover all longitudes and latitudes.
+    Projection: FullSphere
+    # Use an even number of columns.
+    Width: 34
+    # Set the number of latitude rows.
+    Height: 19
+    # Use a positive unique output generation.
+    Generation: 1
+    # Select exactly floor(8 times the pixel count divided by 10).
+    DirectBudget: CountV1 Fraction 1 10
+    # Allow partial tiles on both axes.
+    Side: 16
+    # Limit each message to this many records.
+    Chunk: 512
+    # Admit at most this many renderer bytes.
+    Capacity: 2147483648
+    # Rebuild filter taps before correction.
+    StencilPolicy: Regenerate
+    # Use a fixed placement seed.
+    Seed: 113
+    # Assign tiles cyclically.
+    Shuffle: 0
+    # Specify background settings.
+    Background:
+      # Positive mass in geometric units.
+      Mass: 1
+      # Signed dimensionless spin along z.
+      SpinZ: 0
+    # Specify observer settings.
+    Observer:
+      # Coordinate time.
+      Epoch: 0
+      # Cartesian Kerr-Schild event.
+      Position: [2, 0, 0]
+      # Static, Velocity, Prograde, Retrograde or Tetrad.
+      Motion: Tetrad
+      # Future unit timelike leg.
+      FourVelocity: [1.5, -1, 0, 0]
+      # Spatial view leg.
+      Forward: [0.5, -1, 0, 0]
+      # Spatial up leg.
+      Top: [0, 0, 0, 1]
+      # Spatial right leg.
+      Right: [0, 0, 1, 0]
+    # Specify solver settings.
+    Solver:
+      # Coordinate radius of source sphere.
+      TargetRadius: 100
+      # Positive coordinate integration time.
+      Lookback: 220
+      # Logarithmic launch-relative energy threshold.
+      EnergyLimit: 5
+      # Optional outward cutoff, zero disables.
+      EscapeRadius: 0
+      # Positive absolute tolerance.
+      AbsoluteTolerance: 1.e-9
+      # Positive relative tolerance.
+      RelativeTolerance: 1.e-9
+      # Trial ceiling per member.
+      MaxTrials: 12000
+      # Query ceiling per member.
+      MaxQueries: 90000
+      # Root work ceiling per member.
+      MaxRootWork: 150000
+    # Specify execution settings.
+    Execution:
+      # Validate, Synthetic, Replay or Render.
+      Action: Validate
+      # Members per action, 1 to 64.
+      Batch: 16
+      # Zero uses runtime, positive models eligible workers in Validate.
+      PlanningWorkers: 0
+# Configure runtime exclusions.
+ResourceInfo:
+  # Allow array work on PE zero.
+  AvoidGlobalProc0: false
+  # Let the runtime place singletons.
+  Singletons: Auto

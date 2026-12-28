@@ -31,6 +31,12 @@ struct FramePlan {
   uint64_t order{}, prefix{}, mask{}, scores{};
   bool distributed = false;
   std::optional<std::array<uint64_t, 2>> expected{};
+  Snapshot snapshot{};
+  size_t width() const { return snapshot.frame ? snapshot.frame->width : 256; }
+  size_t height() const {
+    return snapshot.frame ? snapshot.frame->height : 128;
+  }
+  size_t population() const { return width() * height(); }
   static FramePlan parse(const Config& c, const std::string& text);
   static FramePlan read(const Config& c);
 };

@@ -110,12 +110,38 @@ FramePlan FramePlan::parse(const Config& c, const std::string& text) {
   return result;
 }
 FramePlan FramePlan::read(const Config& c) {
+  if (c.snapshot.frame && c.snapshot.operation != Operation::Replay) {
+    FramePlan result{};
+    result.snapshot = c.snapshot;
+    result.observer = c.snapshot.frame->event;
+    result.spin = c.snapshot.frame->spin;
+    result.budget = c.direct;
+    result.side = c.side;
+    result.batch = c.snapshot.batch;
+    result.distributed = true;
+    result.count = c.direct.limit(8 * result.population());
+    require(c.frame == c.snapshot.frame->decision(result.count));
+    return result;
+  }
   std::ifstream in("ScreenRequests.txt");
   std::string text(4096, ' ');
   in.read(text.data(), 4096);
   require(in.eof());
   text.resize(static_cast<size_t>(in.gcount()));
-  return parse(c, text);
+  if (!c.snapshot.frame)
+    return parse(c, text);
+  auto archive = c;
+  archive.frame = c.snapshot.archive_token;
+  archive.snapshot = {};
+  auto plan = parse(archive, text);
+  PhysicalFrame old{};
+  old.event = plan.observer;
+  old.spin = plan.spin;
+  require(plan.expected && !plan.pilot && plan.batch == c.snapshot.batch &&
+          plan.count == c.direct.limit(8 * cells) &&
+          old.sampling() == c.snapshot.frame->sampling());
+  plan.snapshot = c.snapshot;
+  return plan;
 }
 bool LiveFrame::selected(size_t q) const {
   require(mask.has_value());
@@ -125,7 +151,8 @@ void LiveFrame::authorize(const Message& msg, size_t tile) {
   require(msg.config.direct == plan.budget);
   require(pending.empty() && cursor == 0 && msg.data.empty() &&
           msg.ordinal == 0 && msg.source == 0);
-  const d::Partition layout(256, 128, plan.side);
+  const d::Partition layout(plan.width(), plan.height(), plan.side);
+  const auto rect = layout.rectangle(tile);
   if (msg.kind == Kind::Centers) {
     require(msg.ids.empty() && !msg.count && records.empty() &&
             !completed_centers);
@@ -145,21 +172,21 @@ void LiveFrame::authorize(const Message& msg, size_t tile) {
     }
   } else {
     require(msg.kind == Kind::Rays &&
-            completed_centers == plan.side * plan.side && records.empty() &&
+            completed_centers == rect.width * rect.height && records.empty() &&
             mask && msg.ids.empty() && msg.decisions.empty() && !msg.count);
-    msg.config.direct.check_request(8 * cells, plan.count);
+    msg.config.direct.check_request(8 * plan.population(), plan.count);
     require(mask->count() <= plan.count);
     pending.reserve(mask->count());
     for (auto p : layout.pixels(tile))
       for (size_t q = 8 * p; q < 8 * p + 8; ++q)
         if (selected(q))
-          pending.push_back(cells + q);
+          pending.push_back(plan.population() + q);
   }
 }
 const std::vector<double>& LiveFrame::payload(size_t key, Stream stream) const {
   const bool direct = stream == Stream::Direct;
-  require(direct ? selected(key) : key < cells);
-  const auto& r = records.at(direct ? cells + key : key);
+  require(direct ? selected(key) : key < plan.population());
+  const auto& r = records.at(direct ? plan.population() + key : key);
   require(r.state == Record::State::Complete &&
           r.fields.size() == (direct ? 5 : 21));
   return r.fields;
