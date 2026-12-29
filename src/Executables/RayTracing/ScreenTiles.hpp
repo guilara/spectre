@@ -27,7 +27,9 @@ struct Metavariables {
   using component_list =
       tmpl::list<FrameControl<Metavariables>, ScreenTile<Metavariables>>;
   static constexpr Options::String help{
-      "Exchange synthetic screen tiles or run sparse analytic probes."};
+      "Render an HDF5 camera with Task: Render. Task: Validate and Diagnostic: "
+      "Synthetic integrate no trajectories. See ScreenStill.yaml and "
+      "ScreenExpert.yaml."};
   static constexpr std::array<Parallel::Phase, 3> default_phase_order{
       {Parallel::Phase::Initialization, Parallel::Phase::Execute,
        Parallel::Phase::Exit}};

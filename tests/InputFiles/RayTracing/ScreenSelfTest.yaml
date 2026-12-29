@@ -1,0 +1,88 @@
+# Distributed under the MIT License.
+# See LICENSE.txt for details.
+
+# SOLVER-FREE SELF-TEST. Starts no geodesic integration and produces no
+# physical image. It checks tiling, selection, transport and HDF5
+# publication with injected answers. Copy ScreenStill.yaml instead
+# to render a black hole.
+
+# Select the ray tracing executable.
+Executable: ScreenTiles
+# Safe for routine CI.
+Testing:
+  # Parse and execute the synthetic pipeline.
+  Check: parse;execute
+---
+# Pipeline self-test.
+ScreenTiles:
+  # Synthetic replaces Task. Removing this line is a parse error, never a
+  # silent switch to Render.
+  Diagnostic: Synthetic
+  # Scene used only to place launches.
+  Background:
+    # Centered analytic Kerr-Schild spacetime.
+    KerrSchild:
+      # Mass M.
+      Mass: 1
+      # Signed dimensionless spin along +z.
+      SpinZ: 0
+  # Small layout with partial edge tiles.
+  Camera:
+    # Rectilinear projection.
+    Projection:
+      # Centered pinhole.
+      Perspective:
+        # Full horizontal opening in degrees.
+        HorizontalDegrees: 90
+        # Two exterior cells per edge.
+        Boundary: Margin
+    # Visible [width, height] in pixels.
+    Resolution: [18, 11]
+    # One event.
+    Observer:
+      # Global frame index.
+      Frame: 0
+      # Coordinate time.
+      Epoch: 0
+      # Cartesian Kerr-Schild position.
+      Position: [10, 0, 0]
+      # Zero coordinate velocity.
+      Motion: Static
+      # Coordinate point on the optical axis.
+      LookAt: [0, 0, 0]
+      # Roll reference.
+      Up: [0, 0, 1]
+  # Exercise sparse selection.
+  Refinement:
+    # Share one exact budget across eligible C8 keys.
+    SharedSamples:
+      # One tenth of the EligibleV1 population.
+      Fraction: [1, 10]
+  # Validated but unused by the synthetic answers.
+  Integration:
+    # Source sphere radius.
+    SourceRadius: 100
+    # Coordinate lookback.
+    Lookback: 220
+    # Eulerian energy stop.
+    EnergyLimit: 5
+    # No outward stop.
+    EscapeRadius: None
+    # Frozen numerical controls.
+    Numerics: Standard
+  # Keep synthetic output apart from physical runs.
+  Output:
+    # Separate root for self-tests.
+    Directory: selftest-images
+    # Run label that says what this is.
+    Run: synthetic-selftest
+    # Camera identifier.
+    Camera: front
+    # Sequence identifier.
+    Sequence: still
+# Runtime placement of components.
+ResourceInfo:
+  # Allow array work on PE zero.
+  AvoidGlobalProc0: false
+  # Let the runtime place singletons.
+  Singletons: Auto

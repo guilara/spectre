@@ -1079,9 +1079,9 @@ export MKL_NUM_THREADS=1 OMP_PROC_BIND=false
   --input-file "$S/tests/InputFiles/RayTracing/ScreenTiles.yaml"
 ~~~
 
-Use `ScreenTiles --help` for the group summary. For a single physical
-event see “One physical panorama” below. For legacy modes keep the 14 required
-settings and optional `StencilPolicy` and `DirectBudget` under the
+Use `ScreenTiles --help` for the group summary. For camera inputs see
+“Set up an HDF5 camera in ScreenTiles”. For legacy modes keep the 14
+required settings and optional `StencilPolicy` and `DirectBudget` under the
 single `ScreenTiles` group. Keep
 `ResourceInfo` at the document root. The
 [annotated input](../../tests/InputFiles/RayTracing/ScreenTiles.yaml)
@@ -1560,6 +1560,120 @@ The plan charges 384 bytes per authorized ordinary record across all
 owners. Candidate-sized lights, masks, ledgers and active work remain
 independent of this cap. Lowering it cannot reduce the render stage.
 Capacity failures never shorten a prefix automatically.
+
+### Set up an HDF5 camera in ScreenTiles
+
+Start with
+[ScreenStill.yaml](../../tests/InputFiles/RayTracing/ScreenStill.yaml).
+Change `Camera.Resolution`, aim the observer and choose a refinement
+budget. [ScreenExpert.yaml](../../tests/InputFiles/RayTracing/ScreenExpert.yaml)
+spells out the same physical observation and all execution defaults.
+Use a private working directory and absolute source and build paths.
+
+~~~sh
+inputs="$S/tests/InputFiles/RayTracing"
+"$B/bin/charmrun" ++local +p1 "$B/bin/ScreenTiles" \
+  --input-file "$inputs/ScreenStill.yaml" --check-options
+"$B/bin/charmrun" ++local +p2 "$B/bin/ScreenTiles" \
+  --input-file "$inputs/ScreenSelfTest.yaml"
+~~~
+
+The first command checks the physical input. Removing `--check-options`
+from that command starts photon integrations. The second command runs
+[the self-test](../../tests/InputFiles/RayTracing/ScreenSelfTest.yaml)
+with injected answers and publishes synthetic data. Choose exactly one
+of the following under `ScreenTiles`.
+
+* `Task: Render` integrates photons and writes HDF5 Image 1.0.
+* `Task: Validate` checks events, launches and storage without integrations
+  or publication. Use this first when increasing the resolution.
+* `Diagnostic: Synthetic` exercises selection, transport and publication
+  without integrations. These pixels have no physical interpretation.
+
+#### Camera and refinement
+
+Use Cartesian ingoing Kerr-Schild coordinates with the hole centered at
+the origin. With G = c = 1 use the same unit for mass, time and length.
+`Background.KerrSchild` takes positive `Mass` and signed dimensionless
+`SpinZ` with magnitude below one. Keep `Camera.Resolution` in visible
+[width, height] pixels. Rows increase downward. Choose either
+`Projection: FullSphere` (even width at least four, height at least two)
+or the expert deck's `Perspective` with a horizontal opening in (0, 180)
+degrees. Square pixels determine the vertical opening.
+
+For `Camera.Observer` set the global unsigned 64-bit `Frame`, coordinate
+`Epoch` and Cartesian `Position`. Aiming uses a coordinate target `LookAt`
+and roll reference `Up` projected into the rest frame. Use `Motion: Static`,
+`Prograde` or `Retrograde` for stationary or circular timelike motion.
+Circular motion requires z = 0. For dx/dt use for example
+`Motion: {CoordinateVelocity: [0, 0.1, 0]}`. Alternatively replace Motion,
+LookAt and Up together with `FourVelocity`, `Forward`, `Top` and `Right`
+in (t,x,y,z) components. Supply a future-directed orthonormal tetrad.
+
+[ScreenSequence.yaml](../../tests/InputFiles/RayTracing/ScreenSequence.yaml)
+replaces Observer with `Camera.Trajectory`. Supply a nonempty list of
+explicit tetrad events under `Events` without a clock. For a known clock
+use `TimedEvents` with a `ProperTime` per event and a sibling `ClockOrigin`.
+Frame, Epoch and any proper times must each increase strictly. No axes
+or clock readings are transported or inferred. Each frame drains before
+the next starts. Allow one generation increment per event.
+
+`Refinement.SharedSamples` controls extra ordinary launches beyond one
+tangent center per traced cell. FullSphere uses CountV1 with N = 8WH.
+Perspective uses EligibleV1. Clip traces WH centers. Margin traces
+(W+4)(H+4) centers and includes exterior C8 samples within two pixels
+of a visible pixel center. `Fraction: [A, B]` takes floor(NA/B) once
+using integer arithmetic with 0 ≤ A ≤ B and B positive. Use `Count: K`
+for a fixed count from zero through N. These are shared samples, so
+a tenth of the population need not affect a tenth of the pixels.
+AM-Sigma selects the adaptive prefix with physical ID breaking final
+ties. The still example has 3536 centers, N = 27271 and K = 2727.
+Both integration work and storage can increase with K.
+
+#### Integration, resources and provenance
+
+Keep all stopping conditions explicit. `Integration.SourceRadius` must
+enclose the observer. `Lookback` bounds elapsed coordinate time into the
+past. `EnergyLimit` bounds the log of Eulerian energy relative to launch.
+`EscapeRadius: None` disables outward stopping. A numeric radius must be
+positive. `Numerics: Standard` selects Standard-v1 with absolute and
+relative tolerances 1e-9 and limits of 12000 trials, 90000 queries and
+150000 root work units per member. Use `Numerics.Custom` to set all five.
+
+Omit `Parallelization` or override individual settings. The defaults are
+shown in ScreenExpert. For example, `Parallelization: {TileSide: 7}`
+changes only tiling. The three independent limits are as follows.
+
+* `MaxRecordsPerMessage` limits each packet to 1–512 records.
+* `MaxTrajectoriesPerAction` bounds work before yielding to Charm++
+  to 1–64 members.
+* `RendererMemoryLimitMiB` budgets managed renderer storage across all
+  PEs in this process. It neither caps RSS nor allocates per PE. Positive
+  integer MiB are multiplied by 1048576 with overflow checks. There is
+  no host scaling. Keep legacy `Capacity` for arbitrary byte counts.
+
+Tile side is 1–32 and writer slots are 1–64. Regenerate trades stencil
+recomputation for memory. Retain keeps stencils. Placement can be Cyclic,
+Block or Shuffled. Only Shuffled uses Seed, which leaves sampling unchanged.
+Only PlanningWorkers accepts Auto in this group. It uses runtime workers.
+A positive override is available for Validate. Keep the resolved input
+summary with the deck. It records defaults, numerical version, exact
+counts, execution settings and each event before runtime admission.
+Image 1.0 stores configuration references. The later plan reports
+runtime admission.
+
+The diffuse test sky provides white, directional RGB, a checker and
+three band channels on the source sphere. Unknown weight contributes
+zero to preview means. Strict intensity and flux require zero unknown
+weight. See the native HDF5 section below for the dataset layout.
+Use unique Output identifiers. New Render and Synthetic inputs check
+all final paths and attempt directories even during option checking.
+A conflict stops the sequence before work starts. The writer still
+enforces exclusive publication. There is no automatic skip or resume.
+
+Keep the historical `PhysicalFrame` wrapper for Replay, diagnostic
+formats and exact byte budgets. The flat protocol inputs also remain
+available. Each branch keeps its own defaults. Never mix branches.
 
 ### One physical panorama
 

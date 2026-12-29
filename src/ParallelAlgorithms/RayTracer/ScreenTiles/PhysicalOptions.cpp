@@ -256,11 +256,7 @@ Config parse(const Options::Option& option) {
       Options::Option time_option{group["ProperTime"], option.context()};
       clock = time_option.parse_as<double>();
       origin = group["ClockOrigin"].Scalar();
-      if (!std::isfinite(*clock) || origin.empty() || origin.size() > 255 ||
-          !std::all_of(origin.begin(), origin.end(),
-                       [](char ch) { return ch >= 32 && ch <= 126; }))
-        throw std::invalid_argument(
-            "Invalid Image proper time or clock origin");
+      validate_clock(*clock, origin);
       group.remove("ProperTime");
       group.remove("ClockOrigin");
     }
@@ -414,26 +410,49 @@ Config parse(const Options::Option& option) {
   }
   c.frame = f.decision(c.direct.limit(n));
   s.frame = std::make_shared<const PhysicalFrame>(f);
-  if (image) {
-    const auto& i = *image;
-    if (!s.attempt || !i.slots || i.slots > 64 || !c.side || c.side > 32 ||
-        i.directory.empty() || i.directory.size() > 3072 ||
-        i.directory.find('\0') != std::string::npos)
-      throw std::invalid_argument(
-          "HDF5 requires Directory, positive Attempt, Side 1..32 and "
-          "WriterSlots 1..64");
-    for (const auto* label : {&i.run, &i.camera, &i.sequence})
-      if (label->empty() || label->size() > 100 ||
-          label->find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
-                                   "RSTUVWXYZ0123456789-_.") !=
-              std::string::npos)
-        throw std::invalid_argument(
-            "Image Run, Camera and Sequence require 1..100 identifier "
-            "characters");
-  }
+  if (image)
+    validate_image_options(c);
   return c;
 }
 }  // namespace
+void validate_clock(double time, const std::string& origin) {
+  if (!std::isfinite(time) || origin.empty() || origin.size() > 255 ||
+      !std::all_of(origin.begin(), origin.end(),
+                   [](char ch) { return ch >= 32 && ch <= 126; }))
+    throw std::invalid_argument("Invalid Image proper time or clock origin");
+}
+void validate_image_options(const Config& c) {
+  const auto& s = c.snapshot;
+
+  const auto& i = s.image.value();
+  if (!s.attempt || !i.slots || i.slots > 64 || !c.side || c.side > 32 ||
+      i.directory.empty() || i.directory.size() > 3072 ||
+      i.directory.find('\0') != std::string::npos)
+    throw std::invalid_argument(
+        "HDF5 requires Directory, positive Attempt, Side 1..32 and "
+        "WriterSlots 1..64");
+  for (const auto* label : {&i.run, &i.camera, &i.sequence})
+    if (label->empty() || label->size() > 100 ||
+        label->find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
+                                 "RSTUVWXYZ0123456789-_.") != std::string::npos)
+      throw std::invalid_argument(
+          "Image Run, Camera and Sequence require 1..100 identifier "
+          "characters");
+}
+void validate_sequence(const PhysicalFrame& f,
+                       std::vector<ray_tracing::ObserverState> events) {
+  using namespace ray_tracing;
+  const CameraProjection projection =
+      f.horizontal == 0.
+          ? CameraProjection{SphericalProjection{{360., 180.}}}
+          : CameraProjection{screen::PerspectiveFilter(
+                                 f.width, f.height, f.horizontal,
+                                 f.margin ? screen::PerspectiveBoundary::Margin
+                                          : screen::PerspectiveBoundary::Clip)
+                                 .projection()};
+  const CameraSequence prescribed(std::move(events), projection,
+                                  {f.width, f.height}, true, f.duration);
+}
 Config parse_physical(const Options::Option& option) {
   using namespace ray_tracing;
   const auto root = option.node();
@@ -504,17 +523,7 @@ Config parse_physical(const Options::Option& option) {
       }
     }
     const auto& f = *first.snapshot.frame;
-    const CameraProjection projection =
-        f.horizontal == 0.
-            ? CameraProjection{SphericalProjection{{360., 180.}}}
-            : CameraProjection{screen::PerspectiveFilter(
-                                   f.width, f.height, f.horizontal,
-                                   f.margin
-                                       ? screen::PerspectiveBoundary::Margin
-                                       : screen::PerspectiveBoundary::Clip)
-                                   .projection()};
-    const CameraSequence prescribed(std::move(events), projection,
-                                    {f.width, f.height}, true, f.duration);
+    validate_sequence(f, std::move(events));
     std::reverse(first.upcoming.begin(), first.upcoming.end());
     return first;
   }

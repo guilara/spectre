@@ -1,0 +1,98 @@
+# Distributed under the MIT License.
+# See LICENSE.txt for details.
+
+# One physical still: a lensed diffuse test sky seen by a static observer
+# at r = 10M outside a Schwarzschild black hole, written as HDF5 Image 1.0.
+
+# Select the ray tracing executable.
+Executable: ScreenTiles
+# Parse only. Render integrates photons and never runs in routine CI.
+Testing:
+  # --check-options resolves the event and launches without dispatch.
+  Check: parse
+---
+# Render one image or a prescribed sequence.
+ScreenTiles:
+  # Render integrates photons. Validate checks the event, sample launches
+  # and memory admission on one control tile without integrating.
+  Task: Render
+  # Kerr black hole in ingoing Kerr-Schild coordinates, at rest at the
+  # origin. Geometric units G = c = 1.
+  Background:
+    # Centered analytic Kerr-Schild spacetime.
+    KerrSchild:
+      # Mass M. Every length and time below is in the same unit.
+      Mass: 1
+      # Signed dimensionless spin a/M along +z, |SpinZ| < 1. Zero is
+      # Schwarzschild.
+      SpinZ: 0
+  # Fixed optics plus one observer event.
+  Camera:
+    # Pinhole with square pixels or FullSphere (360 x 180 degrees).
+    Projection:
+      # Centered rectilinear projection.
+      Perspective:
+        # Full horizontal opening in degrees, strictly between 0 and 180.
+        # The vertical opening follows from Resolution.
+        HorizontalDegrees: 90
+        # Margin traces two exterior cells per edge for the filter.
+        # Clip limits the filter to visible pixels.
+        Boundary: Margin
+    # Visible [width, height] in pixels. Columns increase rightward,
+    # rows downward.
+    Resolution: [64, 48]
+    # One event. Use Trajectory instead for a sequence.
+    Observer:
+      # Global frame index inside Output.Sequence (unsigned 64-bit).
+      Frame: 0
+      # Kerr-Schild coordinate time t of the event.
+      Epoch: 0
+      # Cartesian Kerr-Schild position [x, y, z].
+      Position: [10, 0, 0]
+      # Static, Prograde, Retrograde or CoordinateVelocity: [dx/dt, dy/dt,
+      # dz/dt]. Prograde and Retrograde need z = 0 and a timelike circular
+      # orbit.
+      Motion: Static
+      # Coordinate point on the optical axis.
+      LookAt: [0, 0, 0]
+      # Coordinate direction projected into the rest frame to fix roll.
+      Up: [0, 0, 1]
+  # Extra C8 launches beyond one tangent center per traced cell, chosen
+  # by the AM-Sigma priority. The population is derived from Projection
+  # (EligibleV1 for Perspective, CountV1 for FullSphere).
+  Refinement:
+    # Share one exact budget across eligible C8 keys.
+    SharedSamples:
+      # Exact fraction [numerator, denominator] of the population, rounded
+      # down once. Use Count: K for a fixed number instead.
+      Fraction: [1, 10]
+  # Physical stopping conditions and numerical controls.
+  Integration:
+    # Coordinate radius of the sphere carrying the diffuse test sky. Must
+    # enclose the observer.
+    SourceRadius: 100
+    # Maximum coordinate time integrated into the past.
+    Lookback: 220
+    # Stop when log(E / E_launch) of the Eulerian energy exceeds this.
+    EnergyLimit: 5
+    # Optional outward stopping radius. None disables it.
+    EscapeRadius: None
+    # Tolerances and per-member work ceilings. Standard is the frozen
+    # set used here (1e-9, 1e-9, 12000, 90000, 150000).
+    Numerics: Standard
+  # Verified HDF5 Image 1.0 observation.
+  Output:
+    # Private root. Identifiers below form a reversible subdirectory.
+    Directory: images
+    # Scientific run identifier, 1-100 of [A-Za-z0-9._-].
+    Run: schwarzschild-r10
+    # Camera identifier, independent of the exposure time.
+    Camera: front
+    # Sequence identifier containing Observer.Frame.
+    Sequence: still
+# Runtime placement of components.
+ResourceInfo:
+  # Allow array work on PE zero.
+  AvoidGlobalProc0: false
+  # Let the runtime place singletons.
+  Singletons: Auto

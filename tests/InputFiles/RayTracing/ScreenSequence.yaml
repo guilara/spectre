@@ -1,0 +1,123 @@
+# Distributed under the MIT License.
+# See LICENSE.txt for details.
+
+# Select the ray tracing executable.
+Executable: ScreenTiles
+# Parse only. Render integrates photons and never runs in routine CI.
+Testing:
+  # --check-options validates every event without dispatch.
+  Check: parse
+---
+# Render one image or a prescribed sequence.
+ScreenTiles:
+  # Render integrates photons. Validate checks every event.
+  Task: Render
+  # Same scene as the still.
+  Background:
+    # Centered analytic Kerr-Schild spacetime.
+    KerrSchild:
+      # Mass M.
+      Mass: 1
+      # Signed dimensionless spin along +z.
+      SpinZ: 0
+  # Fixed optics shared by all events.
+  Camera:
+    # One projection for the whole sequence.
+    Projection:
+      # Centered rectilinear projection.
+      Perspective:
+        # Full horizontal opening in degrees.
+        HorizontalDegrees: 90
+        # Two exterior cells per edge.
+        Boundary: Margin
+    # Visible [width, height] in pixels.
+    Resolution: [64, 48]
+    # Prescribed events replace Observer. Orientation comes only from each
+    # supplied tetrad. LookAt, Up and Motion are rejected here.
+    Trajectory:
+      # Proper-time origin, required only for TimedEvents.
+      ClockOrigin: static-r10-t0
+      # Events in strictly increasing Frame, Epoch and ProperTime.
+      TimedEvents:
+        # First event. Global index, unsigned 64-bit.
+        - Frame: 0
+          # Kerr-Schild coordinate time.
+          Epoch: 0
+          # Proper time since ClockOrigin.
+          ProperTime: 0
+          # Cartesian Kerr-Schild position.
+          Position: [10, 0, 0]
+          # Future unit timelike leg (t, x, y, z), static at r = 10M.
+          FourVelocity: [1.118033988749895, 0, 0, 0]
+          # Unit spatial view leg toward the hole.
+          Forward: [-0.22360679774997896, -0.8944271909999159, 0, 0]
+          # Unit spatial up leg.
+          Top: [0, 0, 0, 1]
+          # Unit spatial right leg completing a positive triad.
+          Right: [0, 0, 1, 0]
+        # One unit of coordinate time later. Global index, unsigned 64-bit.
+        - Frame: 1
+          # Kerr-Schild coordinate time.
+          Epoch: 1
+          # Proper time since ClockOrigin.
+          ProperTime: 0.8944271909999159
+          # Cartesian Kerr-Schild position.
+          Position: [10, 0, 0]
+          # Future unit timelike leg (t, x, y, z), static at r = 10M.
+          FourVelocity: [1.118033988749895, 0, 0, 0]
+          # Unit spatial view leg toward the hole.
+          Forward: [-0.22360679774997896, -0.8944271909999159, 0, 0]
+          # Unit spatial up leg.
+          Top: [0, 0, 0, 1]
+          # Unit spatial right leg completing a positive triad.
+          Right: [0, 0, 1, 0]
+        # Last event. Global index, unsigned 64-bit.
+        - Frame: 2
+          # Kerr-Schild coordinate time.
+          Epoch: 2
+          # Proper time since ClockOrigin.
+          ProperTime: 1.7888543819998317
+          # Cartesian Kerr-Schild position.
+          Position: [10, 0, 0]
+          # Future unit timelike leg (t, x, y, z), static at r = 10M.
+          FourVelocity: [1.118033988749895, 0, 0, 0]
+          # Unit spatial view leg toward the hole.
+          Forward: [-0.22360679774997896, -0.8944271909999159, 0, 0]
+          # Unit spatial up leg.
+          Top: [0, 0, 0, 1]
+          # Unit spatial right leg completing a positive triad.
+          Right: [0, 0, 1, 0]
+  # Same selection rule for every frame, resolved per frame.
+  Refinement:
+    # Share one exact budget across eligible C8 keys.
+    SharedSamples:
+      # Exact fraction of the per-frame population.
+      Fraction: [1, 10]
+  # Same physical problem for every frame.
+  Integration:
+    # Coordinate radius of the source sphere.
+    SourceRadius: 100
+    # Coordinate lookback before each event's Epoch.
+    Lookback: 220
+    # Eulerian energy stop.
+    EnergyLimit: 5
+    # No outward stop.
+    EscapeRadius: None
+    # Frozen tolerances and work ceilings.
+    Numerics: Standard
+  # One observation per event under the same run, camera and sequence.
+  Output:
+    # Private root shared by all frames.
+    Directory: images
+    # Scientific run identifier.
+    Run: schwarzschild-r10
+    # Camera identifier.
+    Camera: front
+    # Sequence identifier. Frames come from the events.
+    Sequence: hover
+# Runtime placement of components.
+ResourceInfo:
+  # Allow array work on PE zero.
+  AvoidGlobalProc0: false
+  # Let the runtime place singletons.
+  Singletons: Auto

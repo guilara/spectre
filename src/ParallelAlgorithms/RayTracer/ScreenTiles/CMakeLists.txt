@@ -8,6 +8,7 @@ spectre_target_sources(ScreenTileProtocol PRIVATE
   GroupedImage.cpp
   ImageOutput.cpp
   ImageTransport.cpp
+  InputOptions.cpp
   PhysicalFrame.cpp
   PhysicalOptions.cpp
   DirectBudget.cpp

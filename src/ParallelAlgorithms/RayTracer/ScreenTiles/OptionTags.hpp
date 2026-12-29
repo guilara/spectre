@@ -6,6 +6,7 @@
 #include <cstddef>
 
 #include <string>
+#include <vector>
 #include "Options/ParseOptions.hpp"
 #include "Options/String.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenProtocol.hpp"
@@ -13,16 +14,22 @@
 
 namespace screen_tiles::OptionTags {
 Config parse_physical(const Options::Option& option);
+Config parse_input(const Options::Option& option);
+void validate_clock(double time, const std::string& origin);
+void validate_image_options(const Config& config);
+void validate_sequence(const PhysicalFrame& frame,
+                       std::vector<ray_tracing::ObserverState> events);
 struct ScreenTiles {
   using type = Config;
   static constexpr Options::String help{
-      "Use PhysicalFrame for a resolved full sphere or legacy options. Width "
-      "and Height set sampling. Mode selects synthetic corrections "
-      "or analytic probes. Seed affects placement only. Chunk limits "
-      "message records. The probe file sets solve batches. Verify and Fault "
-      "control diagnostics. Optional StencilPolicy is Retain (default) or "
-      "Regenerate. DirectBudget defaults to Legacy. Use CountV1 Absolute K or "
-      "CountV1 Fraction A B."};
+      "Task: Render or Validate, or Diagnostic: Synthetic. Supply "
+      "Background.KerrSchild, Camera (Projection, Resolution and Observer "
+      "or Trajectory), Refinement.SharedSamples, Integration and Output. "
+      "Parallelization is optional. MaxRecordsPerMessage limits a packet. "
+      "MaxTrajectoriesPerAction bounds work before yielding. "
+      "RendererMemoryLimitMiB covers managed renderer storage across this "
+      "process, not RSS or a per-PE limit. See ScreenExpert.yaml. "
+      "PhysicalFrame and legacy flat inputs retain their own defaults."};
 };
 struct Width {
   using type = size_t;
@@ -127,6 +134,13 @@ struct create_from_yaml<screen_tiles::Config> {
         PARSE_ERROR(option.context(), "PhysicalFrame excludes legacy settings");
       return screen_tiles::OptionTags::parse_physical(
           Option{node["PhysicalFrame"], option.context()});
+    }
+    if (node.IsMap() &&
+        (node["Task"].IsDefined() || node["Diagnostic"].IsDefined() ||
+         node["Camera"].IsDefined() || node["Integration"].IsDefined() ||
+         node["Refinement"].IsDefined() || node["Background"].IsDefined() ||
+         node["Output"].IsDefined() || node["Parallelization"].IsDefined())) {
+      return screen_tiles::OptionTags::parse_input(option);
     }
     if (node.IsMap() && !node["StencilPolicy"].IsDefined())
       node["StencilPolicy"] = "Retain";
