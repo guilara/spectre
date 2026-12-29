@@ -53,11 +53,6 @@ std::string read_file(const fs::path& path) {
           "Short or changing artifact");
   return bytes;
 }
-}  // namespace detail
-namespace {
-using detail::hash;
-using detail::metadata;
-using detail::read_file;
 
 // Python repr for the bounded domain of shell coordinates, epochs and
 // magnitudes.
@@ -108,8 +103,6 @@ std::string canonical(const json::value& value) {
   return json::serialize(value);
 }
 
-}  // namespace
-namespace detail {
 json::object metadata(const std::string& bytes) {
   json::parse_options options;
   options.max_depth = 16;
@@ -120,6 +113,11 @@ json::object metadata(const std::string& bytes) {
 }
 }  // namespace detail
 namespace {
+using detail::canonical;
+using detail::hash;
+using detail::metadata;
+using detail::number;
+using detail::read_file;
 
 const char* schema() {
   return R"({"epoch":"J2017.5 TCB","family":"base-v1","fields":[)"

@@ -125,6 +125,40 @@ revision or independent per-row photometry digest. Use this evidence
 only for local experiments that accept those limitations. Preserve
 ESA/Gaia/DPAC credits and follow the Gaia release citation requirements.
 
+## Offline rank receipts for interoperability tests
+
+The internal Python module `spectre.IO.StarCatalog.Pages` accepts a
+provider-free plan, a synthetic service and a virtual clock through
+`prepare`. Use a dedicated cache. The only supported evidence scope is
+`offline-local-rank`. No CLI flag selects it. The normal ESA path keeps
+its strict stripe and shell controls and existing limits.
+
+A v3 acquisition checks the schema, shell populations, reference epochs
+and endpoint IDs. Ordered ID and binary64 RA pages determine contiguous
+stripes before science delivery. Equal RAs stay together, the right
+stripe owns the boundary and the last upper edge is 360 degrees.
+Each science row must match its exact ordered ID and RA control.
+There is no independent regional count tree. Coordinated changes to
+both streams can pass, as can changes to flux or an omission common
+to all controls. This evidence cannot establish survey completeness,
+photometric truth or an immutable archive revision.
+
+Keep the SHA-256 returned by `prepare` outside the immutable cache.
+`Pages.verify(plan, pin)` replays the original wire responses without a
+service. The digest identifies the complete local revision, including
+the journal and exact request inventory. Changing a query, plan, page,
+leaf mapping or policy invalidates the pin. Use a new cache for a new
+plan. Preserve incomplete evidence for recovery.
+
+For a separate native check, include `IO/StarCatalog/Pages.hpp` and call
+`star_catalog::read_local_pages(cache, pin)`. Python is trusted for the
+wire-to-canonical conversion. C++ hashes the wire files and verifies the
+canonical pages, controls, stripe plan and exact leaf coverage before
+returning owned observations in source ID order. Local leaves have
+page references and no remote query of their own. The legacy v1/v2
+reader, catalogue builder and lookup interfaces do not accept v3 as
+a deployment receipt.
+
 ## Configuration and limits
 
 Use one plain YAML document up to 64 KiB and 12 nested collections.

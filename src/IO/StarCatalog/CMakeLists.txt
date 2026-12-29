@@ -10,6 +10,8 @@ spectre_python_add_module(
   Python/Esa.py
   Python/Foreground.py
   Python/Gaia.py
+  Python/PageStream.py
+  Python/Pages.py
   Python/Photometry.py
   Python/Prepare.py
   )
@@ -27,6 +29,8 @@ if (Boost_VERSION VERSION_GREATER_EQUAL 1.90)
     KdTree.hpp
     Lookup.cpp
     Lookup.hpp
+    Pages.cpp
+    Pages.hpp
     Photometry.cpp
     Photometry.hpp
     ReadObservations.cpp

@@ -2,7 +2,7 @@
 # See LICENSE.txt for details.
 
 if (ENABLE_PYTHON)
-  foreach(module Acquisition Esa Gaia Prepare)
+  foreach(module Acquisition Esa Gaia PageStream Prepare)
     spectre_add_python_test(
       "Unit.IO.StarCatalog.${module}"
       "Test_${module}.py"
@@ -14,7 +14,7 @@ endif()
 
 if (TARGET StarCatalog)
   foreach(module ReadObservations SphericalGeometry ConeIndex Catalog
-      KdTree Photometry Lookup)
+      KdTree Photometry Lookup Pages)
     add_executable(TestStar${module} Test_${module}.cpp)
     target_link_libraries(TestStar${module} PRIVATE StarCatalog)
   endforeach()
@@ -57,6 +57,12 @@ if (TARGET StarCatalog)
     set_tests_properties(Unit.IO.StarCatalog.Catalog
       PROPERTIES ENVIRONMENT "PYTHONPATH=${PYTHONPATH}"
       LABELS "unit;io" TIMEOUT 60)
+    add_test(NAME Unit.IO.StarCatalog.Pages
+      COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/Test_Pages.py
+      $<TARGET_FILE:TestStarPages>)
+    set_tests_properties(Unit.IO.StarCatalog.Pages
+      PROPERTIES ENVIRONMENT "PYTHONPATH=${PYTHONPATH}"
+      LABELS "unit;io" TIMEOUT 30)
     add_test(NAME Unit.IO.StarCatalog.Native
       COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/Test_Native.py
       $<TARGET_FILE:TestStarReadObservations>)

@@ -14,6 +14,7 @@
 #include <type_traits>
 
 namespace star_catalog::detail {
+std::string canonical(const boost::json::value& value);
 std::string hash(std::string_view data);
 std::string read_file(const std::filesystem::path& path);
 boost::json::object metadata(const std::string& bytes);
