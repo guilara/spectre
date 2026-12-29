@@ -73,6 +73,9 @@ def query(shell, start, stop):
         predicates.append(f"source_id < {stop}")
     if lo is not None:
         predicates.append(f"phot_g_mean_mag >= {lo}")
+    if "stripe" in shell:
+        a, b = shell["stripe"]
+        predicates.extend([f"ra >= {a}", f"ra < {b}"])
     return (
         "SELECT "
         + ",".join(f[0] for f in _FIELDS)
@@ -80,6 +83,7 @@ def query(shell, start, stop):
         + SCHEMA["table"]
         + " WHERE "
         + " AND ".join(predicates)
+        + (" ORDER BY source_id" if "stripe" in shell else "")
     )
 
 
@@ -110,6 +114,10 @@ def validate(data, shell, start, stop):
             and (lo is None or mag >= lo)
         ):
             raise IntegrityError("Invalid position or magnitude")
+        if "stripe" in shell:
+            left, right = shell["stripe"]
+            if not left <= ra < right:
+                raise IntegrityError("Wrong RA stripe")
         cone = shell["cone"]
         if separation(ra, dec, cone) > cone[2] + 1e-10:
             raise IntegrityError("Outside cone")
@@ -127,7 +135,7 @@ def validate(data, shell, start, stop):
     return ids
 
 
-def _stream(body):
+def _stream(body, fields_expected=_FIELDS, query_text=None):
     if len(body) > MAX_BODY or b"<!" in body or b"\0" in body:
         raise IntegrityError("Unbounded or unsupported XML")
     root = ET.fromstring(body.decode("utf-8"))
@@ -147,7 +155,25 @@ def _stream(body):
         raise IntegrityError("Expected one results resource")
     resource = resources[0]
     statuses = [i for i in root.iter("INFO") if i.get("name") == "QUERY_STATUS"]
-    if not statuses or statuses[0] is not next(iter(resource), None):
+    if query_text is not None:
+        echoes = [
+            i.get("value")
+            for i in root.iter("INFO")
+            if i.get("name") == "QUERY"
+        ]
+        if echoes and echoes != [query_text]:
+            raise IntegrityError("Wrong TAP query echo")
+    if (
+        not statuses
+        or (
+            query_text is None and statuses[0] is not next(iter(resource), None)
+        )
+        or statuses[0] not in resource
+        or any(
+            item.tag != "INFO"
+            for item in list(resource)[: list(resource).index(statuses[0])]
+        )
+    ):
         raise IntegrityError("Missing initial query status")
     if any(i.get("value") not in ("OK", "OVERFLOW") for i in statuses):
         raise IntegrityError("TAP query failed")
@@ -158,13 +184,13 @@ def _stream(body):
     if any(i.get("value") == "OVERFLOW" for i in statuses):
         raise Overflow
     tables = resource.findall("TABLE")
-    if len(tables) != 1:
+    if len(tables) != 1 or len(list(root.iter("TABLE"))) != 1:
         raise IntegrityError("Expected one table")
     table = tables[0]
     fields = table.findall("FIELD")
-    if len(fields) != len(_FIELDS):
+    if len(fields) != len(fields_expected):
         raise IntegrityError("Wrong field count")
-    for field, (key, kind, unit) in zip(fields, _FIELDS):
+    for field, (key, kind, unit) in zip(fields, fields_expected):
         if (
             field.get("name") != key
             or field.get("datatype") != kind
@@ -190,7 +216,10 @@ def _stream(body):
 def decode(body, shell, start, stop):
     """Decode big-endian BINARY2 into ID-sorted little-endian records."""
     try:
-        declared, raw = _stream(body)
+        live = "stripe" in shell
+        declared, raw = _stream(
+            body, query_text=query(shell, start, stop) if live else None
+        )
         records = []
         pos = 0
         while pos < len(raw):
@@ -214,6 +243,8 @@ def decode(body, shell, start, stop):
                     if null & (128 << i)
                     else names.index(text.decode("ascii")) + 1
                 )
+            if live and records and records[-1][0] >= values[0]:
+                raise IntegrityError("Unordered archive rows")
             records.append((values[0], ROW.pack(*values, null)))
             if len(records) >= MAXREC:
                 raise Overflow

@@ -448,9 +448,10 @@ def _collect(plan, revision, journal=None):
         results.append(
             dict(shell=shell, control=digest(canonical(control)), leaves=leaves)
         )
+    live = "stripe" in plan.shells[0]
     return dict(
-        version=1,
-        scope="base-observations",
+        version=2 if live else 1,
+        scope="esa-local-delivery" if live else "base-observations",
         revision=revision,
         count=len(seen),
         ids=digest(canonical(sorted(seen, key=int))),

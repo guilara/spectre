@@ -16,10 +16,17 @@ from unittest.mock import patch
 
 def generate(root):
     import Fixture as f
+    from Test_Esa import DOC, Service
 
     from spectre.IO.StarCatalog import Acquisition as a
+    from spectre.IO.StarCatalog import Esa
     from spectre.IO.StarCatalog.Prepare import parse
 
+    folder = root / "esa"
+    folder.mkdir()
+    yaml = folder / "plan.yaml"
+    yaml.write_text(DOC)
+    assert Esa.acquire(parse(yaml), Service())["count"] == 3
     for mode in ("base", "deep", "special"):
         folder = root / mode
         folder.mkdir()
@@ -87,6 +94,30 @@ def compact(obj):
 
 def run(root, exe):
     subprocess.run([sys.executable, __file__, "generate", root], check=True)
+    folder = root / "esa"
+    manifest = json.loads(next((folder / "output").glob("*.esa")).read_bytes())
+    assert len(manifest["units"]) == 2
+    for index, unit in enumerate(manifest["units"]):
+        path = folder / "output" / unit["receipt"]
+        args = [
+            exe,
+            path,
+            folder / "cache",
+            unit["sha256"],
+            "left" if index == 0 else "right",
+        ]
+        subprocess.run(args, check=True)
+        original = path.read_bytes()
+        for bad in [
+            original.replace(b"esa-local-", b"bad-local-"),
+            original.replace(b'"stripe":[', b'"stripe":[300.0,'),
+        ]:
+            path.write_bytes(bad)
+            assert (
+                subprocess.run([*args[:3], digest(bad), args[-1]]).returncode
+                == 1
+            )
+        path.write_bytes(original)
     for mode in ("deep", "special", "base"):
         folder = root / mode
         receipt = next((folder / "output").glob("*.json"))

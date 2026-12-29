@@ -13,7 +13,7 @@ from pathlib import Path
 import click
 import yaml
 
-from . import Acquisition, Gaia
+from . import Acquisition, Esa, Gaia
 
 _DEFAULT_LIMITS = dict(
     Workers=1,
@@ -71,9 +71,12 @@ class Plan:
     limits: dict
     output: Path
     cache: Path
+    stripes: tuple = ()
 
     @property
     def receipt(self):
+        if self.stripes:
+            return Acquisition._path(self.output, Esa.identity(self) + ".esa")
         name = Acquisition.digest(Acquisition.canonical(self.shells))
         return Acquisition._path(self.output, name + ".json")
 
@@ -98,7 +101,7 @@ def parse(path):
     config = _mapping(
         yaml.load(data, Loader=_Loader),
         ("Version", "Release", "Field", "Depth", "Output"),
-        ("Cache", "Products", "Limits"),
+        ("Cache", "Products", "Limits", "Provider", "RABreaks"),
     )
     if (
         type(config["Version"]) is not int
@@ -181,7 +184,20 @@ def parse(path):
         or path.is_relative_to(output)
     ):
         raise ValueError("Use disjoint dedicated output and cache directories")
-    return Plan(shells, products, limits, output, cache)
+    stripes = ()
+    if "Provider" in config or "RABreaks" in config:
+        cuts = config.get("RABreaks", [])
+        if (
+            config.get("Provider") != "ESA"
+            or not isinstance(cuts, list)
+            or len(cuts) >= 1024
+        ):
+            raise ValueError("Expected ESA with at most 1023 RA breaks")
+        bounds = [0.0, *map(_number, cuts), 360.0]
+        stripes = tuple(zip(bounds, bounds[1:]))
+        if any(left >= right for left, right in stripes):
+            raise ValueError("Expected increasing interior RA breaks")
+    return Plan(shells, products, limits, output, cache, stripes)
 
 
 def execute(
@@ -192,11 +208,24 @@ def execute(
     acquire_only,
     transport=None,
     clock=time.time,
+    live=False,
 ):
+    if live and (
+        not acquire_only
+        or offline
+        or verify_only
+        or dry_run
+        or not plan.stripes
+    ):
+        raise ValueError(
+            "--live requires Provider ESA and --acquire-only alone"
+        )
+    verify = Esa.verify if plan.stripes else Acquisition.verify
     if dry_run:
-        existing = Acquisition.verify(plan) if plan.receipt.exists() else None
+        existing = verify(plan) if plan.receipt.exists() else None
         return dict(
             scope="plan only",
+            provider=Esa.describe(plan) if plan.stripes else None,
             shells=plan.shells,
             products=plan.products,
             limits=plan.limits,
@@ -215,6 +244,16 @@ def execute(
     if plan.products != _DEFAULT_PRODUCTS:
         raise Acquisition.Unavailable(
             "Color, foreground and preview unavailable"
+        )
+    if plan.stripes and (acquire_only or verify_only):
+        result = Esa.acquire(plan, transport, clock) if live else verify(plan)
+        return dict(
+            scope=result["scope"],
+            deployable=False,
+            receipt=str(plan.receipt),
+            sha256=Acquisition.digest(Acquisition.canonical(result)),
+            rows=result["count"],
+            units=result["units"],
         )
     if verify_only or (offline and acquire_only):
         result = Acquisition.verify(plan)
@@ -244,7 +283,7 @@ def execute(
 @click.option(
     "--acquire-only",
     is_flag=True,
-    help="Acquire base observations only. Live requests disabled.",
+    help="Acquire base observations only. Network requires --live.",
 )
 @click.option(
     "--offline",
@@ -256,9 +295,14 @@ def execute(
     is_flag=True,
     help="Verify an existing acquisition receipt offline.",
 )
+@click.option(
+    "--live",
+    is_flag=True,
+    help="Permit bounded ESA requests for an ESA acquisition.",
+)
 @click.pass_context
 def prepare_star_catalog_command(
-    ctx, yaml_file, dry_run, acquire_only, offline, verify_only
+    ctx, yaml_file, dry_run, acquire_only, offline, verify_only, live
 ):
     """Plan or verify Gaia base observations. No deployable catalogue."""
     if any(
@@ -274,7 +318,14 @@ def prepare_star_catalog_command(
         raise click.UsageError("Choose one operation")
     try:
         plan = parse(yaml_file)
-        result = execute(plan, dry_run, offline, verify_only, acquire_only)
+        result = execute(
+            plan,
+            dry_run,
+            offline,
+            verify_only,
+            acquire_only,
+            live=live,
+        )
         click.echo(json.dumps(result, sort_keys=True))
     except (ValueError, OverflowError, yaml.YAMLError) as error:
         raise click.UsageError(str(error)) from error

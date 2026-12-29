@@ -40,6 +40,43 @@ class TestGaia(Case):
             with self.assertRaises(g.IntegrityError):
                 g.decode(envelope(bad), shell, 0, g.END_ID)
 
+    def test_esa_header_and_mask(self):
+        # ESA places job metadata before the initial status. Preserve
+        # masked BP and colour, signed zero and the ID beyond 2**53.
+        shell = dict(self.plan.shells[0], stripe=[0.0, 1.0])
+        query = g.query(shell, 0, g.END_ID)
+        self.assertTrue(
+            query.endswith("ra >= 0.0 AND ra < 1.0 ORDER BY source_id")
+        )
+        raw = bytes.fromhex(
+            "0480 0020000000000001 0000000000000000 0000000000000000 41880000"
+            " 8000000000000000 4000000000000000 bff0000000000000 0000000c"
+            " 766172695f63657068656964 00000000"
+        )
+        body = envelope(raw).replace(
+            b'<INFO name="QUERY_STATUS"',
+            b'<INFO name="JOBID" value="unit"/><INFO name="QUERY_STATUS"',
+        )
+        echo = query.replace("<", "&lt;").encode()
+        body = body.replace(
+            b"<TABLE>", b'<INFO name="QUERY" value="' + echo + b'"/><TABLE>'
+        )
+        body = body.replace(
+            b"</RESOURCE>", b'<INFO name="QUERY_STATUS" value="OK"/></RESOURCE>'
+        )
+        row = g.ROW.unpack(g.decode(body, shell, 0, g.END_ID))
+        self.assertEqual(row[0], FIRST)
+        self.assertEqual(math.copysign(1, row[4]), -1)
+        self.assertTrue(math.isnan(row[5]))
+        self.assertEqual(row[6:], (-1.0, 4, 0, 288))
+        for bad in [
+            body.replace(b"ORDER BY", b"ORDER XX"),
+            body.replace(b"JOBID", b"QUERY_STATUS"),
+            body.replace(b"</TABLE>", b"</TABLE><TABLE/>"),
+        ]:
+            with self.assertRaises(g.IntegrityError):
+                g.decode(bad, shell, 0, g.END_ID)
+
     def test_protocol(self):
         body = envelope(wire(ROWS[0]))
         shell = self.plan.shells[0]

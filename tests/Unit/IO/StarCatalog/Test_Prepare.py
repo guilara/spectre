@@ -43,14 +43,32 @@ class TestPrepare(Case):
         )
         self.assertEqual(self.snapshot(), before)
 
+    def test_explicit_esa(self):
+        self.invoke("--live", "--acquire-only", code=2)
+        self.file.write_text(DOCUMENT + "Provider: ESA\n")
+        before = self.snapshot()
+        with patch("spectre.IO.StarCatalog.Esa.Transport.request") as send:
+            self.invoke("--live", code=2)
+            self.invoke("--live", "--offline", "--acquire-only", code=2)
+            self.invoke("--live", "--dry-run", code=2)
+            self.invoke("--acquire-only", code=5)
+            self.invoke("--verify-only", code=5)
+            self.invoke(code=3)
+            self.assertEqual(
+                json.loads(self.invoke("--dry-run"))["provider"]["stripes"],
+                [[0.0, 360.0]],
+            )
+            send.assert_not_called()
+        self.assertEqual(before, self.snapshot())
+
     def test_pipeline(self):
         self.archive.events["poll"] = [b"QUEUED"]
         run = p.execute
         with patch.object(
             p,
             "execute",
-            side_effect=lambda *args: run(
-                *args, transport=self.archive, clock=lambda: self.now
+            side_effect=lambda *args, **kwargs: run(
+                *args, transport=self.archive, clock=lambda: self.now, **kwargs
             ),
         ):
             self.invoke("--acquire-only", code=4)

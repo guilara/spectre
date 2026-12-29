@@ -185,6 +185,7 @@ struct Partition {
   const double low;
   const double high;
   Observations& output;
+  const json::array* stripe;
   size_t visited = 0;
   size_t nodes = 0;
   std::string combined{};
@@ -208,6 +209,10 @@ std::string Partition::query(const uint64_t start, const uint64_t stop) const {
   }
   if (std::isfinite(low)) {
     text += " AND phot_g_mean_mag >= " + number(low);
+  }
+  if (stripe != nullptr) {
+    text += " AND ra >= " + number(stripe->at(0).as_double()) + " AND ra < " +
+            number(stripe->at(1).as_double()) + " ORDER BY source_id";
   }
   return text;
 }
@@ -269,6 +274,10 @@ void Partition::visit(const uint64_t start, const uint64_t stop,
                 hash(raw) and
             (i == 0 or row.source_id > output.rows.back().source_id),
         "Wrong ID or row digest");
+    require(
+        stripe == nullptr or (row.position.ra >= stripe->at(0).as_double() and
+                              row.position.ra < stripe->at(1).as_double()),
+        "Wrong receipt stripe");
     output.rows.push_back(row);
   }
   combined += data;
@@ -285,9 +294,12 @@ Observations read_observations(const fs::path& receipt, const fs::path& cache,
   const auto info = metadata(bytes);
   const auto& shells = info.at("shells").as_array();
   const auto count = info.at("count").as_int64();
-  require(info.size() == 6 and info.at("version").as_int64() == 1 and
-              info.at("scope") == "base-observations" and not shells.empty() and
-              shells.size() <= 32 and count >= 0 and
+  const bool local = info.at("version").as_int64() == 2 and
+                     info.at("scope") == "esa-local-delivery";
+  require(info.size() == 6 and
+              (local or (info.at("version").as_int64() == 1 and
+                         info.at("scope") == "base-observations")) and
+              not shells.empty() and shells.size() <= 32 and count >= 0 and
               count <= static_cast<int64_t>(max_rows),
           "Unsupported receipt");
   Observations result{};
@@ -297,6 +309,13 @@ Observations read_observations(const fs::path& receipt, const fs::path& cache,
                   "0123456789abcdefghijklmnopqrstuvwxyz"
                   "ABCDEFGHIJKLMNOPQRSTUVWXYZ_.-") == std::string::npos,
           "Unsupported revision");
+  if (local) {
+    require(result.revision.starts_with("esa-local-") and
+                result.revision.size() == 74 and
+                result.revision.find_first_not_of("0123456789abcdef", 10) ==
+                    std::string::npos,
+            "Missing local evidence pin");
+  }
   json::array plan;
   double low = -std::numeric_limits<double>::infinity();
   for (const auto& value : shells) {
@@ -304,8 +323,8 @@ Observations read_observations(const fs::path& receipt, const fs::path& cache,
     const auto& shell = item.at("shell").as_object();
     const auto& cone = shell.at("cone").as_array();
     const auto& limits = shell.at("magnitudes").as_array();
-    require(item.size() == 3 and shell.size() == 3 and cone.size() == 3 and
-                limits.size() == 2 and
+    require(item.size() == 3 and shell.size() == (local ? 4 : 3) and
+                cone.size() == 3 and limits.size() == 2 and
                 canonical(shell.at("schema")) == schema(),
             "Wrong schema");
     const double high = limits.at(1).as_double();
@@ -320,6 +339,16 @@ Observations read_observations(const fs::path& receipt, const fs::path& cache,
                         cone.at(2).as_double()};
     validate(result.footprint);
     require(result.footprint.radius > 0, "Empty acquisition radius");
+    const auto* stripe = local ? &shell.at("stripe").as_array() : nullptr;
+    if (local) {
+      require(stripe->size() == 2 and stripe->at(0).as_double() >= 0 and
+                  stripe->at(0).as_double() < stripe->at(1).as_double() and
+                  stripe->at(1).as_double() <= 360 and
+                  (plan.empty() or
+                   canonical(*stripe) ==
+                       canonical(plan.front().as_object().at("stripe"))),
+              "Invalid receipt stripe");
+    }
     plan.emplace_back(shell);
     const auto name =
         hash(canonical(json::array{result.revision, shell, "control"}));
@@ -341,7 +370,7 @@ Observations read_observations(const fs::path& receipt, const fs::path& cache,
                     (n == 0 ? "[null,null]" : "[2017.5,2017.5]") and
                 leaves.size() <= 128,
             "Incompatible control");
-    Partition tree{cache, control, leaves, digest, low, high, result};
+    Partition tree{cache, control, leaves, digest, low, high, result, stripe};
     tree.visit(0, end_id, 0, n);
     require(tree.visited == leaves.size() and
                 hash(tree.combined) ==

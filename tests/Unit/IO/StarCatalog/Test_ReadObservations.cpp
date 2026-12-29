@@ -22,19 +22,27 @@ void check(const bool valid) {
 void golden(const star_catalog::Observations& data, const std::string& mode) {
   const bool deep = mode == "deep";
   const bool special = mode == "special";
-  check(data.revision == "fixture-1" and data.footprint.radius == 2 and
-        data.footprint.center.ra == 0 and data.footprint.center.dec == 0);
-  check(data.shell_counts ==
-        (deep ? std::vector<size_t>{2, 1, 1, 0} : std::vector<size_t>{2, 1}));
+  const bool left = mode == "left";
+  const bool right = mode == "right";
+  const bool local = left or right;
+  check((local ? data.revision.starts_with("esa-local-")
+               : data.revision == "fixture-1") and
+        data.footprint.radius == 2 and data.footprint.center.ra == 0 and
+        data.footprint.center.dec == 0);
+  check(data.shell_counts == (left    ? std::vector<size_t>{0, 1}
+                              : right ? std::vector<size_t>{2, 0}
+                              : deep  ? std::vector<size_t>{2, 1, 1, 0}
+                                      : std::vector<size_t>{2, 1}));
   check(data.exclusive_limits == (deep ? std::vector<double>{18, 19, 20, 21}
                                        : std::vector<double>{18, 19}));
   const std::array<double, 4> ra{359, 2, 0, 0}, dec{0, 0, 1, 1};
   const std::array<float, 4> mag{17, 17.5, 18, 19};
   const std::array<std::array<double, 3>, 4> flux{
       {{0, -1, 2}, {3, 4, 5}, {-2, 0, 7}, {1, 1, 1}}};
-  check(data.rows.size() == (deep ? 4 : 3));
-  for (size_t i = 0; i < data.rows.size(); ++i) {
-    const auto& r = data.rows[i];
+  check(data.rows.size() == (left ? 1 : right ? 2 : deep ? 4 : 3));
+  for (size_t j = 0; j < data.rows.size(); ++j) {
+    const auto& r = data.rows[j];
+    const size_t i = left ? 2 : j;
     check(r.source_id == 9007199254740993LL + static_cast<int64_t>(i) and
           r.position.ra == ra[i] and r.position.dec == dec[i] and
           r.magnitude == mag[i]);

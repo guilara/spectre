@@ -6,8 +6,10 @@ See LICENSE.txt for details.
 
 Use `spectre prepare-star-catalog` to plan a field offline or verify an
 existing acquisition receipt. **A receipt covers observations only.**
-There is no live provider or deployable catalogue in this version. Only
-the test suite injects an in-process archive. No command submits work.
+Small fields support opt-in anonymous ESA acquisition. Service access
+and the live response schema still need qualification. No deployable
+catalogue is produced. Without a provider, acquisition requires an
+existing fixture receipt or an injected service.
 
 Save this as `GaiaLMC.yaml`.
 
@@ -58,13 +60,72 @@ spectre prepare-star-catalog GaiaLMC.yaml --verify-only
 
 The dry runs return JSON with absolute paths, shell predicates, schema,
 limits and cache evidence. Counts stay unknown until a matching receipt
-verifies. Transfer estimates are unknown. A fresh acquisition exits 3.
+verifies. Transfer estimates are unknown. A fresh provider-free acquisition
+exits 3.
 Both offline forms require a complete local receipt and cache and exit 5
 if missing. Repeating a verified request only reads files. Omitting an
 operation requests deployment and exits 3 before acquisition. Exit 2
 means fix the YAML or flags, 4 means deferred work, 5 means investigate
 integrity or I/O and 6 means review resource limits. Keep sealed files
 unchanged when investigating a mismatch.
+
+## Explicit ESA smoke acquisition
+
+With the generated Python CLI, save this example in a new directory as
+`Tiny.yaml`. The field, magnitude limits and optional RA breaks can be
+changed for other small fields. Start each field in its own cache.
+
+~~~yaml
+Version: 1
+Provider: ESA
+Release: GaiaDR4
+Field: {Frame: ICRS, CenterDeg: [80.89, -69.76], RadiusDeg: 0.0044}
+Depth: {GMaxExclusive: 20.5, Breaks: [19]}
+RABreaks: [80.89]
+Cache: tiny-cache
+Output: tiny-output
+~~~
+
+~~~sh
+spectre prepare-star-catalog Tiny.yaml --dry-run
+spectre prepare-star-catalog Tiny.yaml --acquire-only --live
+spectre prepare-star-catalog Tiny.yaml --verify-only
+spectre prepare-star-catalog Tiny.yaml --offline --acquire-only
+~~~
+
+Only the second command permits network access. It needs working TLS
+trust roots, a POSIX main thread with a free real-time timer, and a
+private filesystem supporting the lease and durable publication below.
+It sends serial read-only ADQL to the ESA Gaia Archive synchronous TAP
+endpoint. No credentials, proxies, redirects or asynchronous jobs.
+First check the DR4 field schema and aggregate counts. Nonempty cells
+also require ordered ID queries and matching nine-column BINARY2 rows.
+The cone includes its rim. RA breaks partition [0,360) with a shared
+boundary owned on the right. Without breaks there is one RA stripe.
+The result remains subject to the local cone tolerance described below.
+
+One campaign allows up to 2000 base IDs, 24 requests, 16 MiB each of
+wire and decoded bodies, and 900 seconds from the first journal start.
+Every attempt reserves 1 MiB in each budget. Successful uncompressed
+bodies must be smaller than that. Timeouts and ambiguous attempts stop
+the campaign. A first 429 or 503 exits 4 and records a retry time.
+Repeat the same command after that time. A second rejection stops the
+campaign. Preserve the cache on error. Never reset a budget by deleting
+the journal. Extend depth within the same limits by retaining the old
+upper edge as a break and appending new shells. Cached responses are
+rechecked on reuse. A verified repeat uses zero requests.
+
+The final `.esa` manifest binds the exact queries, raw response hashes
+and native stripe receipts. Incomplete work has no valid final manifest.
+Save its SHA-256 separately and compare on replay. A successful manifest
+provides local delivery integrity and agreement between service queries.
+Source values and the count are not independently guaranteed by ESA.
+The archive can change between requests. There is no immutable remote
+revision or independent per-row photometry digest. Use this evidence
+only for local experiments that accept those limitations. Preserve
+ESA/Gaia/DPAC credits and follow the Gaia release citation requirements.
+
+## Configuration and limits
 
 Use one plain YAML document up to 64 KiB and 12 nested collections.
 Aliases, anchors, explicit tags, duplicate keys and unknown options fail.
@@ -130,6 +191,13 @@ when set. Present origins use one-based positions in the pinned receipt
 dictionaries. The first shell has no lower bound. Subsequent lower
 bounds equal the previous exclusive limit.
 
+For v2, first verify the entire ESA manifest and compare its saved pin.
+Each entry in `units` gives `lower`, `upper`, a `receipt` filename relative
+to Output, its `sha256` and its count. Use that pin with the shared Cache.
+The native reader checks the stripe predicate and each delivered row.
+The `esa-local-` revision identifies local evidence. Individual units
+cannot establish field coverage by themselves.
+
 The index owns a copy of directions, exact IDs and original row numbers.
 Use each match's `original_row` against the original row order. Results
 own three ID-sorted lists. Candidates are a superset. Inside contains
@@ -175,10 +243,11 @@ const auto stats = catalog.visit(
 
 The last three build arguments are trusted partition count, records per
 block (1 to 32768) and merge fan-in (2 to 32). Multiple inputs require
-an external synthetic plan of at most 1024 pinned receipts covering
+a trusted plan of at most 1024 pinned receipts covering
 contiguous half-open RA stripes from 0 to 360 degrees. They must share
-one revision, cone and shell plan. Acquisition v1 has no stripe selection
-in its queries. This fixture convention cannot certify survey completeness.
+one revision, cone and shell plan. Supply the exact ordered bounds,
+paths and pins from the verified ESA manifest for v2. The older v1
+stripe convention is synthetic and has no stripe predicate in ADQL.
 
 The builder sorts one bounded receipt at a time, merges by numeric ID
 and rejects duplicates. Reserve space for up to two copies of the 56-byte

@@ -7,6 +7,7 @@ spectre_python_add_module(
   PYTHON_FILES
   Python/__init__.py
   Python/Acquisition.py
+  Python/Esa.py
   Python/Gaia.py
   Python/Prepare.py
   )

@@ -41,7 +41,9 @@ struct Observations {
   std::vector<Observation> rows;
 };
 
-/// Verify a pinned v1 receipt against a separate trusted stationary cache.
+/// Verify a pinned v1 or ESA local v2 receipt against a stationary cache.
+/// For v2 first verify the complete ESA manifest and use its stripe pins.
+/// These attest local delivery only. No archive snapshot is implied.
 /// Returns owned data or throws on any missing, malformed or unsupported
 /// input. The acquisition footprint is independent of science queries.
 Observations read_observations(const std::filesystem::path& receipt,
