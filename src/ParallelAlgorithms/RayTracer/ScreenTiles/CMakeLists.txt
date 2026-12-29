@@ -41,3 +41,17 @@ set_property(SOURCE GroupedImage.cpp CompactImage.cpp PhysicalFrame.cpp Analytic
 
 add_subdirectory(Actions)
 add_subdirectory(Diagnostics)
+
+add_library(ScreenImage STATIC
+  ScreenImage.cpp
+  ScreenImage.hpp
+  ScreenReader.cpp
+  ScreenStorage.cpp
+  ScreenStorage.hpp
+  ScreenWriter.cpp
+  )
+target_include_directories(ScreenImage PUBLIC ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(ScreenImage PRIVATE HDF5::HDF5)
+if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(ScreenImage PRIVATE -fno-fast-math -ffp-contract=off)
+endif()

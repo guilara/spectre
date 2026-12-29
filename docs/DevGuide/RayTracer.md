@@ -1919,3 +1919,119 @@ bytes. Treat all linked files as immutable. A missing decision forces
 fresh region writes. Never edit an old attempt to repair a frame.
 Recovery does not authorize physical work. Local process interruption
 is distinct from power loss, migration and multi-node failures.
+
+### Native HDF5 screen images
+
+The standalone `ScreenImage` library stores an instantaneous Image 1.0
+observation in a private directory. Include
+`ParallelAlgorithms/RayTracer/ScreenTiles/ScreenImage.hpp`. No executable
+option selects this library yet. Keep existing Compact and Grouped outputs
+and readers. A volume reader expects different geometry and metadata.
+
+Give each observation its own directory keyed by the exact run, camera,
+sequence, frame, exposure and pass. Coordinate epoch may repeat. The
+caller resolves immutable configuration, observer, model, projection and
+selection references. Include the chart, camera event and tetrad, sampling
+and propagation policies, exposure, reconstruction, filter, detector
+geometry and decision rule in those definitions. Never use node IDs,
+attempt numbers or placement seeds as scientific keys. Supply observer
+proper time only with a clock origin.
+
+An example for a two-pixel standalone fixture follows. The reference
+names denote definitions supplied by the caller.
+
+~~~cpp
+namespace im = screen_tiles::image;
+im::Plan plan{};
+auto& a = plan.image;
+a.run = "demo";
+a.camera = "left";
+a.sequence = "pair";
+a.exposure = "instant";
+a.pass = "final";
+a.frame = 7;
+a.config = "flat-demo-v1";
+a.observer = "static-origin-v1";
+a.projection = "two-pixel-v1";
+a.model = "scalar-demo-v1";
+a.selection = "none";
+a.length_unit = "M";
+a.width = 2;
+a.height = 1;
+a.channels = {{"light", "model", "linear-v1", "scalar"}};
+plan.generation = 9;
+plan.attempt = 1;
+plan.side = 2;
+plan.nodes = 1;
+plan.owners = {0};
+im::begin("demo-left-7", plan);
+im::PackWriter writer("demo-left-7", plan, 0);
+writer.submit(9, 1, 0, {{0.1, 0.1}, {0., 0.25}, {-0., 3.}, {}, {1, 17}});
+im::publish("demo-left-7", plan, {writer.finish()});
+const auto observation = im::read("demo-left-7");
+~~~
+
+Use one writer per active node. Raster tile IDs increase across x first.
+Supply one owner per clipped tile. The codec accepts any delivery order
+and borrows a single tile until submit returns. Return that credit before
+waiting for more tiles. Finish closes and verifies a pack. Publication
+rechecks every pack and creates the authoritative `frame.h5` by exclusive
+hard link. Require one filesystem, hard links, a trusted private directory
+and immutable files. Abandon a failed attempt. Retry in a fresh subdirectory
+with a new attempt number. Never repair, unlink or overwrite a winner.
+Successful publication gives neither power-loss durability nor a physical
+checkpoint.
+
+Serialize HDF5 across the process, including file construction, destruction,
+verification and callbacks. Use the same synchronization domain as other
+serial HDF5 users. Release the queue lock before entering I/O. A separate
+writer mutex cannot enforce this requirement.
+
+The root datasets use fixed little-endian types. Read `Packs` as rows of
+four unsigned 64-bit integers giving node, tile count, pixel count and
+checksum. An empty node has zero counts and checksum. Each active file
+has a `Rectangles` index with eight unsigned 64-bit integers per row.
+The following h5py example inspects one tile. Use the native reader or
+the independent Test_ScreenImage.py checks for integrity verification.
+
+~~~py
+from pathlib import Path
+
+import h5py
+
+root = Path("demo-left-7")
+with h5py.File(root / "frame.h5") as frame:
+    attempt = int(frame["Attempt"][0])
+    channels = int(frame["Channels"][0])
+    node = int(frame["Owners"][0])
+path = root / f"attempt-{attempt}" / f"pack-{node}.h5"
+with h5py.File(path) as pack:
+    tile, x, y, w, h, offset, n, checksum = map(
+        int, pack["Rectangles"][:8]
+    )
+    u = pack["Unknown"][offset : offset + n].reshape(h, w)
+    means = pack["Means"][
+        channels * offset : channels * (offset + n)
+    ].reshape(h, w, channels)
+    strict = u == 0.0
+~~~
+
+The visitor passed to `read` receives the whole tile rectangle, the
+intersecting window in absolute coordinates and the borrowed columns.
+Consume results provisionally until successful return. A quick crop
+checks all indices and just the touching payloads. The default full
+mode verifies every payload even when returning only a crop. The upper
+crop edges clip to the visible raster. Pixel centers use x right, y down.
+Omega is in sr. Unknown is a fraction of the original weight. Means
+are linear, common-support model values with missing light omitted
+from the numerator. Use `strict_mean` and `flux` to derive NaNs for
+unknown weight above zero. Zero light alone never identifies a cause.
+
+For Grouped import preserve its original descriptor and proof externally
+at the referenced immutable location. Retain the eight diffuse channels
+and four assessment fractions, mark coarse evidence with 512 and add
+256 for unknown weight. Copy decision bits including exterior sites.
+With no proof, use `unavailable` and zero key counts. Ordinary images
+without selection use `none`. Neither case reconstructs a lens map,
+sample history or restart state. Keep those products independently
+versioned and linked to the exact observation.

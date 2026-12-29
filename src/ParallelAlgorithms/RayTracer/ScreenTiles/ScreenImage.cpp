@@ -1,0 +1,124 @@
+// Distributed under the MIT License.
+// See LICENSE.txt for details.
+
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenImage.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <set>
+#include <stdexcept>
+
+namespace screen_tiles::image {
+namespace {
+void require(bool valid) {
+  if (!valid) {
+    throw std::invalid_argument("Invalid screen image");
+  }
+}
+void text(const std::string& value) {
+  require(!value.empty() && value.size() < 256 &&
+          std::all_of(value.begin(), value.end(),
+                      [](char c) { return c >= 32 && c <= 126; }));
+}
+}  // namespace
+void validate(const Plan& p) {
+  const auto& a = p.image;
+  for (const auto* v :
+       {&a.run, &a.camera, &a.sequence, &a.exposure, &a.pass, &a.config,
+        &a.observer, &a.projection, &a.model, &a.selection, &a.length_unit}) {
+    text(*v);
+  }
+  require(std::isfinite(a.epoch));
+  if (a.proper_time) {
+    require(std::isfinite(*a.proper_time));
+    text(a.clock_origin);
+  } else {
+    require(a.clock_origin.empty());
+  }
+  const bool legacy = !a.legacy.empty();
+  if (legacy) {
+    text(a.legacy);
+  }
+  require(legacy ? a.channels.size() == 8
+                 : (a.channels.size() == 1 || a.channels.size() == 3));
+  std::set<std::string> names;
+  const std::array<std::string, 8> diffuse{
+      "white", "dirR", "dirG", "dirB", "checker", "bandR", "bandG", "bandB"};
+  for (size_t i = 0; i < a.channels.size(); ++i) {
+    const auto& c = a.channels[i];
+    text(c.name);
+    text(c.space);
+    text(c.role);
+    require(c.unit == "model" && names.insert(c.name).second &&
+            (!legacy || c.name == diffuse[i]));
+  }
+  require(a.width > 0 && a.height > 0 && a.width <= 65536 &&
+          a.height <= 65536 && p.side > 0 && p.side <= 32 && p.nodes > 0 &&
+          p.nodes <= 256 && p.attempt > 0);
+  const auto n =
+      ((a.width + p.side - 1) / p.side) * ((a.height + p.side - 1) / p.side);
+  require(n <= 65536 && p.owners.size() == n);
+  for (auto owner : p.owners) {
+    require(owner < p.nodes);
+  }
+  require(a.visible_keys <= 67108864 && a.exterior_keys <= 67108864);
+  const auto keys = a.visible_keys + a.exterior_keys;
+  require(a.choices.size() == (keys + 7) / 8);
+  require(keys > 0 ? a.selection != "none" && a.selection != "unavailable"
+                   : a.selection == (legacy ? "unavailable" : "none"));
+  if (keys % 8 != 0) {
+    require((a.choices.back() >> (keys % 8)) == 0);
+  }
+}
+Rectangle rectangle(const Plan& p, Id tile) {
+  require(tile < p.owners.size() && p.side > 0 && p.side <= 32 &&
+          p.image.width > 0 && p.image.width <= 65536 && tile < 65536);
+  const auto cols = (p.image.width + p.side - 1) / p.side;
+  const auto x = (tile % cols) * p.side;
+  const auto y = (tile / cols) * p.side;
+  require(y < p.image.height);
+  return {x, y, std::min(p.side, p.image.width - x),
+          std::min(p.side, p.image.height - y)};
+}
+void validate(const Image& a, const Tile& t, Id n) {
+  const auto k = a.channels.size();
+  require(n > 0 && n <= 1024 && (k == 1 || k == 3 || k == 8) &&
+          t.omega.size() == n && t.unknown.size() == n &&
+          t.causes.size() == n && t.means.size() == n * k &&
+          t.assessment.size() == (k == 8 ? 4 * n : 0));
+  for (Id i = 0; i < n; ++i) {
+    const double u = t.unknown[i];
+    const auto c = t.causes[i];
+    require(std::isfinite(t.omega[i]) && t.omega[i] > 0. && u >= 0. &&
+            u <= 1. + 1.e-12);
+    if (k == 8) {
+      require(c == (u == 0. ? Legacy : (Legacy | Unclassified)));
+      double sum = 0.;
+      for (Id j = 0; j < 4; ++j) {
+        const double f = t.assessment[4 * i + j];
+        require(f >= 0.);
+        sum += f;
+      }
+      require(std::abs(sum - 1.) <= 1.e-12 &&
+              t.assessment[4 * i + 2] + t.assessment[4 * i + 3] <= u + 1.e-12);
+    } else {
+      require(c > 0 && c < Legacy &&
+              ((c & (Miss | Incomplete | Unavailable | Failed |
+                     InvalidPrediction | Ambiguous | Unclassified)) != 0) ==
+                  (u > 0.) &&
+              (u >= 1. || (c & (Light | Absent)) != 0));
+    }
+    for (Id j = 0; j < k; ++j) {
+      const auto v = t.means[k * i + j];
+      require(std::isfinite(v) && (k == 8 || (c & Light) != 0 || v == 0.));
+    }
+  }
+}
+double strict_mean(double preview, double unknown) {
+  return unknown == 0. ? preview : std::numeric_limits<double>::quiet_NaN();
+}
+double flux(double omega, double preview, double unknown) {
+  return omega * strict_mean(preview, unknown);
+}
+}  // namespace screen_tiles::image
