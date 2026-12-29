@@ -13,10 +13,17 @@ void require(bool ok) {
   }
 }
 }  // namespace
-Ledger::Ledger(const image::Plan& p, Id lane, Id node, Id bytes)
-    : ticket_{lane, p.generation, p.attempt}, node_(node) {
+void Limits::validate() const {
+  require(lanes >= 1 && lanes <= 8 && producers >= 1 && producers <= 64 &&
+          slots >= 1 && slots <= producers && pending <= producers &&
+          bytes > 0 && bytes <= 131072 * slots);
+}
+Ledger::Ledger(const image::Plan& p, Id lane, Id node, Id bytes, Limits limits)
+    : ticket_{lane, p.generation, p.attempt}, node_(node), limits_(limits) {
+  limits.validate();
   image::validate(p);
-  require(lane < 2 && node < p.nodes && bytes > 0 && bytes <= 131072);
+  require(lane < limits.lanes && node < p.nodes && bytes > 0 &&
+          bytes <= limits.bytes);
   const Id stride =
       18 + 8 * p.image.channels.size() + (p.image.legacy.empty() ? 0 : 32);
   sizes_.resize(p.owners.size());
@@ -27,22 +34,37 @@ Ledger::Ledger(const image::Plan& p, Id lane, Id node, Id bytes)
     auto r = image::rectangle(p, i);
     sizes_[i] = r.width * r.height * stride;
     require(sizes_[i] <= bytes);
+    limits_.slots = std::min(limits_.slots, bytes / sizes_[i]);
     ++expected_;
     pixels_ += r.width * r.height;
   }
 }
 void Ledger::grant(const Request& r) {
-  current_ = r;
-  bytes_ = sizes_[r.tile];
+  active_.push_back({r});
+  bytes_ += sizes_[r.tile];
   peak_ = std::max(peak_, bytes_);
+  concurrency_ = std::max<Id>(concurrency_, active_.size());
 }
 bool Ledger::reserve(const Request& r) {
   require((phase_ == Phase::Open || phase_ == Phase::Writing) &&
-          r.ticket == ticket_ && r.node == node_ && r.producer < 2 &&
-          r.tile < sizes_.size() && sizes_[r.tile] != 0 && !pending_);
-  if (current_) {
-    require(current_->tile != r.tile && current_->producer != r.producer);
-    pending_ = r;
+          r.ticket == ticket_ && r.node == node_ &&
+          r.producer < limits_.producers && r.tile < sizes_.size() &&
+          sizes_[r.tile] != 0);
+  const auto distinct = [&r](const Request& old) {
+    require(old.tile != r.tile && old.producer != r.producer);
+  };
+  for (const auto& c : active_) {
+    distinct(c.request);
+  }
+  for (const auto& q : pending_) {
+    distinct(q);
+  }
+  if (active_.size() == limits_.slots) {
+    if (pending_.size() == limits_.pending) {
+      throw Busy{};
+    }
+    pending_.push_back(r);
+    depth_ = std::max<Id>(depth_, pending_.size());
     ++waits_;
     return false;
   }
@@ -50,31 +72,46 @@ bool Ledger::reserve(const Request& r) {
   return true;
 }
 void Ledger::start(const Request& r) {
-  require(phase_ == Phase::Open && current_ == r);
-  phase_ = Phase::Writing;
+  require(phase_ == Phase::Open || phase_ == Phase::Writing);
+  for (auto& c : active_) {
+    if (c.request == r) {
+      require(!c.writing);
+      c.writing = true;
+      phase_ = Phase::Writing;
+      return;
+    }
+  }
+  require(false);
 }
-std::optional<Request> Ledger::complete(bool success) {
-  require(phase_ == Phase::Writing || phase_ == Phase::Draining);
-  bytes_ = 0;
+std::optional<Request> Ledger::complete(const Request& r, bool success) {
+  auto it = std::find_if(active_.begin(), active_.end(), [&](const Credit& c) {
+    return c.writing && c.request == r;
+  });
+  require(it != active_.end());
+  bytes_ -= sizes_[r.tile];
+  active_.erase(it);
   if (!success || phase_ == Phase::Draining) {
-    phase_ = Phase::Failed;
-    current_.reset();
-    pending_.reset();
+    phase_ = Phase::Writing;
+    cancel(ticket_);
     return {};
   }
-  sizes_[current_->tile] = 0;
+  sizes_[r.tile] = 0;
   ++count_;
-  current_.reset();
-  phase_ = Phase::Open;
-  if (pending_) {
-    grant(*pending_);
-    pending_.reset();
+  if (std::none_of(active_.begin(), active_.end(),
+                   [](const Credit& c) { return c.writing; })) {
+    phase_ = Phase::Open;
   }
-  return current_;
+  if (pending_.empty()) {
+    return {};
+  }
+  const Request next = pending_.front();
+  pending_.pop_front();
+  grant(next);
+  return next;
 }
 void Ledger::seal(Ticket t) {
   require(t == ticket_ && phase_ == Phase::Open && count_ == expected_ &&
-          !current_ && !pending_);
+          active_.empty() && pending_.empty());
   phase_ = Phase::Sealing;
 }
 void Ledger::sealed(const image::Receipt& r) {
@@ -95,19 +132,19 @@ void Ledger::cancel(Ticket t) {
   require(t == ticket_ && phase_ != Phase::Done &&
           phase_ != Phase::Publishing && phase_ != Phase::Failed &&
           phase_ != Phase::Draining);
-  pending_.reset();
-  if (phase_ == Phase::Writing) {
-    phase_ = Phase::Draining;
-    return;
-  }
-  current_.reset();
-  bytes_ = 0;
-  phase_ = Phase::Failed;
+  pending_.clear();
+  std::erase_if(active_, [this](const Credit& c) {
+    if (c.writing) {
+      return false;
+    }
+    bytes_ -= sizes_[c.request.tile];
+    return true;
+  });
+  phase_ = active_.empty() ? Phase::Failed : Phase::Draining;
 }
 Directory::Directory(const image::Plan& p, Id lane)
     : ticket_{lane, p.generation, p.attempt} {
   image::validate(p);
-  require(lane < 2);
   rows_.resize(p.nodes);
   seen_.resize(p.nodes);
   for (Id i = 0; i < p.nodes; ++i) {

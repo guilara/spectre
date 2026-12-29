@@ -5,12 +5,20 @@
 
 #include <charm++.h>
 #include <cstring>
+#include <functional>
+#include <memory>
 #include <pup_stl.h>
 #include <stdexcept>
 #include <string>
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/WriterProtocol.hpp"
 
 namespace screen_tiles::writer {
+/// Bind once before construction in a single-node, non-checkpointing phase.
+/// The supplier resolves the local observer anew for each calling entry.
+namespace detail {
+using Acquire = std::function<std::shared_ptr<void>()>;
+void install(Acquire acquire);
+}  // namespace detail
 /// Count before allocation. Only the startup message carries proof bytes.
 template <class P, class Sequence>
 void bounded(P& p, Sequence& sequence, Id limit) {
@@ -48,6 +56,9 @@ struct Start {
     p | a.epoch;
     bool proper = a.proper_time.has_value();
     p | proper;
+    if (p.isUnpacking()) {
+      a.proper_time.reset();
+    }
     if (proper) {
       double t = a.proper_time.value_or(0.);
       p | t;
@@ -102,13 +113,21 @@ struct Proof {
     p | receipt.checksum;
   }
 };
-enum class Event : Id { Ready, Grant, Ack, Sealed, Published, Failed };
+enum class Event : Id {
+  Ready,
+  Grant,
+  Ack,
+  Sealed,
+  Published,
+  Failed,
+  Pressure
+};
 /// Local multicore notifications contain value fields only.
 struct Reply {
   Event event{};
   Request request{};
   image::Receipt receipt{};
-  Id peak{}, waits{}, count{};
+  Id depth{}, concurrency{}, peak{}, waits{}, count{};
   double writing{}, closing{}, publication{}, waited{};
   void send(const CkCallback& callback) const {
     callback.send(sizeof(Reply), this);

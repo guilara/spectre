@@ -3,7 +3,7 @@
 
 module ScreenService {
   nodegroup ScreenWriter {
-    entry ScreenWriter(bool isolated);
+    entry ScreenWriter(screen_tiles::writer::Limits limits, bool isolated);
     entry void open(screen_tiles::writer::Start description, CkCallback reply);
     entry void reserve(screen_tiles::writer::Request request, CkCallback grant);
     entry void submit(screen_tiles::writer::Payload data);

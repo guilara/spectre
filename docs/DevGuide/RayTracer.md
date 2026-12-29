@@ -2042,45 +2042,56 @@ The `ScreenWriterService` test integration uses the nonmigrating
 `ScreenWriter` nodegroup from `ScreenService.ci`. It owns a verified
 `image::PackWriter` for each active observation. The production ScreenTiles
 executable and Grouped reader have no dependency on this service.
-Use the registered `Unit.ParallelAlgorithms.ScreenWriter.Service` test
-for a solver-free demonstration. Its driver runs on the multicore Charm
-runtime, one node, one or two PEs, one producer group and two observations.
-The two cameras may share the same coordinate time.
+Use the registered `Unit.ParallelAlgorithms.ScreenWriter.Service` and
+`Unit.ParallelAlgorithms.ScreenWriter.Observer` tests for solver-free
+examples. The supported topology is one multicore Charm node in one
+process. Tests use up to four PEs. Never checkpoint or migrate a live
+service. Exit the phase only after terminal replies and quiescence.
 
-The driver must be the sole HDF5 user in its address space. Construction
-requires explicit isolation and rejects unsupported PE or node counts.
-All HDF5 operations in this driver share a single I/O gate, including
-handle destruction on error. The queue mutex protects only short state
-transitions. Release it before I/O and message sends. This gate is
-independent of ObserverWriter's H5FileLock. Do not run this service with
-other HDF5 clients until they all share an exclusion mechanism.
+Choose one synchronization mode before starting the service.
 
-1. Open a fresh lane with immutable scientific metadata, a unique root,
-   the generation and attempt, and an owner for every clipped tile.
-   Each lane is used once, even after failure. The isolated service
-   requires a single real owner. The protocol also checks explicit
-   zero receipts for empty logical owners in tests.
-2. Wait for Ready. Reserve by ticket, node, producer and tile. Permit
-   one outstanding request per producer per observation. The grant
-   covers the exact column sizes. Only then build a complete owned
-   payload. One tile is active per lane, with at most one other
-   reservation waiting. Waiting producers yield to the scheduler.
-3. Submit once. After checked HDF5 transfer the writer frees the
-   payload, acknowledges the controller and grants the next request.
-   These acknowledgements return memory credits. They are provisional
-   until full publication. Do not hold a producer buffer while waiting
-   for the whole observation.
-4. Finish after every acknowledgement. Echo the verified receipt to the
-   single publication coordinator. Require a matching ticket, complete
-   receipt directory and full manifest readback. Publish by exclusive
-   hard link. Drain all callbacks and require terminal status for each
-   lane in addition to Charm quiescence.
-5. Before publication, cancel an abandoned lane and drain active work.
-   Once publishing starts, resolve the publication result before any
-   retry. Retain failed attempts. Regenerate into a fresh attempt and
-   a new service instance only after checking for a valid winner.
-   Never migrate or checkpoint live writer state. The timed cancellation
-   test injects an overdue producer. It cannot establish process loss.
+- In an isolated process pass `true` at construction. All instances
+  share a process mutex. Exclude other HDF5 users.
+- For coexistence, initialize ObserverWriter first. Bind its proxy once
+  in Execute and pass `false`. Each entry resolves the local branch and
+  calls `observers::Actions::GetLockPointer<observers::Tags::H5FileLock>`.
+  Use the returned lock only in this entry. Hold it through complete
+  synchronous codec calls including both verification passes, exceptions
+  and handle destruction. Never acquire again in nested helpers. Release
+  before sending. This covers ordinary observer actions taking that tag.
+  Other clients require their own audit. HDF5 thread safety alone gives
+  no such ordering. Lock waits and file access occupy a PE.
+
+1. Set `writer::Limits` once. Choose 1–8 lanes, 1–64 producers per lane,
+   1–producers slots and 0–producers pending requests per lane. Each lane
+   has an independent byte ceiling up to 131072 times its slots. Open
+   once per ticket with a fresh directory and capacity within that limit.
+   Use strictly increasing (generation, attempt) per lane. The service
+   keeps a high water mark even after a claimed attempt fails. Equal
+   coordinate times are allowed. The service requires one owner. The
+   separate receipt directory also verifies empty logical owners.
+2. Wait for Ready. Reserve by ticket, node, producer and canonical tile.
+   Allow one outstanding request per producer per observation. Each slot
+   reserves room for the largest owned tile. An impossible capacity fails
+   before file creation. FIFO waiters retain descriptors only. Pressure
+   returns a refused descriptor to the controller. Retry it in order on
+   a credit return. Never poll. Provision pending space for all other
+   producers to avoid external retries.
+3. Form owned pixel columns only after Grant. Submit once. The writer
+   frees payload data before returning credit and promoting the next
+   waiter. An Ack is provisional. The byte count covers logical columns.
+   Budget separately for vector slack, serialization, metadata, HDF5
+   caches and verification. Bound upstream traffic as well.
+4. Finish after every acknowledgement. Echo the verified receipt for
+   publication. The startup plan moves into the pack and back at seal,
+   then into publication. A fresh manifest decode and second full pack
+   scan precede exclusive hard link creation.
+5. Cancel abandoned work before publication. Failure revokes all grants
+   and waiters for the ticket after in-flight writes drain. Ignore late
+   replies for revoked tickets. Once publishing starts, await the result.
+   Drain producers and callbacks before lane reuse. Check for a valid
+   winner before retrying in a new attempt. Retain failures for inspection.
+   The timed test exercises a delayed producer, without process loss.
 
 The maximum visible decision count in Image 1.0 is now 134,217,728
 bits. Exterior capacity remains 67,108,864 bits. The byte stream is

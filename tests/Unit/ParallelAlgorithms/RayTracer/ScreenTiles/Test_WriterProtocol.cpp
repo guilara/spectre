@@ -85,11 +85,11 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.ScreenWriter.Protocol",
   CHECK_THROWS_AS(ledger.start(other), std::invalid_argument);
   ledger.start(r);
   CHECK_THROWS_AS(ledger.start(r), std::invalid_argument);
-  CHECK(ledger.complete(true) == other);
+  CHECK(ledger.complete(r, true) == other);
   CHECK(ledger.peak() == 26624);
   CHECK_THROWS_AS(ledger.reserve(r), std::invalid_argument);
   ledger.start(other);
-  CHECK_FALSE(ledger.complete(true));
+  CHECK_FALSE(ledger.complete(other, true));
   CHECK(ledger.bytes() == 0);
   CHECK(ledger.count() == 2);
   ledger.seal(t);
@@ -102,7 +102,7 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.ScreenWriter.Protocol",
   CHECK_THROWS_AS(ledger.cancel(t), std::invalid_argument);
   ledger.published(true);
   CHECK(ledger.phase() == Phase::Done);
-  CHECK_THROWS_AS(ledger.complete(true), std::invalid_argument);
+  CHECK_THROWS_AS(ledger.complete(other, true), std::invalid_argument);
   CHECK_THROWS_AS(ledger.reserve(other), std::invalid_argument);
   for (int mode = 0; mode < 3; mode++) {
     Ledger interrupted(p, 0, 1, 131072);
@@ -119,12 +119,49 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.ScreenWriter.Protocol",
         CHECK(interrupted.phase() == Phase::Draining);
         CHECK(interrupted.bytes() == 26);
       }
-      CHECK_FALSE(interrupted.complete(mode == 1));
+      CHECK_FALSE(interrupted.complete(r, mode == 1));
     }
     CHECK(interrupted.bytes() == 0);
     CHECK(interrupted.phase() == Phase::Failed);
     CHECK_THROWS_AS(interrupted.seal(t), std::invalid_argument);
   }
+  const Limits expanded{3, 5, 2, 1, 53248};
+  for (auto invalid :
+       {Limits{0}, Limits{9}, Limits{2, 0}, Limits{1, 65}, Limits{2, 2, 3},
+        Limits{1, 2, 1, 3}, Limits{1, 2, 1, 0, UINT64_MAX}}) {
+    CHECK_THROWS_AS(invalid.validate(), std::invalid_argument);
+  }
+  const Ticket third{2, p.generation, 1};
+  Request a{third, 0, 0, 1}, b{third, 0, 1, 2}, c{third, 0, 2, 3},
+      d{third, 0, 3, 4};
+  Ledger multi(p, 2, 0, 53248, expanded);
+  CHECK(multi.reserve(a));
+  CHECK(multi.reserve(b));
+  CHECK_FALSE(multi.reserve(c));
+  CHECK_THROWS_AS(multi.reserve(d), Busy);
+  CHECK_THROWS_AS(multi.reserve({third, 0, 2, 4}), std::invalid_argument);
+  CHECK_THROWS_AS(multi.reserve({third, 0, 5, 4}), std::invalid_argument);
+  CHECK(multi.depth() == 1);
+  CHECK(multi.concurrency() == 2);
+  multi.start(a);
+  multi.start(b);
+  auto drain = multi;
+  drain.cancel(third);
+  CHECK_FALSE(drain.complete(a, true));
+  CHECK(drain.phase() == Phase::Draining);
+  CHECK_FALSE(drain.complete(b, false));
+  CHECK(drain.phase() == Phase::Failed);
+  CHECK(drain.bytes() == 0);
+  CHECK(multi.complete(b, true) == c);
+  CHECK_FALSE(multi.reserve(d));
+  CHECK(multi.complete(a, true) == d);
+  multi.cancel(third);
+  CHECK(multi.bytes() == 0);
+  Ledger tight(p, 2, 0, 26624, expanded);
+  CHECK(tight.reserve(a));
+  CHECK_FALSE(tight.reserve(b));
+  CHECK(tight.concurrency() == 1);
+  CHECK_THROWS_AS(tight.complete(a, true), std::invalid_argument);
   Ledger empty(p, 0, 2, 1);
   empty.seal(t);
   empty.sealed({2, 0, 0, 0});

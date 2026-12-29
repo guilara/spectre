@@ -27,7 +27,9 @@ def fnv(arrays):
     return value
 
 
-def verify(root, side, channels, attempt, nodes=3):
+def verify(
+    root, side, channels, attempt, nodes=3, camera=None, generation=BASE + 1
+):
     with h5py.File(root / "frame.h5") as f:
         for key, value in {
             "ImageMajor": 1,
@@ -38,7 +40,7 @@ def verify(root, side, channels, attempt, nodes=3):
             "Nodes": nodes,
             "TileSide": side,
             "Attempt": attempt,
-            "Generation": BASE + 1,
+            "Generation": generation,
             "VisibleKeys": 8,
             "ExteriorKeys": 3,
             "Channels": channels,
@@ -47,7 +49,7 @@ def verify(root, side, channels, attempt, nodes=3):
             check(f[key].dtype == "<u8" and f[key][:].tolist() == [value])
         for key, value in {
             "Run": b"test",
-            "Camera": b"left" if channels == 1 else b"right",
+            "Camera": camera or (b"left" if channels == 1 else b"right"),
             "Exposure": b"instant",
             "Pass": b"corrected",
             "Sequence": b"pair",

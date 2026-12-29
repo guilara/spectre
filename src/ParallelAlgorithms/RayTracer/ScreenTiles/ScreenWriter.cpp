@@ -20,20 +20,19 @@ struct PackWriter::State {
   std::vector<bool> seen;
   detail::File file;
   bool active = true;
-  State(const std::filesystem::path& path, const Plan& p, Id producer)
+  State(const std::filesystem::path& path, Plan p, Id producer)
       : root(path),
-        plan(p),
+        plan(std::move(p)),
         node(producer),
         entries(detail::index(plan, node)),
         seen(entries.rows.size()),
         file(detail::pack(root, plan, node), true) {}
 };
-PackWriter::PackWriter(const std::filesystem::path& root, const Plan& plan,
-                       Id node) {
+PackWriter::PackWriter(const std::filesystem::path& root, Plan plan, Id node) {
   validate(plan);
   check(std::find(plan.owners.begin(), plan.owners.end(), node) !=
         plan.owners.end());
-  state_ = std::make_unique<State>(root, plan, node);
+  state_ = std::make_unique<State>(root, std::move(plan), node);
 }
 PackWriter::~PackWriter() = default;
 void PackWriter::submit(Id generation, Id attempt, Id tile, const Tile& data) {
@@ -53,19 +52,21 @@ void PackWriter::submit(Id generation, Id attempt, Id tile, const Tile& data) {
   s.seen[i] = true;
   s.active = true;
 }
-Receipt PackWriter::finish() {
+Receipt PackWriter::finish(Plan* sealed_plan) {
   auto& s = *state_;
   check(std::exchange(s.active, false) &&
         std::find(s.seen.begin(), s.seen.end(), false) == s.seen.end());
   const auto result = detail::seal(s.file, s.plan, s.node, s.entries);
   s.file.handle.close();
   check(detail::scan(s.root, s.plan, s.node) == result);
+  if (sealed_plan != nullptr) {
+    *sealed_plan = std::move(s.plan);
+  }
   return result;
 }
-void publish(const std::filesystem::path& root, const Plan& plan,
+void publish(const std::filesystem::path& root, Plan plan,
              const std::vector<Receipt>& receipts) {
   validate(plan);
-  Plan prepared = plan;
   std::vector<Receipt> table;
   for (Id i = 0; i < plan.nodes; ++i) {
     table.push_back({i, 0, 0, 0});
@@ -76,11 +77,11 @@ void publish(const std::filesystem::path& root, const Plan& plan,
   }
   const auto pending = detail::directory(root, plan) / "pending.h5";
   detail::File file(pending, true);
-  detail::manifest(file, prepared, table);
+  detail::manifest(file, plan, table);
   file.handle.close();
   Plan reopened{};
   detail::verify(root, pending, reopened);
-  check(detail::identity(prepared) == detail::identity(reopened));
+  check(detail::identity(plan) == detail::identity(reopened));
   std::filesystem::create_hard_link(pending, root / "frame.h5");
 }
 }  // namespace screen_tiles::image

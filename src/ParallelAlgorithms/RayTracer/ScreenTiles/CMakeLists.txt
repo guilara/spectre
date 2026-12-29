@@ -71,6 +71,7 @@ add_custom_command(
 add_library(ScreenWriterService STATIC
   ScreenService.cpp
   ScreenMessages.hpp
+  ScreenObserver.hpp
   ScreenService.decl.h ScreenService.def.h)
 target_include_directories(ScreenWriterService PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(ScreenWriterService PUBLIC

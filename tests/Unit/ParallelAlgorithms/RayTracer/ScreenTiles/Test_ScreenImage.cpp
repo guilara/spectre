@@ -29,7 +29,7 @@ void fails(F operation) {
   }
   throw std::runtime_error("Expected screen image rejection");
 }
-void stream(const fs::path& root) {
+void stream(const fs::path& root, Id generation = base + 1) {
   Id n = 0;
   const auto plan =
       read(root, [&](const auto& r, const auto& window, const Tile& t) {
@@ -49,7 +49,7 @@ void stream(const fs::path& root) {
         }
       });
   expect(n == 65 * 33 && plan.image.frame == base &&
-         plan.generation == base + 1 &&
+         plan.generation == generation &&
          plan.image.choices == std::vector<uint8_t>{129, 4});
 }
 void example(const fs::path& root) {
@@ -193,6 +193,8 @@ int main(int argc, char** argv) try {
   const fs::path root = argv[2];
   if (mode == "write") {
     example(root);
+  } else if (mode == "next") {
+    stream(root, base + 2);
   } else if (mode == "read") {
     stream(root);
   } else if (mode == "quick") {

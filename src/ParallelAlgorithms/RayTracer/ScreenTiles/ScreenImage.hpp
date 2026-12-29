@@ -76,21 +76,21 @@ double flux(double omega, double preview, double unknown);
 void begin(const std::filesystem::path& root, const Plan& plan);
 class PackWriter {
  public:
-  PackWriter(const std::filesystem::path& root, const Plan& plan, Id node);
+  PackWriter(const std::filesystem::path& root, Plan plan, Id node);
   ~PackWriter();
   PackWriter(const PackWriter&) = delete;
   PackWriter& operator=(const PackWriter&) = delete;
   /// Release input capacity on return. Abandon the attempt on any failure.
   void submit(Id generation, Id attempt, Id tile, const Tile& data);
-  /// Only after close and full readback.
-  Receipt finish();
+  /// After full readback, optionally transfer the immutable snapshot out.
+  Receipt finish(Plan* sealed_plan = nullptr);
 
  private:
   struct State;
   std::unique_ptr<State> state_;
 };
 /// One receipt per active node. Empty nodes are inferred from the full plan.
-void publish(const std::filesystem::path& root, const Plan& plan,
+void publish(const std::filesystem::path& root, Plan plan,
              const std::vector<Receipt>& receipts);
 enum class Integrity { Quick, Full };
 /// Data is provisional until read returns. Visitor receives a whole

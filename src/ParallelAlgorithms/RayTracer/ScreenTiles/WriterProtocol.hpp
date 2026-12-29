@@ -3,15 +3,31 @@
 
 #pragma once
 
-#include <array>
 #include <cstdint>
+#include <deque>
 #include <optional>
+#include <stdexcept>
 #include <vector>
 
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenImage.hpp"
 
 namespace screen_tiles::writer {
 using image::Id;
+struct Limits {
+  Id lanes = 2, producers = 2, slots = 1, pending = 1, bytes = 131072;
+  void validate() const;
+  template <class P>
+  void pup(P& p) {
+    p | lanes;
+    p | producers;
+    p | slots;
+    p | pending;
+    p | bytes;
+  }
+};
+struct Busy : std::runtime_error {
+  Busy() : std::runtime_error("Admission queue full") {}
+};
 struct Ticket {
   Id lane{}, generation{}, attempt{};
   bool operator==(const Ticket&) const = default;
@@ -47,10 +63,11 @@ enum class Phase {
 /// Bounded admission state. No payloads, handles, locking or messaging.
 class Ledger {
  public:
-  Ledger(const image::Plan& plan, Id lane, Id node, Id bytes);
+  Ledger(const image::Plan& plan, Id lane, Id node, Id bytes,
+         Limits limits = {});
   bool reserve(const Request& request);
   void start(const Request& request);
-  std::optional<Request> complete(bool success);
+  std::optional<Request> complete(const Request& request, bool success);
   void seal(Ticket ticket);
   void sealed(const image::Receipt& receipt);
   void commit(Ticket ticket, const image::Receipt& receipt);
@@ -60,6 +77,8 @@ class Ledger {
   Id bytes() const { return bytes_; }
   Id peak() const { return peak_; }
   Id waits() const { return waits_; }
+  Id depth() const { return depth_; }
+  Id concurrency() const { return concurrency_; }
   Id count() const { return count_; }
 
  private:
@@ -68,7 +87,14 @@ class Ledger {
   Id node_, expected_ = 0, pixels_ = 0, bytes_ = 0, peak_ = 0, waits_ = 0,
             count_ = 0;
   std::vector<Id> sizes_;
-  std::optional<Request> current_, pending_;
+  struct Credit {
+    Request request;
+    bool writing = false;
+  };
+  Limits limits_;
+  Id depth_ = 0, concurrency_ = 0;
+  std::vector<Credit> active_;
+  std::deque<Request> pending_;
   image::Receipt receipt_{};
   Phase phase_ = Phase::Open;
 };

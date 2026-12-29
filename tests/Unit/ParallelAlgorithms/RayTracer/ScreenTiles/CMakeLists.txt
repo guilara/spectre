@@ -57,5 +57,22 @@ if (ENABLE_PYTHON)
     ${CMAKE_BINARY_DIR}/bin/charmrun
     $<TARGET_FILE:TestScreenService> $<TARGET_FILE:TestScreenImage>)
   set_tests_properties(Unit.ParallelAlgorithms.ScreenWriter.Service
-    PROPERTIES LABELS "unit;parallel" TIMEOUT 150 PROCESSORS 2)
+    PROPERTIES LABELS "unit;parallel" TIMEOUT 150 PROCESSORS 4)
+endif()
+
+add_spectre_executable(TestScreenObserver EXCLUDE_FROM_ALL
+  Test_ScreenObserver.cpp
+  )
+target_link_libraries(TestScreenObserver PRIVATE Charmxx::main
+  ScreenWriterService Observer DataStructures ErrorHandling Informer Options
+  Parallel Printf Utilities)
+add_dependencies(TestScreenObserver TestScreenImage)
+if (ENABLE_PYTHON)
+  add_test(NAME Unit.ParallelAlgorithms.ScreenWriter.Observer
+    COMMAND ${Python_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/Test_ScreenObserver.py
+    ${CMAKE_BINARY_DIR}/bin/charmrun
+    $<TARGET_FILE:TestScreenObserver> $<TARGET_FILE:TestScreenImage>)
+  set_tests_properties(Unit.ParallelAlgorithms.ScreenWriter.Observer
+    PROPERTIES LABELS "unit;parallel" TIMEOUT 90 PROCESSORS 4)
 endif()
