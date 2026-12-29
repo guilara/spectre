@@ -63,6 +63,7 @@ class Cli(click.Group):
             "interpolate-to-mesh",
             "interpolate-to-points",
             "plot",
+            "prepare-star-catalog",
             "render-1d",
             "render-3d",
             "render-black-hole",
@@ -202,6 +203,12 @@ class Cli(click.Group):
             from spectre.Visualization import plot_command
 
             return plot_command
+        elif name == "prepare-star-catalog":
+            from spectre.IO.StarCatalog.Prepare import (
+                prepare_star_catalog_command,
+            )
+
+            return prepare_star_catalog_command
         elif name == "render-1d":
             from spectre.Visualization.Render1D import render_1d_command
 

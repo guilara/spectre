@@ -38,6 +38,7 @@ add_subdirectory(Exporter)
 add_subdirectory(External)
 add_subdirectory(H5)
 add_subdirectory(Logging)
+add_subdirectory(StarCatalog)
 
 # These two libraries should move to ParallelAlgorithms
 add_subdirectory(Importers)
