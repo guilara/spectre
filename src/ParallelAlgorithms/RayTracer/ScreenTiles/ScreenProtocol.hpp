@@ -32,6 +32,8 @@ struct Config {
   StencilPolicy policy = StencilPolicy::Retain;
   DirectBudget direct{};
   Snapshot snapshot{};
+  // Reverse order, removed before sending any tile messages.
+  std::vector<Snapshot> upcoming{};
   ray_tracing::screen::diffuse::Partition layout() const;
   size_t keys() const {
     return snapshot.frame ? snapshot.frame->keys() : 8 * width * height;
@@ -141,6 +143,9 @@ struct TileState {
 };
 /// Stage barrier and one active destination per actual PE.
 struct Controller {
+  std::vector<Snapshot> pending{};
+  bool published = false;
+  bool advance_frame(Config& c, size_t previous);
   std::vector<uint8_t> choices{};
   std::shared_ptr<class ImageFlow> output{};
   size_t generation = 0, completed = 0, committed = 0;

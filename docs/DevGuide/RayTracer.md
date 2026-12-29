@@ -1961,6 +1961,34 @@ IMAGE_PUBLISHED, IMAGE_DRAINED and successful exit. A second publication
 fails even with a new attempt. Preserve the winner and use a fresh root
 for independent reruns. There is no automatic restart.
 
+### Sequential camera trajectories
+
+Run `tests/InputFiles/RayTracing/ScreenTrajectory.yaml`
+with the same commands and a fresh working directory. It uses three supplied
+tetrads and exact integer IDs above 2^53. For a trajectory, replace the
+PhysicalFrame Observer group with Trajectory. Remove Frame, ProperTime and
+ClockOrigin from Execution.Image. Keep a single Run, Camera, Sequence and
+Directory. Keep the geometry, background, budget and solver settings fixed.
+
+Trajectory.Events is a nonempty list. Each entry contains Frame and the
+usual Observer fields Epoch, Position, Motion (Tetrad), FourVelocity,
+Forward, Top and Right. Frame and coordinate Epoch must each increase
+strictly. Indices need not be consecutive. To include a proper clock,
+specify Trajectory.ClockOrigin once and increasing ProperTime on every
+entry. Otherwise omit both. Supply the actual transported legs. There is
+no interpolation or orientation reconstruction.
+
+Use HDF5 with Validate, Synthetic or Render. Validate checks every event
+and plans the common layout. Render starts physical integrations. Replay
+accepts only the original single observation. Allow one generation per
+event plus space for the final increment. ScreenTiles validates the full
+prescription before starting, then uses a fresh adaptive budget per frame.
+Each FRAME_DRAIN follows the tile releases and verified publication.
+IMAGE_DRAINED marks final quiescence. A failed frame stops the invocation.
+Keep earlier verified observations and use a fresh root for a new run.
+
+### Screen image storage and verification
+
 Give each observation its own directory keyed by the exact run, camera,
 sequence, frame, exposure and pass. Coordinate epoch may repeat. The
 caller resolves immutable configuration, observer, model, projection and

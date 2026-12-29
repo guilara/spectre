@@ -48,8 +48,10 @@ struct ScreenTile {
     auto owners = tuples::get<typename M::settings_tag>(options).placement(
         static_cast<size_t>(local.number_of_procs()),
         Ids(excluded.begin(), excluded.end()));
+    auto initial = options;
+    tuples::get<typename M::settings_tag>(initial).upcoming.clear();
     for (size_t i = 0; i < owners.size(); ++i)
-      proxy[static_cast<int>(i)].insert(cache, options, owners[i]);
+      proxy[static_cast<int>(i)].insert(cache, initial, owners[i]);
     proxy.doneInserting();
   }
 };

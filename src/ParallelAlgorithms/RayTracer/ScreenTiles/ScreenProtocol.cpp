@@ -218,6 +218,7 @@ void Config::pup(PUP::er& p) {
   p | direct.value;
   p | direct.denominator;
   p | snapshot;
+  p | upcoming;
 }
 void Totals::pup(PUP::er& p) {
   p | pixels;
@@ -309,9 +310,27 @@ void TileState::pup(PUP::er& p) {
   p | boundary;
   p | values;
 }
+bool Controller::advance_frame(Config& c, size_t previous) {
+  if (!published || previous != c.generation) {
+    return false;
+  }
+  check(!output && generation == previous + 1 && stage == Kind::Release &&
+        !selection && !ranking && !selected_target && choices.empty());
+  auto remaining = std::move(pending);
+  *this = Controller{};
+  if (remaining.empty()) {
+    return false;
+  }
+  c.snapshot = std::move(remaining.back());
+  remaining.pop_back();
+  pending = std::move(remaining);
+  ++c.generation;
+  c.frame = c.snapshot.frame->decision(c.direct.limit(c.keys()));
+  return true;
+}
 void Controller::pup(PUP::er& p) {
   check((!ranking && !selection && !selected_target && !output &&
-         choices.empty()) ||
+         choices.empty() && pending.empty() && !published) ||
         p.isSizing());
   p | generation;
   p | completed;

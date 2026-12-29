@@ -41,6 +41,22 @@ struct Deliver {
   static void apply(db::DataBox<DbTags>& box,
                     const Parallel::GlobalCache<M>& cache, const int id,
                     Message msg) {
+    const auto& before = db::get<typename M::settings_tag>(box);
+    if (before.snapshot.image && msg.generation < before.generation) {
+      return;
+    }
+    if (before.snapshot.image && msg.kind == Kind::Prepare &&
+        msg.generation == before.generation + 1) {
+      const auto& old = db::get<Tags::Local<TileState>>(box);
+      if (old.generation != before.generation || old.next != Kind::Prepare ||
+          old.live || old.work || msg.config.generation != msg.generation ||
+          msg.destination != static_cast<size_t>(id) ||
+          !msg.config.snapshot.image || !msg.config.upcoming.empty()) {
+        throw std::logic_error("Invalid frame transition");
+      }
+      db::mutate<typename M::settings_tag>(
+          [&](auto settings) { *settings = msg.config; }, make_not_null(&box));
+    }
     auto c = db::get<typename M::settings_tag>(box);
     Message out{};
     db::mutate<Tags::Local<TileState>>(
@@ -55,6 +71,10 @@ struct Deliver {
                                 static_cast<size_t>(id),
                                 std::exchange(state->output, image::Tile{}));
           } catch (...) {
+            if (c.snapshot.image) {
+              std::fprintf(stderr, "FRAME_FAILED,%zu\n",
+                           c.snapshot.image->frame);
+            }
             if (c.snapshot.image && correcting) {
               transport::cancel({0, c.generation, c.snapshot.attempt});
             }
@@ -78,6 +98,9 @@ struct Collect {
     auto c = db::get<typename M::settings_tag>(box);
     db::mutate<Tags::Local<Controller>>(
         [&](auto state) {
+          if (c.snapshot.image && msg.generation < c.generation) {
+            return;
+          }
           if (c.snapshot.image && msg.kind == Kind::Done &&
               msg.ordinal == static_cast<size_t>(Kind::Correct)) {
             if (!state->output || state->output->terminal()) {
@@ -102,9 +125,13 @@ struct Start {
   static void apply(db::DataBox<DbTags>& box,
                     const Parallel::GlobalCache<M>& cache, const Index&,
                     size_t count) {
-    auto c = db::get<typename M::settings_tag>(box);
-    db::mutate<Tags::Local<Controller>>(
-        [&](auto state) {
+    db::mutate<Tags::Local<Controller>, typename M::settings_tag>(
+        [&](auto state, auto settings) {
+          auto& c = *settings;
+          if (state->generation || !state->owners.empty()) {
+            throw std::logic_error("Duplicate screen initialization");
+          }
+          state->pending = std::exchange(c.upcoming, {});
           if (c.snapshot.image && cache.number_of_nodes() != 1)
             throw std::invalid_argument("HDF5 requires one Charm node");
           if (c.snapshot.image && c.snapshot.operation != Operation::Validate)

@@ -31,6 +31,9 @@ struct CountDigit {
                     const Parallel::GlobalCache<M>& cache, int id,
                     const Round& round) {
     const auto c = db::get<typename M::settings_tag>(box);
+    if (c.snapshot.image && round.generation < c.generation) {
+      return;
+    }
     Histogram local{};
     db::mutate<Tags::Local<TileState>>(
         [&](auto state) {
@@ -65,6 +68,9 @@ struct AdvanceSelection {
     const auto c = db::get<typename M::settings_tag>(box);
     db::mutate<Tags::Local<Controller>>(
         [&](auto state) {
+          if (c.snapshot.image && sum.round.generation < c.generation) {
+            return;
+          }
           dispatch_round(cache, *state, state->reduce(c, sum));
         },
         make_not_null(&box));

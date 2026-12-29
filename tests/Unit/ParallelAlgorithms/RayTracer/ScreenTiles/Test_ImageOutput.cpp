@@ -9,6 +9,7 @@
 #include "Framework/TestHelpers.hpp"
 #include "Parallel/Phase.hpp"
 #include "Parallel/PhaseDependentActionList.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/Diagnostics/ScreenProbe.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ImageOutput.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/OwnerMask.hpp"
 #include "Utilities/Gsl.hpp"
@@ -25,6 +26,46 @@ struct StartFlow {
                     int, Config c) {
     db::mutate<Local>(
         [&](auto state) {
+          auto config = c;
+          config.upcoming.push_back(c.snapshot);
+          ++config.upcoming.back().image->frame;
+          CHECK(serialize_and_deserialize(config) == config);
+          state->pending = std::exchange(config.upcoming, {});
+          state->generation = c.generation + 1;
+          state->published = true;
+          CHECK_FALSE(state->advance_frame(config, c.generation - 1));
+          CHECK_THROWS_AS(state->advance_frame(config, c.generation),
+                          std::invalid_argument);
+          state->stage = Kind::Release;
+          state->seen = {1, 1};
+          CHECK(state->advance_frame(config, c.generation));
+          CHECK(config.generation == c.generation + 1);
+          CHECK(config.snapshot.image->frame == c.snapshot.image->frame + 1);
+          CHECK(state->seen.empty());
+          CHECK_FALSE(state->advance_frame(config, c.generation));
+          // Old owner traffic must fail before changing a new generation.
+          TileState tile{};
+          tile.generation = config.generation;
+          tile.next = Kind::Centers;
+          state->generation = config.generation;
+          state->owners = {0};
+          state->seen = {0};
+          state->slots = {0};
+          for (auto kind : {Kind::Prepare, Kind::ContinueBatch, Kind::Pull,
+                            Kind::Reply, Kind::Release}) {
+            Message old{c, c.generation, 0, 0, 0, 0, kind};
+            CHECK_THROWS_AS(
+                tile.advance(config, 0, 0, 0, old, example_provider),
+                std::invalid_argument);
+            CHECK(tile.next == Kind::Centers);
+            CHECK(tile.generation == config.generation);
+          }
+          Message late{config,     c.generation,     0, 0, 0, 0,
+                       Kind::Done, Stream::Boundary, 0, 0};
+          CHECK_THROWS_AS(state->accept(config, late, example_provider.finish),
+                          std::invalid_argument);
+          CHECK(state->completed == 0);
+          CHECK(state->seen.front() == 0);
           state->output = std::make_shared<ImageFlow>(c);
           auto& flow = *state->output;
           for (size_t i = 0; i < 2; ++i) {

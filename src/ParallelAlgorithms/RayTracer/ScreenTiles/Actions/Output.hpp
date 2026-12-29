@@ -47,6 +47,37 @@ void collect_tile(const Parallel::GlobalCache<M>& cache, Controller& state,
     dispatch_round(cache, state, std::move(next));
   }
 }
+// Release has joined every tile and the service retires its lane before
+// Published. A queued continuation also lets the last callback return.
+struct NextFrame {
+  template <class Component, class DbTags, class M, class Index>
+  static void apply(db::DataBox<DbTags>& box,
+                    const Parallel::GlobalCache<M>& cache, const Index&,
+                    size_t previous) {
+    db::mutate<Tags::Local<Controller>, typename M::settings_tag>(
+        [&](auto state, auto settings) {
+          auto& c = *settings;
+          if (!state->published || c.generation != previous) {
+            return;
+          }
+          const auto count = state->owners.size();
+          const auto frame = c.snapshot.image->frame;
+          const bool more = state->advance_frame(c, previous);
+          std::printf("FRAME_DRAIN,%zu,%zu,%zu\n", frame, previous, count);
+          if (!more) {
+            transport::terminal();
+            return;
+          }
+          const auto& ignored = cache.get_resource_info().procs_to_ignore();
+          for (auto& out :
+               state->begin(c, static_cast<size_t>(cache.number_of_procs()),
+                            count, Ids(ignored.begin(), ignored.end()))) {
+            send(cache, std::move(out));
+          }
+        },
+        make_not_null(&box));
+  }
+};
 struct WriterNotice {
   template <class Component, class DbTags, class M, class Index>
   static void apply(db::DataBox<DbTags>& box,
@@ -84,10 +115,13 @@ struct WriterNotice {
                 flow.sealed();
                 transport::publish({flow.ticket, reply.receipt});
                 break;
-              case Event::Published:
+              case Event::Published: {
                 flow.published();
+                state->published = true;
+                auto control =
+                    Parallel::get_parallel_component<FrameControl<M>>(cache);
+                Parallel::simple_action<NextFrame>(control, c.generation);
                 state->output.reset();
-                transport::terminal();
                 std::printf(
                     "IMAGE_PUBLISHED,%zu,%zu,%zu,%zu,%zu,%.9f,%.9f,%.9f\n",
                     r.ticket.generation, r.ticket.attempt, reply.count,
@@ -95,9 +129,12 @@ struct WriterNotice {
                     reply.publication);
                 std::fflush(stdout);
                 return;
+              }
               default:
                 throw std::logic_error("Unexpected ScreenWriter response");
               case Event::Failed:
+                std::fprintf(stderr, "FRAME_FAILED,%zu\n",
+                             c.snapshot.image->frame);
                 flow.failed();
                 transport::terminal();
                 throw std::runtime_error(

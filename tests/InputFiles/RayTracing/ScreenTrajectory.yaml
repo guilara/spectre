@@ -1,0 +1,150 @@
+# Distributed under the MIT License.
+# See LICENSE.txt for details.
+
+# Select the ray tracing executable.
+Executable: ScreenTiles
+# Run only the solver-free configuration.
+Testing:
+  # Check both option parsing and synthetic execution.
+  Check: parse;execute
+---
+# Configure one camera.
+ScreenTiles:
+  # Resolve three events without a request file.
+  PhysicalFrame:
+    # Center a square-pixel pinhole on the visible plane.
+    Projection:
+      # Continue the visible plane without widening the camera.
+      Perspective:
+        # Full horizontal opening in degrees.
+        HorizontalDegrees: 90
+        # Include two exterior cells per edge (default) or use Clip.
+        Boundary: Margin
+    # Visible columns.
+    Width: 18
+    # Set the number of visible rows.
+    Height: 11
+    # Use a positive unique output generation.
+    Generation: 9711
+    # Select exactly floor(the positive-weight key count divided by 10).
+    DirectBudget: EligibleV1 Fraction 1 10
+    # Allow partial tiles on both axes.
+    Side: 7
+    # Limit each message to this many records.
+    Chunk: 512
+    # Admit at most this many renderer bytes.
+    Capacity: 2147483648
+    # Rebuild filter taps before correction.
+    StencilPolicy: Regenerate
+    # Use a fixed placement seed.
+    Seed: 113
+    # Assign tiles cyclically.
+    Shuffle: 0
+    # Specify background settings.
+    Background:
+      # Positive mass in geometric units.
+      Mass: 1
+      # Signed dimensionless spin along z.
+      SpinZ: 0
+    # Supply a prescribed sequence instead of Observer.
+    Trajectory:
+      # Strictly increasing epochs and global frame indices.
+      Events:
+        # Absolute index independent of the invocation.
+        - Frame: 9007199254741009
+          # Coordinate time in mass units.
+          Epoch: 0
+          # Ingoing Cartesian Kerr-Schild coordinates.
+          Position: [10, 0, 0]
+          # Use the supplied frame verbatim.
+          Motion: Tetrad
+          # Future unit velocity at rest.
+          FourVelocity: [1.118033988749895, 0, 0, 0]
+          # Inward unit vector.
+          Forward: [-0.22360679774997896, -0.8944271909999159, 0, 0]
+          # Vertical axis, rolled at the middle event.
+          Top: [0, 0, 0, 1]
+          # Horizontal axis of the same transported basis.
+          Right: [0, 0, 1, 0]
+        # Absolute index independent of the invocation.
+        - Frame: 9007199254741010
+          # Coordinate time in mass units.
+          Epoch: 1
+          # Ingoing Cartesian Kerr-Schild coordinates.
+          Position: [10, 0, 0]
+          # Use the supplied frame verbatim.
+          Motion: Tetrad
+          # Future unit velocity at rest.
+          FourVelocity: [1.118033988749895, 0, 0, 0]
+          # Inward unit vector.
+          Forward: [-0.22360679774997896, -0.8944271909999159, 0, 0]
+          # Vertical axis, rolled at the middle event.
+          Top: [0, 0, 0, -1]
+          # Horizontal axis of the same transported basis.
+          Right: [0, 0, -1, 0]
+        # Absolute index independent of the invocation.
+        - Frame: 9007199254741011
+          # Coordinate time in mass units.
+          Epoch: 2
+          # Ingoing Cartesian Kerr-Schild coordinates.
+          Position: [10, 0, 0]
+          # Use the supplied frame verbatim.
+          Motion: Tetrad
+          # Future unit velocity at rest.
+          FourVelocity: [1.118033988749895, 0, 0, 0]
+          # Inward unit vector.
+          Forward: [-0.22360679774997896, -0.8944271909999159, 0, 0]
+          # Vertical axis, rolled at the middle event.
+          Top: [0, 0, 0, 1]
+          # Horizontal axis of the same transported basis.
+          Right: [0, 0, 1, 0]
+    # Specify solver settings.
+    Solver:
+      # Coordinate radius of source sphere.
+      TargetRadius: 100
+      # Positive coordinate integration time.
+      Lookback: 220
+      # Logarithmic launch-relative energy threshold.
+      EnergyLimit: 5
+      # Optional outward cutoff, zero disables.
+      EscapeRadius: 0
+      # Positive absolute tolerance.
+      AbsoluteTolerance: 1.e-9
+      # Positive relative tolerance.
+      RelativeTolerance: 1.e-9
+      # Trial ceiling per member.
+      MaxTrials: 12000
+      # Query ceiling per member.
+      MaxQueries: 90000
+      # Root work ceiling per member.
+      MaxRootWork: 150000
+    # Specify execution settings.
+    Execution:
+      # Validate only or run solver-free Synthetic.
+      Action: Synthetic
+      # Write a verified Image 1.0 observation.
+      Output: HDF5
+      # Group scientific identifiers and the output root.
+      Image:
+        # Private root for the observation tree.
+        Directory: images
+        # Stable run identifier.
+        Run: demo
+        # Camera name independent of the exposure time.
+        Camera: front
+        # Sequence containing this global index.
+        Sequence: preview
+      # Bound the number of admitted tile payloads.
+      WriterSlots: 1
+      # Unique staging attempt under the frame.
+      Attempt: 1
+      # Members per action, 1 to 64.
+      Batch: 16
+      # Zero uses runtime, positive models eligible workers in Validate.
+      PlanningWorkers: 0
+# Configure runtime exclusions.
+ResourceInfo:
+  # Allow array work on PE zero.
+  AvoidGlobalProc0: false
+  # Let the runtime place singletons.
+  Singletons: Auto
