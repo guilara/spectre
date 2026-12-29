@@ -8,6 +8,7 @@ spectre_python_add_module(
   Python/__init__.py
   Python/Acquisition.py
   Python/Esa.py
+  Python/Foreground.py
   Python/Gaia.py
   Python/Photometry.py
   Python/Prepare.py
@@ -38,6 +39,10 @@ if (Boost_VERSION VERSION_GREATER_EQUAL 1.90)
       PROPERTIES
       COMPILE_OPTIONS "-ffp-contract=off")
   endif()
+  add_executable(StarVerifyCatalog
+    VerifyCatalog.cpp
+    )
+  target_link_libraries(StarVerifyCatalog PRIVATE StarCatalog)
   add_executable(StarFitCatalog
     FitCatalog.cpp
     )

@@ -44,13 +44,20 @@ def compact(obj):
     return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()
 
 
-def receipt(folder, rows, radius=180.0, revision="fixture-1"):
+def receipt(
+    folder,
+    rows,
+    radius=180.0,
+    revision="fixture-1",
+    center=(0.0, 0.0),
+    limit=20.0,
+):
     folder.mkdir()
     items = []
     plan = []
-    for lo, hi in [(None, 18.0), (18.0, 19.0), (19.0, 20.0)]:
+    for lo, hi in [(None, 18.0), (18.0, 19.0), (19.0, limit)]:
         shell = dict(
-            schema=Gaia.SCHEMA, cone=[0.0, 0.0, radius], magnitudes=[lo, hi]
+            schema=Gaia.SCHEMA, cone=[*center, radius], magnitudes=[lo, hi]
         )
         plan.append(shell)
         group = [

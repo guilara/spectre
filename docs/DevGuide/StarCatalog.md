@@ -388,3 +388,117 @@ The v3.4 corrected excess warning at 0.1 and origin flags are separate
 diagnostics. No per-source error bars are available. Closure alone
 cannot validate physical colour. Shifted response, foreground selection,
 runtime lookup and deployment remain separate work.
+
+## Offline LMC foreground masks
+
+This optional visualization step keeps the verified base and its
+photometry intact. It estimates no membership probabilities. Original
+retains every star, including stars without reliable astrometry.
+Conservative excludes only significant positive corrected parallaxes.
+HighContrast also excludes large motion discrepancies. Both filters
+retain stars with neither test usable. A missing supplement row fails
+the entire filtered request. Use Original without a supplement.
+
+Use the configured build directory, Python with NumPy, Boost 1.90 or
+later and trusted stationary POSIX files. BASE_PIN is the separately
+saved build_catalog result. SUP_PIN is an independent SHA-256 of the
+supplement manifest. This module has no network or acquisition step.
+
+~~~sh
+ninja -j1 StarVerifyCatalog
+module=spectre.IO.StarCatalog.Foreground
+common=(--native "$PWD/bin/StarVerifyCatalog" --base "$BASE" --pin "$BASE_PIN")
+extra=(--supplement "$SUP" --supplement-pin "$SUP_PIN")
+bin/python-spectre -m "$module" create Original \
+  "${common[@]}" --output all-stars
+bin/python-spectre -m "$module" validate Conservative \
+  "${common[@]}" "${extra[@]}"
+bin/python-spectre -m "$module" create Conservative \
+  "${common[@]}" "${extra[@]}" --output conservative
+bin/python-spectre -m "$module" create HighContrast \
+  "${common[@]}" "${extra[@]}" --output contrast
+bin/python-spectre -m "$module" verify HighContrast \
+  "${common[@]}" "${extra[@]}" --output contrast --verify "$MASK_PIN"
+~~~
+
+Save the printed JSON pin for each product independently. Repeat create
+with identical arguments after interruption. It replays decisions,
+checks existing chunks and installs missing ones without overwriting
+conflicts. Use separate directories for inputs and each output.
+Validate computes the expected seal without writing. Verify requires
+all files and replays the full computation. Keep the same --block
+(default 32768, range 1 through 65536). The global acquisition CLI
+still refuses optional products.
+
+### Supplement contract
+
+The supplier writes numbered files 0.bin, 1.bin, ... and manifest.json.
+Each file covers the next 1 to 65536 base rows in numeric ID order.
+Within a file any permutation is valid. A present row with nulls must
+still carry its exact signed int64 ID. No padding or record header.
+Use the Foreground module's CORRECTED dtype (57 bytes, big endian)
+for archive-corrected. The first uint16 holds BINARY2 null bits from
+the high end in the following column order.
+
+| Field | Type and units |
+|---|---|
+| id | int64 Gaia DR4 source_id |
+| p, ep | float64 parallax and float32 error in mas |
+| x, y | float64 pmra and pmdec in mas/yr, pmra already starred |
+| sx, sy, rho | float32 errors in mas/yr and dimensionless correlation |
+| ruwe, params, bad | float32 RUWE, int16 fitted bits, ASCII boolean |
+
+Archive-corrected p already subtracts tentative_parallax_bias once.
+For raw-with-bias use RAW (65 bytes), raw p and an appended float64
+bias in mas with null bit 0x10. A null bias disables parallax. Never
+supply a second correction. The supplier must attest this provenance.
+For independently checked partitions, construct the descriptor using
+the module's canonical encoding and record the returned hash outside
+the supplement directory.
+
+~~~py
+from spectre.IO.StarCatalog import Foreground as fg
+
+# parts contains [row_count, sha256_hex] for each file in rank order.
+spec = fg.descriptor(base_pin, "archive-corrected", parts, fg.PROFILE)
+data = fg.canonical(spec)
+with (supplement / "manifest.json").open("xb") as stream:
+    stream.write(data)
+supplement_pin = fg.digest(data)
+~~~
+
+The descriptor binds Astrometry1, gaiadr4.gaia_source, J2017.5 TCB,
+units, base and correction. Use fg.PROFILE only to attest compatibility
+with the frozen LMC population or an explicitly verified subset.
+Conservative also accepts None. Both filters require a footprint
+contained in the ICRS 12 degree cone at (81.28, -69.78) degrees and
+exclusive depth at most G 20.5. The refit HighContrast action with
+the same input arguments audits only the full corrected population.
+It checks sorted position, magnitude, ID and astrometry digests.
+It never replaces the built-in reference. Use Test_Foreground.py for
+a self-contained synthetic example with shuffled supplemental rows.
+
+### Decisions and future lookup
+
+Require reliable fitted bits, finite RUWE at most 1.4 and positive
+finite relevant errors. A true unreliable flag vetoes both tests.
+A null flag alone permits evidence. Reject if corrected parallax is
+strictly above 0.2 + 5 hypot(ep, 0.05) mas. The 0.05 term is provisional.
+HighContrast uses squared distance strictly above 25 after projecting
+motion and correlated covariance onto the LMC tangent axes and adding
+the reference variance. The reference uses both-usable parallax
+survivors within 3 degrees and G below 19, withholding SplitMix64(id)
+modulo five equal to zero. Fit component medians and squared scaled
+MAD minus median observed variance with a 0.01 variance floor.
+
+Foreground1 has one byte per base ordinal. Authenticate manifest.json
+against its saved pin, then plan.json, base digest, ordered LE int64
+ID hash and concatenated payload digest. For original base ordinal i
+and block B read byte i mod B of file (i - i mod B).mask. The low
+two bits mean usable parallax and motion. Values 4 and 8 encode their
+respective rejections. Keep when byte AND the requested cut is zero.
+Cuts are 0, 4 and 12 for Original, Conservative and HighContrast.
+Only HighContrast computes bit 8. Original stores zeros without testing
+either measurement. Never upgrade a weaker product or use KD visit
+order. No runtime astrometric join is needed. Retain ESA/Gaia/DPAC
+credit and applicable DR4 data-use conditions.
