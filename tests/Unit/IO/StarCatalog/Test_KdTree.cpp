@@ -85,6 +85,28 @@ void fixtures(const fs::path& root) {
   auto pin = KdTree::build(path, data);
   check(KdTree::build(root / "repeat", data) == pin);
   const KdTree kd(path, data, pin);
+  const Cone local{{1, 0}, 0.0001};
+  size_t count = 0;
+  const auto work = kd.visit(local, [&](Match m, Membership flag) {
+    check(flag == Membership::Inside and
+          m.source_id == rows.at(m.original_row).source_id);
+    ++count;
+    return true;
+  });
+  check(count == 1001 and work.fallbacks == 0 and not work.cancelled);
+  check(kd.visit(local, [](Match, Membership) { return false; }).cancelled);
+  exhaustive(kd, data, local);
+  const auto tiny_data = source({{1, {1.e-44, 1.e-44}}, {2, {-0., -0.}}});
+  const auto tiny_path = root / "tiny";
+  const auto tiny_pin = KdTree::build(tiny_path, tiny_data);
+  const KdTree tiny_tree(tiny_path, tiny_data, tiny_pin);
+  const auto fuzzy =
+      tiny_tree.visit({{0, 0}, 1.e-44}, [](Match m, Membership flag) {
+        check(flag ==
+              (m.source_id == 1 ? Membership::Unresolved : Membership::Inside));
+        return true;
+      });
+  check(fuzzy.candidates == 2 and fuzzy.fallbacks == 2);
   for (auto c : std::vector<Cone>{all,
                                   {{0, 0}, 90},
                                   {{0, 0}, 0},

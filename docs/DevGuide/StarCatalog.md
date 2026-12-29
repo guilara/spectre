@@ -245,3 +245,19 @@ independent of hit count except for caller storage. Leaf capacity is
 32. The index uses 176 header bytes, 4 bytes per row and 60 per node.
 The maximum source count is 33554432. Publication uses a verified
 temporary file followed by rename. Retry failures in a fresh directory.
+
+For cones up to one degree, visit prepares the center trigonometry
+once. After latitude exclusion, rows within one degree of raw longitude
+difference can use a bounded tangent estimate followed, if necessary,
+by a squared half-angle comparison. Both can accept and reject. Any
+remaining doubt goes to classify with the original binary64 angles.
+Seam crossings with large raw longitude differences and broader cones
+use the existing predicate. This requires IEEE nearest rounding,
+gradual underflow and the library's strict floating-point settings.
+There is no persistent vector cache.
+
+KdStats::fallbacks counts actual exact or wide fallbacks in point
+classification. It excludes successful prepared decisions and ordinary
+binary64 decisions, including ordinary decisions after deferral.
+Calling classify directly retains its original used_fallback flag
+and force_fallback option. Unresolved matches still reach the visitor.

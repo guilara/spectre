@@ -19,6 +19,29 @@ void check(bool value) {
 
 int main() {
   const double nan = std::numeric_limits<double>::quiet_NaN();
+  const detail::PreparedCone small({{0, -0.}, 1.});
+  check(small.filter({0, 0}) == Membership::Inside);
+  check(small.filter({0, 2}) == Membership::Outside);
+  check(small.filter({0.9, 0.9}) == Membership::Outside);
+  check(not small.filter({359, 0}));
+  check(not small.filter({1, 0}));
+  check(not small.filter({std::nextafter(1., 0.), 0}));
+  check(not small.filter({std::nextafter(1., 2.), 0}));
+  check(not small.filter({0.999999, 0}, false));
+  check(small.filter({0.999999, 0}) == Membership::Inside);
+  check(not small.filter({0.8, 0.60001}, false));
+  check(small.filter({0.8, 0.60001}) == Membership::Inside);
+  check(small.filter({0.8, 0.6001}) == Membership::Outside);
+  check(not detail::PreparedCone({{0, 0}, 90}).filter({90, 30}));
+  const Cone tiny{{0, 0}, 1.e-44};
+  const Direction near{1.e-44, 1.e-44};
+  check(not detail::PreparedCone(tiny).filter(near));
+  check(classify(near, tiny).membership == Membership::Unresolved);
+  try {
+    const detail::PreparedCone invalid({{0, 0}, nan});
+    check(false);
+  } catch (const std::invalid_argument&) {
+  }
   for (const Cone bad : {Cone{{360, 0}, 1}, Cone{{-1, 0}, 1}, Cone{{0, 91}, 1},
                          Cone{{0, -91}, 1}, Cone{{0, nan}, 0},
                          Cone{{0, 0}, 181}, Cone{{0, 0}, -1}}) {
@@ -46,6 +69,11 @@ int main() {
                     &c.center.dec, &c.radius) == 5) {
     for (const bool force : {false, true}) {
       const auto d = classify(p, c, force);
+      const detail::PreparedCone prepared(c);
+      for (bool refine : {false, true}) {
+        const auto fast = prepared.filter(p, refine);
+        check(not fast or *fast == d.membership);
+      }
       std::printf("%c%d",
                   d.membership == Membership::Inside    ? 'I'
                   : d.membership == Membership::Outside ? 'O'

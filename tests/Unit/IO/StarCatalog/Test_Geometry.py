@@ -93,6 +93,21 @@ def vectors():
     yield (123.0, 90.0, 321.0, 90.0, 0.0)
     yield (60.0, -90.0, 1.0, -90.0, 0.0)
     yield (180.0, -20.0, 0.0, 20.0, 180.0)
+    # Probe both filters with narrow off-meridian rims. Decimal decides
+    # membership from the exact input doubles, including the proposed radii.
+    for _ in range(48):
+        u = rng.uniform(1, 359)
+        v = rng.uniform(-89, 89)
+        x = u + rng.uniform(-0.8, 0.8)
+        y = v + rng.uniform(-0.5, 0.5)
+        h = math.sin(math.radians(y - v) / 2) ** 2 + (
+            math.cos(math.radians(y))
+            * math.cos(math.radians(v))
+            * math.sin(math.radians(x - u) / 2) ** 2
+        )
+        r = math.degrees(2 * math.asin(math.sqrt(h)))
+        for factor in (0.999999, 1.0, 1.000001):
+            yield (x, y, u, v, r * factor)
 
 
 def compare(exe):

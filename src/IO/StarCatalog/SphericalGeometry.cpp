@@ -106,6 +106,76 @@ Decision classify(const Direction p, const Cone c, const bool force_fallback) {
   return {abs(m) <= Wide("1e-80") ? Membership::Unresolved : sign(m > 0), true};
 }
 namespace detail {
+namespace {
+constexpr double radians = 3.141592653589793 / 180.;
+
+// 2(1-cos(x)) in squared degrees, evaluated without cancellation.
+// For |x| <= 1 degree the relative tail is below 2e-15.
+double chord_squared(const double degrees_squared) {
+  const double z = degrees_squared * (radians * radians);
+  return degrees_squared * (1. + z * (-1. / 12. + z / 360.));
+}
+}  // namespace
+
+PreparedCone::PreparedCone(const Cone cone)
+    : cone_(cone), bounds_(declination_bounds(cone)) {
+  if (cone.radius <= 1.) {
+    constexpr double pi = 3.141592653589793;
+    const double c = cosine(cone.center.dec, pi, 24);
+    cos_squared_ = c * c;
+    cos_sin_ = c * cosine(90. - cone.center.dec, pi, 24);
+    radius_squared_ = cone.radius * cone.radius;
+    threshold_ = chord_squared(radius_squared_);
+    longitude_error_ = cone.radius * radians + 1.e-10;
+  }
+}
+
+std::optional<Membership> PreparedCone::filter(const Direction p,
+                                               const bool refine) const {
+  if (cone_.radius > 1.) {
+    return std::nullopt;
+  }
+  if (p.dec < bounds_.first or p.dec > bounds_.second) {
+    return Membership::Outside;
+  }
+  // Leave seam crossings and large longitude differences to classify.
+  const double a = p.ra - cone_.center.ra;
+  if (std::abs(a) > 1.) {
+    return std::nullopt;
+  }
+  const double d = p.dec - cone_.center.dec;
+  const double x = a * a;
+  const double y = d * d;
+  const double flat = y + cos_squared_ * x;
+  // Each squared chord differs from its tangent approximation by
+  // <= x_rad^2/12 < 2.54e-5 relatively. Cosine is 1-Lipschitz and
+  // |d| is bounded by the query radius plus latitude rounding.
+  const double error =
+      3.e-5 * (flat + radius_squared_) + longitude_error_ * x + 1.e-24;
+  const double gap = flat - radius_squared_;
+  if (std::abs(gap) > error) {
+    return sign(gap < 0.);
+  }
+  if (not refine) {
+    return std::nullopt;
+  }
+
+  // Refine cos(dec0)*cos(dec0+d) using the angle addition formula.
+  // The omitted terms cost < 5e-14. Two degree-48 cosines each
+  // contribute < 4e-12. Scale the guard by the squared differences,
+  // with an absolute floor for underflow and the wide ambiguity band.
+  const double t = d * radians;
+  const double z = t * t;
+  const double product = cos_squared_ * (1. + z * (-0.5 + z / 24.)) -
+                         cos_sin_ * t * (1. + z * (-1. / 6. + z / 120.));
+  const double margin =
+      chord_squared(y) + product * chord_squared(x) - threshold_;
+  if (std::abs(margin) > 1.e-10 * (x + y + radius_squared_) + 1.e-24) {
+    return sign(margin < 0.);
+  }
+  return std::nullopt;
+}
+
 std::array<double, 3> project_direction(Direction p) {
   validate({p, 0});
   constexpr double pi = 3.141592653589793;

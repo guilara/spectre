@@ -364,9 +364,13 @@ KdStats KdTree::candidates(Cone cone,
 
 KdStats KdTree::visit(
     Cone cone, const std::function<bool(Match, Membership)>& emit) const {
+  const detail::PreparedCone prepared(cone);
   size_t fallbacks = 0;
   auto stats = candidates(cone, [&](size_t i) {
     const auto row = source_.at(i);
+    if (const auto fast = prepared.filter(row.position)) {
+      return *fast == Membership::Outside or emit({row.source_id, i}, *fast);
+    }
     const auto result = classify(row.position, cone);
     fallbacks += result.used_fallback;
     return result.membership == Membership::Outside or

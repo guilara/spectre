@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <optional>
 #include <utility>
 
 namespace star_catalog {
@@ -35,6 +36,22 @@ std::pair<double, double> declination_bounds(Cone cone);
 /// force_fallback bypasses the binary64 numerical filter for validation.
 Decision classify(Direction point, Cone cone, bool force_fallback = false);
 namespace detail {
+/// Query-local filter for validated KD rows. A missing result must
+/// be resolved by the original classifier on the original coordinates.
+class PreparedCone {
+ public:
+  explicit PreparedCone(Cone cone);
+  std::optional<Membership> filter(Direction point, bool refine = true) const;
+
+ private:
+  Cone cone_;
+  std::pair<double, double> bounds_;
+  double cos_squared_ = 0;
+  double cos_sin_ = 0;
+  double radius_squared_ = 0;
+  double threshold_ = 0;
+  double longitude_error_ = 0;
+};
 std::array<double, 3> project_direction(Direction p);
 double cover_chord(double degrees);
 }  // namespace detail
