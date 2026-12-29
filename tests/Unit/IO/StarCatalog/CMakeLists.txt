@@ -13,12 +13,21 @@ if (ENABLE_PYTHON)
 endif()
 
 if (TARGET StarCatalog)
-  foreach(module ReadObservations SphericalGeometry ConeIndex Catalog KdTree)
+  foreach(module ReadObservations SphericalGeometry ConeIndex Catalog KdTree Photometry)
     add_executable(TestStar${module} Test_${module}.cpp)
     target_link_libraries(TestStar${module} PRIVATE StarCatalog)
   endforeach()
   add_test(NAME Unit.IO.StarCatalog.Index COMMAND TestStarConeIndex)
+  add_test(NAME Unit.IO.StarCatalog.Photometry COMMAND TestStarPhotometry)
+  set_tests_properties(Unit.IO.StarCatalog.Photometry
+    PROPERTIES LABELS "unit;io" TIMEOUT 30)
   if (ENABLE_PYTHON)
+    add_test(NAME Unit.IO.StarCatalog.FitCatalog
+      COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/Test_Photometry.py
+      $<TARGET_FILE:StarFitCatalog> $<TARGET_FILE:TestStarCatalog>)
+    set_tests_properties(Unit.IO.StarCatalog.FitCatalog
+      PROPERTIES ENVIRONMENT "PYTHONPATH=${PYTHONPATH}"
+      LABELS "unit;io" TIMEOUT 30)
     add_test(NAME Unit.IO.StarCatalog.KdTree
       COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/Test_KdTree.py
       $<TARGET_FILE:TestStarKdTree> $<TARGET_FILE:TestStarCatalog>)

@@ -9,6 +9,7 @@ spectre_python_add_module(
   Python/Acquisition.py
   Python/Esa.py
   Python/Gaia.py
+  Python/Photometry.py
   Python/Prepare.py
   )
 
@@ -22,6 +23,8 @@ if (Boost_VERSION VERSION_GREATER_EQUAL 1.90)
     ConeIndex.hpp
     KdTree.cpp
     KdTree.hpp
+    Photometry.cpp
+    Photometry.hpp
     ReadObservations.cpp
     ReadObservations.hpp
     SphericalGeometry.cpp
@@ -29,4 +32,14 @@ if (Boost_VERSION VERSION_GREATER_EQUAL 1.90)
     )
   target_include_directories(StarCatalog PUBLIC ${CMAKE_SOURCE_DIR}/src)
   target_link_libraries(StarCatalog PRIVATE Boost::boost)
+  if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    set_source_files_properties(
+      Photometry.cpp
+      PROPERTIES
+      COMPILE_OPTIONS "-ffp-contract=off")
+  endif()
+  add_executable(StarFitCatalog
+    FitCatalog.cpp
+    )
+  target_link_libraries(StarFitCatalog PRIVATE StarCatalog)
 endif()

@@ -330,3 +330,61 @@ classification. It excludes successful prepared decisions and ordinary
 binary64 decisions, including ordinary decisions after deferral.
 Calling classify directly retains its original used_fallback flag
 and force_fallback option. Unresolved matches still reach the visitor.
+
+## Offline unity photometry
+
+Use a verified native catalogue from build_catalog and its separately
+saved manifest SHA-256. This small-catalogue development tool requires
+Python, Boost 1.90 or later, little-endian IEEE arithmetic and a trusted
+stationary local filesystem. It makes no archive requests. It leaves
+the acquisition CLI and its unsupported products unchanged.
+
+From a configured build directory, set BASE to the catalogue directory
+and BASE_PIN to its trusted digest. To exercise the machinery with two
+identical artificial templates, use fresh paths for test-cal and fits.
+
+~~~sh
+ninja -j1 StarFitCatalog
+module=spectre.IO.StarCatalog.Photometry
+bin/python-spectre -m "$module" test-cal --init synthetic
+bin/python-spectre -m "$module" test-cal --native "$PWD/bin/StarFitCatalog" \
+  --base "$BASE" --pin "$BASE_PIN" --output fits
+~~~
+
+Save the printed product SHA-256 independently. Repeat the last command
+with `--verify "$FIT_PIN"` for read-only validation. Repeating without
+that option resumes a partial run or checks an existing seal. Keep the
+same block size (default 1024, range 1 through 32768). Preserve damaged
+directories and rebuild at a fresh path. Use separate directories for
+base, calibration and product. The executable is a private pipe helper.
+
+For D1 use `bin/python-spectre -m "$module" d1-cal --init D1`. This
+writes only calibration.json. Supply the authorized, preintegrated
+G3ARESP1 response_fine_f32.g3aresp as d1-cal/response. Use d1-cal
+and a fresh output in the fitting command. The descriptor pins the
+entire 49-node table, configuration and unity log rates. There is no
+automatic download or raw-library builder. Preserve ESA/Gaia/DPAC
+credits and Gaia data conditions, STScI/MAST CK04 terms, F19 and
+dust_extinction credits and licence, and CIE 1931 2-degree attribution
+and share-alike terms. Check redistribution permission separately.
+
+D1 fits the apparent G, BP and RP electron rates at unity with v3.5
+passbands. For each CK04 template and F19 R=3.1 extinction node
+A0 = j/10, the log amplitude is the mean observed minus model log
+rate. Minimize the centered sum of squares plus 1e-6 A0, breaking
+exact ties by lowest 31t+j. No extra distance or extinction correction.
+Only null G permits recovery from the stored magnitude using zero
+point 25.623715. A measured nonpositive G remains invalid. Use
+star_catalog::g_rate independently of colour.
+
+GSCFit1 stores 16-byte v2 fits in increasing base ID order. The
+manifest binds the plan, ordered int64 IDs and concatenated payload.
+Join by original base ordinal and full ID, never traversal position
+or the short CRC. Status 1 passes the development gates. Status 2
+requires explicit preview opt-in because unrounded penalized RMS
+exceeds 0.01 or j equals 30. Status 3 has one usable colour band,
+4 only G and 0 invalid G or a failed fit. All three leave XYZ unknown.
+The v3.4 corrected excess warning at 0.1 and origin flags are separate
+diagnostics. No per-source error bars are available. Closure alone
+cannot validate physical colour. Shifted response, foreground selection,
+runtime lookup and deployment remain separate work.
