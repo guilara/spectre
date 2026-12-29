@@ -1866,7 +1866,7 @@ Use a fresh working directory. Validate reports COMPACT_PLAN with
 logical disk bytes, additional aggregate bytes, per-slot bytes and
 tile count. The comparison limit of 196608 visible targets still
 applies to Comparison. Compact retains the sampling, capacity and
-executable constraints. Replay requires Comparison.
+executable constraints. Replay supports Comparison and HDF5.
 
 Each owner writes one exclusive numbered shard in compact_GENERATION.
 The controller checks the complete set after all releases. Consume
@@ -1923,10 +1923,43 @@ is distinct from power loss, migration and multi-node failures.
 ### Native HDF5 screen images
 
 The standalone `ScreenImage` library stores an instantaneous Image 1.0
-observation in a private directory. Include
-`ParallelAlgorithms/RayTracer/ScreenTiles/ScreenImage.hpp`. No executable
-option selects this library yet. Keep existing Compact and Grouped outputs
-and readers. A volume reader expects different geometry and metadata.
+observation. Include `ParallelAlgorithms/RayTracer/ScreenTiles/ScreenImage.hpp`.
+Use the native image reader below. Volume data has different geometry.
+
+For a solver-free example, set S to the source root and B to the absolute
+build directory. From a fresh writable working directory on one multicore
+Charm node, run
+
+```sh
+deck="$S/tests/InputFiles/RayTracing/ScreenHdf5.yaml"
+"$B/bin/charmrun" ++local +p1 "$B/bin/ScreenTiles" \
+  --input-file "$deck" --check-options
+"$B/bin/charmrun" ++local +p2 "$B/bin/ScreenTiles" --input-file "$deck"
+```
+
+In a PhysicalFrame deck, set `ScreenTiles.PhysicalFrame.Execution.Output`
+to `HDF5`. Copy the example's `Execution.Image` group and supply a private
+`Directory` (up to 3072 bytes), `Run`, `Camera`, `Sequence` and global unsigned
+64-bit `Frame`. Use 1 to 100 ASCII letters, digits, dots, underscores or
+hyphens per identifier. Optionally add both a finite `ProperTime` and a
+`ClockOrigin` (1 to 255 printable ASCII characters) to Image. Omit both
+when unknown. The Observer event supplies the coordinate epoch. Keep
+the original deck with the output to resolve the configuration references.
+
+Use tile Side 1 to 32. Omit RegionSide and RecoverFrom. Execution accepts
+`WriterSlots` (1 to 64) and a positive `Attempt`, both defaulting to one.
+Validate only plans. Synthetic uses no solver. Replay still requires the
+matching archived inputs. Render invokes physical tracing and was outside
+the solver-free qualification. Keep the default Comparison for diagnostics.
+
+The IMAGE_PATH line gives the observation directory under Directory.
+Components in order are run-, camera-, sequence-, frame-, exposure- and
+pass- with lowercase hexadecimal identifier bytes except for the decimal
+frame. Exposure is instant and pass is corrected. Each attempt stages in
+its own attempt-N subdirectory. Consume only a verified frame.h5 after
+IMAGE_PUBLISHED, IMAGE_DRAINED and successful exit. A second publication
+fails even with a new attempt. Preserve the winner and use a fresh root
+for independent reruns. There is no automatic restart.
 
 Give each observation its own directory keyed by the exact run, camera,
 sequence, frame, exposure and pass. Coordinate epoch may repeat. The
@@ -2036,12 +2069,13 @@ without selection use `none`. Neither case reconstructs a lens map,
 sample history or restart state. Keep those products independently
 versioned and linked to the exact observation.
 
-### Isolated Charm++ screen writer
+### Charm++ screen writer
 
-The `ScreenWriterService` test integration uses the nonmigrating
+The `ScreenWriterService` integration uses the nonmigrating
 `ScreenWriter` nodegroup from `ScreenService.ci`. It owns a verified
-`image::PackWriter` for each active observation. The production ScreenTiles
-executable and Grouped reader have no dependency on this service.
+`image::PackWriter` for each active observation. ScreenTiles uses the
+isolated service only for HDF5 output. Keep all other HDF5 clients out
+of the process during this phase.
 Use the registered `Unit.ParallelAlgorithms.ScreenWriter.Service` and
 `Unit.ParallelAlgorithms.ScreenWriter.Observer` tests for solver-free
 examples. The supported topology is one multicore Charm node in one

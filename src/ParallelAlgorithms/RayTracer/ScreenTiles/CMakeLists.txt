@@ -6,6 +6,8 @@ spectre_target_sources(ScreenTileProtocol PRIVATE
   Admission.cpp
   CompactImage.cpp
   GroupedImage.cpp
+  ImageOutput.cpp
+  ImageTransport.cpp
   PhysicalFrame.cpp
   PhysicalOptions.cpp
   DirectBudget.cpp
@@ -22,6 +24,8 @@ spectre_target_headers(ScreenTileProtocol
   Admission.hpp
   CompactImage.hpp
   GroupedImage.hpp
+  ImageOutput.hpp
+  ImageTransport.hpp
   PhysicalFrame.hpp
   DirectBudget.hpp
   AnalyticLaunch.hpp
@@ -76,3 +80,4 @@ add_library(ScreenWriterService STATIC
 target_include_directories(ScreenWriterService PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(ScreenWriterService PUBLIC
   ScreenWriterProtocol Charmxx::charmxx)
+target_link_libraries(ScreenTileProtocol PUBLIC ScreenWriterService)

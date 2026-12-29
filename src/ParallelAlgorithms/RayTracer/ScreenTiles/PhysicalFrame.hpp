@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <pup.h>
 #include <string>
 
@@ -38,12 +39,21 @@ struct PhysicalFrame {
   void pup(PUP::er& p);
 };
 
+struct ImageOptions {
+  std::string directory, run, camera, sequence;
+  size_t frame = 0, slots = 1;
+  std::optional<double> proper_time{};
+  std::string clock_origin{};
+  bool operator==(const ImageOptions&) const = default;
+  void pup(PUP::er& p);
+};
 struct Snapshot {
   std::shared_ptr<const PhysicalFrame> frame{};
   Operation operation = Operation::Validate;
   size_t batch = 1, planning_workers = 0, archive_token = 0;
   bool compact = false;
   size_t region = 0, attempt = 1, recover = 0;
+  std::optional<ImageOptions> image{};
   bool operator==(const Snapshot& other) const;
   void pup(PUP::er& p);
 };

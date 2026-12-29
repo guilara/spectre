@@ -28,7 +28,14 @@ def fnv(arrays):
 
 
 def verify(
-    root, side, channels, attempt, nodes=3, camera=None, generation=BASE + 1
+    root,
+    side,
+    channels,
+    attempt,
+    nodes=3,
+    camera=None,
+    generation=BASE + 1,
+    sequence=b"pair",
 ):
     with h5py.File(root / "frame.h5") as f:
         for key, value in {
@@ -52,7 +59,7 @@ def verify(
             "Camera": camera or (b"left" if channels == 1 else b"right"),
             "Exposure": b"instant",
             "Pass": b"corrected",
-            "Sequence": b"pair",
+            "Sequence": sequence,
             "Configuration": b"synthetic-v1",
             "Selection": b"sample-v1",
             "Model": b"table-v1",

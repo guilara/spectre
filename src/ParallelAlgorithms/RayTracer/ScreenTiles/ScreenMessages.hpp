@@ -129,6 +129,23 @@ struct Reply {
   image::Receipt receipt{};
   Id depth{}, concurrency{}, peak{}, waits{}, count{};
   double writing{}, closing{}, publication{}, waited{};
+  void pup(PUP::er& p) {
+    p | event;
+    request.pup(p);
+    p | receipt.node;
+    p | receipt.tiles;
+    p | receipt.pixels;
+    p | receipt.checksum;
+    p | depth;
+    p | concurrency;
+    p | peak;
+    p | waits;
+    p | count;
+    p | writing;
+    p | closing;
+    p | publication;
+    p | waited;
+  }
   void send(const CkCallback& callback) const {
     callback.send(sizeof(Reply), this);
   }

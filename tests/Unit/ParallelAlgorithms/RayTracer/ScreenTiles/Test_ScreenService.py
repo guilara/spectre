@@ -27,9 +27,10 @@ def exercise(launcher, driver, reader, root, pes, mode):
             for line in log.stdout.splitlines()
             if line.startswith("PEAK ")
         ]
-        check(len(peaks) == 5 and log.stdout.count("STALE ") == 3)
+        check(len(peaks) == 5 and log.stdout.count("STALE ") == 9)
         check(max(x[2] for x in peaks) == (1 if mode == "single" else 2))
         check(max(x[3] for x in peaks) > 0)
+        check(not (root / "forged").exists())
         check(log.stdout.count("WAIT ") == 212)
         for wave in range(2):
             for lane, (name, side, k) in enumerate(
@@ -48,6 +49,7 @@ def exercise(launcher, driver, reader, root, pes, mode):
                     1,
                     name.encode(),
                     BASE + 1 + wave,
+                    b"following" if wave else b"pair",
                 )
         return
     if mode == "ok":

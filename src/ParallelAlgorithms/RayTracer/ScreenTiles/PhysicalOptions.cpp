@@ -3,7 +3,9 @@
 
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/OptionTags.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -144,7 +146,27 @@ struct Output {
   using group = Execution;
   using type = std::string;
   static constexpr Options::String help{
-      "Comparison (default), Compact or Grouped."};
+      "Comparison (default), Compact, Grouped or HDF5."};
+};
+struct Directory {
+  using type = std::string;
+  static constexpr Options::String help{"Private observation directory."};
+};
+struct Run {
+  using type = std::string;
+  static constexpr Options::String help{"Run identifier."};
+};
+struct Camera {
+  using type = std::string;
+  static constexpr Options::String help{"Camera identifier."};
+};
+struct Sequence {
+  using type = std::string;
+  static constexpr Options::String help{"Sequence identifier."};
+};
+struct Frame {
+  using type = size_t;
+  static constexpr Options::String help{"Global frame number."};
 };
 struct RegionSide {
   using group = Execution;
@@ -156,7 +178,7 @@ struct Attempt {
   using group = Execution;
   using type = size_t;
   static constexpr Options::String help{
-      "Exclusive positive Grouped attempt number."};
+      "Exclusive positive Grouped or HDF5 attempt number."};
 };
 struct RecoverFrom {
   using group = Execution;
@@ -211,6 +233,47 @@ Config parse(const Options::Option& option) {
       ScreenTiles::help);
   auto copy = YAML::Clone(option.node());
   PhysicalFrame f{};
+  std::optional<ImageOptions> image;
+  auto execution = copy["Execution"];
+  if (execution.IsMap() && execution["Output"].IsScalar() &&
+      execution["Output"].Scalar() == "HDF5") {
+    if (!execution["Image"].IsMap() || execution["RegionSide"].IsDefined() ||
+        execution["RecoverFrom"].IsDefined())
+      throw std::invalid_argument(
+          "HDF5 requires Image and excludes RegionSide and RecoverFrom");
+    Options::Parser<tmpl::list<Directory, Run, Camera, Sequence, Frame>> fields(
+        ScreenTiles::help);
+    auto group = execution["Image"];
+    std::optional<double> clock;
+    std::string origin;
+    if (group["ProperTime"].IsDefined() || group["ClockOrigin"].IsDefined()) {
+      if (!group["ProperTime"].IsScalar() || !group["ClockOrigin"].IsScalar())
+        throw std::invalid_argument(
+            "Supply ProperTime and ClockOrigin together");
+      Options::Option time_option{group["ProperTime"], option.context()};
+      clock = time_option.parse_as<double>();
+      origin = group["ClockOrigin"].Scalar();
+      if (!std::isfinite(*clock) || origin.empty() || origin.size() > 255 ||
+          !std::all_of(origin.begin(), origin.end(),
+                       [](char ch) { return ch >= 32 && ch <= 126; }))
+        throw std::invalid_argument(
+            "Invalid Image proper time or clock origin");
+      group.remove("ProperTime");
+      group.remove("ClockOrigin");
+    }
+    fields.parse(Options::Option{execution["Image"], option.context()});
+    image = ImageOptions{fields.get<Directory>(), fields.get<Run>(),
+                         fields.get<Camera>(), fields.get<Sequence>(),
+                         fields.get<Frame>()};
+    image->proper_time = clock;
+    image->clock_origin = origin;
+    execution.remove("Image");
+    if (execution["WriterSlots"].IsDefined()) {
+      Options::Option slots{execution["WriterSlots"], option.context()};
+      image->slots = slots.parse_as<size_t>();
+      execution.remove("WriterSlots");
+    }
+  }
   const bool plane = copy["Projection"].IsMap();
   if (plane) {
     auto node = copy["Projection"];
@@ -292,18 +355,20 @@ Config parse(const Options::Option& option) {
   else if (action != "Validate")
     throw std::invalid_argument("Unknown physical action");
   const auto output = get(Output{});
-  s.compact = output == "Compact" || output == "Grouped";
+  s.image = image;
+  s.compact = image.has_value() || output == "Compact" || output == "Grouped";
   s.attempt = get(Attempt{});
   s.recover = get(RecoverFrom{});
   if (output == "Grouped") {
     s.region = get(RegionSide{});
     if (!s.region)
       throw std::invalid_argument("Empty Grouped region");
-  } else if (get(RegionSide{}) != 256 || s.attempt != 1 || s.recover)
+  } else if (!image &&
+             (get(RegionSide{}) != 256 || s.attempt != 1 || s.recover))
     throw std::invalid_argument("Expected Grouped output");
   if (!s.compact && output != "Comparison")
     throw std::invalid_argument("Unknown physical Output");
-  if (s.compact && s.operation == Operation::Replay)
+  if (s.compact && !image && s.operation == Operation::Replay)
     throw std::invalid_argument("Compact Replay is unsupported");
   c.mode = s.operation == Operation::Replay ? 5 : 6;
   c.verify = s.operation != Operation::Validate;
@@ -346,6 +411,23 @@ Config parse(const Options::Option& option) {
   }
   c.frame = f.decision(c.direct.limit(n));
   s.frame = std::make_shared<const PhysicalFrame>(f);
+  if (image) {
+    const auto& i = *image;
+    if (!s.attempt || !i.slots || i.slots > 64 || !c.side || c.side > 32 ||
+        i.directory.empty() || i.directory.size() > 3072 ||
+        i.directory.find('\0') != std::string::npos)
+      throw std::invalid_argument(
+          "HDF5 requires Directory, positive Attempt, Side 1..32 and "
+          "WriterSlots 1..64");
+    for (const auto* label : {&i.run, &i.camera, &i.sequence})
+      if (label->empty() || label->size() > 100 ||
+          label->find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
+                                   "RSTUVWXYZ0123456789-_.") !=
+              std::string::npos)
+        throw std::invalid_argument(
+            "Image Run, Camera and Sequence require 1..100 identifier "
+            "characters");
+  }
   return c;
 }
 }  // namespace

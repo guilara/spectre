@@ -5,6 +5,7 @@ set(LIBRARY_SOURCES
   Test_Admission.cpp
   Test_CompactImage.cpp
   Test_GroupedImage.cpp
+  Test_ImageOutput.cpp
   Test_PerspectiveTiles.cpp
   Test_PhysicalFrame.cpp
   Test_PhysicalOptions.cpp
@@ -75,4 +76,15 @@ if (ENABLE_PYTHON)
     $<TARGET_FILE:TestScreenObserver> $<TARGET_FILE:TestScreenImage>)
   set_tests_properties(Unit.ParallelAlgorithms.ScreenWriter.Observer
     PROPERTIES LABELS "unit;parallel" TIMEOUT 90 PROCESSORS 4)
+endif()
+
+if (ENABLE_PYTHON)
+  add_test(NAME Unit.ParallelAlgorithms.RayTracer.ImageTransport
+    COMMAND ${Python_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/Test_ImageTransport.py
+    ${CMAKE_BINARY_DIR}/bin/charmrun
+    $<TARGET_FILE:ScreenTiles> $<TARGET_FILE:TestScreenImage>
+    ${CMAKE_SOURCE_DIR}/tests/InputFiles/RayTracing/ScreenHdf5.yaml)
+  set_tests_properties(Unit.ParallelAlgorithms.RayTracer.ImageTransport
+    PROPERTIES LABELS "unit;parallel" TIMEOUT 180 PROCESSORS 4)
 endif()

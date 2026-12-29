@@ -164,14 +164,15 @@ void summarize(const Config& c, size_t gen, const std::vector<Totals>& results,
   }
   if (c.snapshot.region)
     grouped::publish(c);
-  else if (c.snapshot.compact)
+  else if (c.snapshot.compact && !c.snapshot.image)
     compact_image::publish(c);
   std::printf(
-      "VALID,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%lx,%lx,%.16Lg,%.16Lg,%.16Lg,%"
+      "%s,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%lx,%lx,%.16Lg,%.16Lg,%.16Lg,%"
       ".9g\n",
-      gen, results.size(), sum.pixels, sum.keys, sum.taps, sum.selected,
-      sum.dirty, sum.strict, sum.scalar, sum.image, sum.geometry, sum.weight,
-      sum.mixing, sum.area_mixing, elapsed);
+      c.snapshot.image ? "IMAGE_CHECKED" : "VALID", gen, results.size(),
+      sum.pixels, sum.keys, sum.taps, sum.selected, sum.dirty, sum.strict,
+      sum.scalar, sum.image, sum.geometry, sum.weight, sum.mixing,
+      sum.area_mixing, elapsed);
 
   std::fflush(stdout);
 }

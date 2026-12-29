@@ -14,6 +14,7 @@
 #include "Parallel/GlobalCache.hpp"
 #include "Parallel/Invoke.hpp"
 #include "Parallel/Reduction.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/Actions/Output.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Actions/Select.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenProtocol.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Tags.hpp"
@@ -44,8 +45,21 @@ struct Deliver {
     Message out{};
     db::mutate<Tags::Local<TileState>>(
         [&](auto state) {
-          out = state->advance(c, static_cast<size_t>(id), cache.my_proc(),
-                               cache.my_node(), std::move(msg), M::provider);
+          const bool correcting = msg.kind == Kind::Correct;
+          try {
+            out = state->advance(c, static_cast<size_t>(id), cache.my_proc(),
+                                 cache.my_node(), std::move(msg), M::provider);
+            if (c.snapshot.image && out.kind == Kind::Done &&
+                out.ordinal == static_cast<size_t>(Kind::Correct))
+              transport::submit(c, static_cast<size_t>(cache.my_proc()),
+                                static_cast<size_t>(id),
+                                std::exchange(state->output, image::Tile{}));
+          } catch (...) {
+            if (c.snapshot.image && correcting) {
+              transport::cancel({0, c.generation, c.snapshot.attempt});
+            }
+            throw;
+          }
         },
         make_not_null(&box));
     if (out.kind == Kind::Done || out.kind == Kind::Scores) {
@@ -64,8 +78,21 @@ struct Collect {
     auto c = db::get<typename M::settings_tag>(box);
     db::mutate<Tags::Local<Controller>>(
         [&](auto state) {
-          dispatch_round(cache, *state,
-                         state->accept(c, msg, M::provider.finish));
+          if (c.snapshot.image && msg.kind == Kind::Done &&
+              msg.ordinal == static_cast<size_t>(Kind::Correct)) {
+            if (!state->output || state->output->terminal()) {
+              return;
+            }
+            try {
+              if (auto joined = state->output->done(msg)) {
+                collect_tile(cache, *state, c, *joined);
+              }
+            } catch (...) {
+              transport::cancel(state->output->ticket);
+              throw;
+            }
+          } else
+            collect_tile(cache, *state, c, msg);
         },
         make_not_null(&box));
   }
@@ -78,6 +105,10 @@ struct Start {
     auto c = db::get<typename M::settings_tag>(box);
     db::mutate<Tags::Local<Controller>>(
         [&](auto state) {
+          if (c.snapshot.image && cache.number_of_nodes() != 1)
+            throw std::invalid_argument("HDF5 requires one Charm node");
+          if (c.snapshot.image && c.snapshot.operation != Operation::Validate)
+            transport::monitor();
           const auto& ignored = cache.get_resource_info().procs_to_ignore();
           for (auto& out :
                state->begin(c, static_cast<size_t>(cache.number_of_procs()),

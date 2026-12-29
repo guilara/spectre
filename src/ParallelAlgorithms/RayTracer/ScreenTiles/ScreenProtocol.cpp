@@ -2,6 +2,7 @@
 // See LICENSE.txt for details.
 
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenProtocol.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/ImageOutput.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -265,8 +266,17 @@ void Message::pup(PUP::er& p) {
   }
   if (kind == Kind::Done)
     p | totals;
-  if (kind == Kind::Install ||
-      (kind == Kind::Reply && config.mode >= 4 && stream == Stream::Direct)) {
+  if (kind == Kind::Done && ordinal == static_cast<size_t>(Kind::Rays) &&
+      config.snapshot.image) {
+    size_t n = decisions.size();
+    p | n;
+    check(n == OwnerMask::payload_size(config.layout(), source));
+    decisions.resize(n);
+    p(decisions.data(), n);
+    p | checksum;
+  } else if (kind == Kind::Install ||
+             (kind == Kind::Reply && config.mode >= 4 &&
+              stream == Stream::Direct)) {
     size_t n = decisions.size();
     p | n;
     if (kind == Kind::Install) {
@@ -292,7 +302,7 @@ size_t Message::bytes() const {
   return p.size();
 }
 void TileState::pup(PUP::er& p) {
-  check((!work && !probe && !live) || p.isSizing(),
+  check((!work && !probe && !live && output.omega.empty()) || p.isSizing(),
         "Active screen migration disabled");
   p | generation;
   p | next;
@@ -300,7 +310,9 @@ void TileState::pup(PUP::er& p) {
   p | values;
 }
 void Controller::pup(PUP::er& p) {
-  check((!ranking && !selection && !selected_target) || p.isSizing());
+  check((!ranking && !selection && !selected_target && !output &&
+         choices.empty()) ||
+        p.isSizing());
   p | generation;
   p | completed;
   p | committed;
@@ -343,19 +355,34 @@ size_t Config::validate(size_t workers, bool distributed,
   Partition l(width, height, side);
   if (!snapshot.attempt || snapshot.recover >= snapshot.attempt ||
       (snapshot.recover && snapshot.operation != Operation::Synthetic) ||
-      (!snapshot.region && snapshot.attempt != 1))
+      (!snapshot.region && !snapshot.image && snapshot.attempt != 1))
     throw std::invalid_argument("Invalid Grouped attempt");
   check(!snapshot.compact || snapshot.frame != nullptr);
   check(!verify || snapshot.compact || l.cells() <= 196608,
         "ScreenTiles verification or tile limit exceeded");
   check(!distributed || mode >= 4);
-  return plan_storage(width, height, side, workers, reserved, policy,
-                      mode < 4      ? StorageModel::Streaming
-                      : distributed ? StorageModel::Radix
-                                    : StorageModel::Legacy,
-                      chunk, direct, snapshot.frame.get(), snapshot.compact,
-                      snapshot.region)
-      .admit(capacity);
+  if (snapshot.image) {
+    if (!snapshot.compact || snapshot.region || snapshot.recover || side > 32 ||
+        !snapshot.image->slots || snapshot.image->slots > 64 ||
+        l.count() > 65536 || width > 65536 || height > 65536 ||
+        width * height > image::max_visible_keys / 8 ||
+        snapshot.frame->centers() - width * height >
+            image::max_exterior_keys / 8)
+      throw std::invalid_argument(
+          "Image 1.0 layout or execution limits exceeded");
+  }
+  auto storage = plan_storage(width, height, side, workers, reserved, policy,
+                              mode < 4      ? StorageModel::Streaming
+                              : distributed ? StorageModel::Radix
+                                            : StorageModel::Legacy,
+                              chunk, direct, snapshot.frame.get(),
+                              snapshot.compact, snapshot.region);
+  if (snapshot.image) {
+    const auto extra = 4 * snapshot.frame->centers() + l.count() * 128 +
+                       snapshot.image->slots * 4 * 131072 + 8388608;
+    storage.correction += extra;
+  }
+  return storage.admit(capacity);
 }
 Ids Config::placement(size_t workers, const Ids& excluded) const {
   validate(workers, mode >= 4, excluded.size());
@@ -764,10 +791,10 @@ struct Workspace {
     file.close();
   }
   void finish(const Config& c, size_t gen, const Provider& provider,
-              const TileState& state);
+              TileState& state);
 };
 void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
-                       const TileState& state) {
+                       TileState& state) {
   const auto* live = state.live.get();
   const auto& ids = geometry().keys();
   std::vector<bool> changed(ids.size());
@@ -786,7 +813,7 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
   std::ofstream file;
   const bool comparison = c.verify && !c.snapshot.compact;
   std::optional<compact_image::Shard> shard;
-  if (c.snapshot.compact)
+  if (c.snapshot.compact && !c.snapshot.image)
     shard.emplace(c, tile);
   if (comparison) {
     file.exceptions(std::ios::badbit | std::ios::failbit);
@@ -868,11 +895,24 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
       provider.check_pixel(c.mode, layout, p, pixel);
       ++stats.scalar;
     }
-    if (shard) {
+    if (shard || c.snapshot.image) {
       std::array<double, 4> fractions{};
       for (auto [j, w] : taps)
         fractions.at(assessments.at(j)) += w / pixel.denominator;
-      shard->append(p, pixel, fractions);
+      if (shard)
+        shard->append(p, pixel, fractions);
+      else {
+        auto& out = state.output;
+        out.omega.push_back(pixel.omega);
+        out.unknown.push_back(pixel.unknown);
+        out.causes.push_back(pixel.unknown == 0.
+                                 ? image::Legacy
+                                 : image::Legacy | image::Unclassified);
+        out.means.insert(out.means.end(), pixel.preview_zero.begin(),
+                         pixel.preview_zero.end());
+        out.assessment.insert(out.assessment.end(), fractions.begin(),
+                              fractions.end());
+      }
     }
     if (comparison) {
       write(static_cast<double>(p));
@@ -942,6 +982,8 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
   if (c.snapshot.region) {
     grouped::stage(c, tile, shard->release(),
                    [&](size_t q) { return live->selected(q); });
+  } else if (c.snapshot.image) {
+    check(state.output.omega.size() == pixels.size());
   } else if (shard)
     shard->close();
   else if (c.mode >= 5) {
@@ -1189,6 +1231,10 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
       if (next == Kind::Rays) {
         check(a.cursor == a.records.size() && a.cursor == a.mask->count());
         done.count = a.cursor;
+        if (c.snapshot.image) {
+          done.decisions = a.mask->bytes();
+          done.checksum = a.mask->checksum(c.frame, generation);
+        }
       }
       sample(*this, tile, "batch");
       a.cursor = 0;
@@ -1417,18 +1463,21 @@ std::vector<Message> Controller::begin(const Config& c, size_t workers,
       check(tiles == 1 && owners.empty());
       const auto planned =
           s.planning_workers ? c.validate(s.planning_workers, true) : actual;
-      if (s.compact) {
-        auto output =
+      if (s.image) {
+        std::printf("IMAGE_PLAN,%zu,%zu,%zu\n", c.layout().count(), f.centers(),
+                    s.image->slots);
+      } else if (s.compact) {
+        auto estimate =
             compact_image::plan(c.width, c.height, c.side,
                                 s.planning_workers ? s.planning_workers
                                                    : workers - reserved.size());
         if (s.region)
-          output =
+          estimate =
               grouped::plan(c.width, c.height, c.side, s.region,
                             s.planning_workers ? s.planning_workers
                                                : workers - reserved.size());
-        std::printf("COMPACT_PLAN,%zu,%zu,%zu,%zu\n", output.disk,
-                    output.memory, output.slot, output.tiles);
+        std::printf("COMPACT_PLAN,%zu,%zu,%zu,%zu\n", estimate.disk,
+                    estimate.memory, estimate.slot, estimate.tiles);
       }
       std::printf("VALIDATED,%zu,%zu,%zu,%zu,%zu\n", c.width, c.height, planned,
                   c.layout().cells() > (1UL << 24) ? 2UL : 1UL,
@@ -1438,6 +1487,10 @@ std::vector<Message> Controller::begin(const Config& c, size_t workers,
     if (s.region) {
       if (!grouped::begin(c))
         return {};
+    } else if (s.image) {
+      check(!output, "Duplicate HDF5 observation");
+      if (s.operation == Operation::Replay)
+        check_outputs(c);
     } else if (s.compact)
       compact_image::begin(c);
     else
@@ -1528,6 +1581,8 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
                 msg.count <= *selected_target - committed &&
                 msg.count <= 8 * OwnerMask::payload_size(c.layout(), id),
             "Direct commits exceed frame or owner population");
+      if (c.snapshot.image)
+        collect_mask(c, msg, choices);
       committed += msg.count;
     }
     if (stage == Kind::Release && c.snapshot.region)
@@ -1613,7 +1668,12 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
       stage = Kind::Rays;
     } else if (stage == Kind::Rays) {
       check(selected_target && committed == *selected_target);
+      if (c.snapshot.image && c.snapshot.operation == Operation::Replay)
+        std::printf("REPLAY_DENIED,%zu,%zu,0\n", c.snapshot.frame->centers(),
+                    committed);
       std::printf("DIRECT_COMMITTED,%zu,%zu\n", generation, committed);
+      if (c.snapshot.image)
+        output = std::make_shared<ImageFlow>(c);
       stage = Kind::Correct;
     } else if (stage == Kind::Correct) {
       if (c.snapshot.region)
@@ -1659,8 +1719,17 @@ std::vector<Message> Controller::reduce(const Config& c, const Histogram& sum) {
 std::vector<Message> Controller::schedule(const Config& c) {
   const auto n = owners.size();
   std::vector<Message> out;
+  std::array<bool, 64> busy{};
+  const bool writing = c.snapshot.image && stage == Kind::Correct;
+  if (writing)
+    for (size_t pe = 0; pe < slots.size(); ++pe)
+      if (slots[pe] != n)
+        busy[pe % 64] = true;
   for (size_t i = 0; i < n; ++i)
-    if (!seen[i] && slots.at(owners[i]) == n) {
+    if (!seen[i] && slots.at(owners[i]) == n &&
+        (!writing || !busy[owners[i] % 64])) {
+      if (writing)
+        busy[owners[i] % 64] = true;
       slots[owners[i]] = i;
       out.push_back({c, generation, 0, i, 0, 0, stage});
       if (stage == Kind::Install) {

@@ -14,6 +14,7 @@
 
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/DirectBudget.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/PhysicalFrame.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenImage.hpp"
 
 namespace ray_tracing::screen::diffuse {
 class Partition;
@@ -122,6 +123,7 @@ struct Workspace;
 struct Probe;
 /// Analytic owners retain records until release. No active migration.
 struct TileState {
+  image::Tile output{};
   size_t generation = 0;
   Kind next = Kind::Prepare;
   Ids boundary{};
@@ -139,6 +141,8 @@ struct TileState {
 };
 /// Stage barrier and one active destination per actual PE.
 struct Controller {
+  std::vector<uint8_t> choices{};
+  std::shared_ptr<class ImageFlow> output{};
   size_t generation = 0, completed = 0, committed = 0;
   Kind stage = Kind::Prepare;
   Ids owners{}, seen{}, slots{}, excluded{};

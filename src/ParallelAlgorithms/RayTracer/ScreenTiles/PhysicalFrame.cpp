@@ -86,11 +86,29 @@ void PhysicalFrame::pup(PUP::er& p) {
   p | margin;
   p | eligible;
 }
+void ImageOptions::pup(PUP::er& p) {
+  p | directory;
+  p | run;
+  p | camera;
+  p | sequence;
+  p | frame;
+  p | slots;
+  bool has_clock = proper_time.has_value();
+  p | has_clock;
+  if (has_clock) {
+    double value = proper_time.value_or(0.);
+    p | value;
+    proper_time = value;
+  } else
+    proper_time.reset();
+  p | clock_origin;
+}
 bool Snapshot::operator==(const Snapshot& other) const {
-  return region == other.region && attempt == other.attempt &&
-         recover == other.recover && compact == other.compact &&
-         archive_token == other.archive_token && operation == other.operation &&
-         batch == other.batch && planning_workers == other.planning_workers &&
+  return image == other.image && region == other.region &&
+         attempt == other.attempt && recover == other.recover &&
+         compact == other.compact && archive_token == other.archive_token &&
+         operation == other.operation && batch == other.batch &&
+         planning_workers == other.planning_workers &&
          (frame == other.frame ||
           (frame && other.frame &&
            frame->decision(0) == other.frame->decision(0)));
@@ -114,6 +132,14 @@ void Snapshot::pup(PUP::er& p) {
   p | region;
   p | attempt;
   p | recover;
+  bool enabled = image.has_value();
+  p | enabled;
+  if (enabled) {
+    if (p.isUnpacking())
+      image.emplace();
+    p | *image;
+  } else
+    image.reset();
   if (p.isUnpacking())
     frame = std::make_shared<const PhysicalFrame>(value);
 }
@@ -161,7 +187,8 @@ void validate_physical(const Config& c) {
       layout.plane()
           ? f.eligible
           : ray_tracing::screen::C8{c.width, c.height, true, 0.}.size();
-  if ((c.snapshot.compact && c.snapshot.operation == Operation::Replay) ||
+  if ((c.snapshot.compact && !c.snapshot.image &&
+       c.snapshot.operation == Operation::Replay) ||
       (c.snapshot.operation == Operation::Replay) !=
           (c.snapshot.archive_token != 0) ||
       f.width != c.width || f.height != c.height ||

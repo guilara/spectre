@@ -116,6 +116,9 @@ class ImageDriver : public CBase_ImageDriver {
       auto p = description(lane);
       p.generation += wave_;
       p.attempt += wave_ * 10;
+      if (wave_ == 1) {
+        p.image.sequence = "following";
+      }
       totals_[lane] = p.owners.size();
       for (Id i = 0; i < p.owners.size(); ++i) {
         todo_[lane][waves_ ? i % 4 : (CkNumPes() == 2 && i % 5 == 0 ? 1 : 0)]
@@ -162,6 +165,19 @@ class ImageDriver : public CBase_ImageDriver {
           writer_[0].submit(Payload{late, {}});
           writer_[0].cancel(late.ticket);
           writer_[0].reserve(late, callback_);
+          late.ticket = t;
+          --late.ticket.attempt;
+          writer_[0].submit(Payload{late, {}});
+          writer_[0].cancel(late.ticket);
+          writer_[0].reserve(late, callback_);
+          writer_[0].publish(Proof{late.ticket, {}});
+          auto mismatch = description(l);
+          mismatch.generation = t.generation;
+          mismatch.attempt = t.attempt;
+          mismatch.image.sequence = "forged";
+          writer_[0].open(Start{l, 131072, (root_ / "forged").string(),
+                                std::move(mismatch)},
+                          callback_);
         }
         if (waves_) {
           for (Id i = 0; i < limits_.producers; ++i) {
@@ -265,7 +281,9 @@ class ImageDriver : public CBase_ImageDriver {
           writer_[0].cancel({l, base + 1, base + l});
           break;
         }
-        if (waves_ && wave_ == 1 && t.generation == base + 1) {
+        if (waves_ && wave_ == 1 &&
+            (t.generation == base + 1 || t.attempt == base + l + 9 ||
+             t.attempt == base + l + 10)) {
           CkPrintf("STALE %lu\n", l);
           break;
         }

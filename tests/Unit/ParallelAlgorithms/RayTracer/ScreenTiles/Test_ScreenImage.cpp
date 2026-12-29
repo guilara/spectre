@@ -197,6 +197,27 @@ int main(int argc, char** argv) try {
     stream(root, base + 2);
   } else if (mode == "read") {
     stream(root);
+  } else if (mode == "repack" && argc == 4) {
+    const auto p = read(root);
+    expect(p.nodes == 1 && p.image.channels.size() == 8);
+    begin(argv[3], p);
+    PackWriter pack(argv[3], p, 0);
+    Id tiles = 0;
+    read(root, [&](const Rectangle& r, const Rectangle&, const Tile& t) {
+      auto expected = rectangle(p, tiles);
+      expect(expected.x == r.x && expected.y == r.y);
+      for (size_t i = 0; i < t.omega.size(); ++i) {
+        for (size_t j = 0; j < 8; ++j) {
+          double v = t.means[i * 8 + j];
+          double value = flux(t.omega[i], v, t.unknown[i]);
+          expect(t.unknown[i] > 0. ? std::isnan(value)
+                                   : value == v * t.omega[i]);
+        }
+      }
+      pack.submit(p.generation, p.attempt, tiles++, t);
+    });
+    expect(tiles == p.owners.size());
+    publish(argv[3], p, {pack.finish()});
   } else if (mode == "quick") {
     read(root, {}, Rectangle{0, 0, 1, 1}, Integrity::Quick);
   } else if (mode == "race" && argc == 4) {
