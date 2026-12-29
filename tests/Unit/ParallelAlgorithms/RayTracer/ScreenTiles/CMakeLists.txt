@@ -85,7 +85,7 @@ if (ENABLE_PYTHON)
     ${CMAKE_CURRENT_SOURCE_DIR}/Test_ImageTransport.py
     ${CMAKE_BINARY_DIR}/bin/charmrun
     $<TARGET_FILE:ScreenTiles> $<TARGET_FILE:TestScreenImage>
-    ${CMAKE_SOURCE_DIR}/tests/InputFiles/RayTracing/ScreenHdf5.yaml)
+    ${CMAKE_SOURCE_DIR}/tests/InputFiles/RayTracing)
   set_tests_properties(Unit.ParallelAlgorithms.RayTracer.ImageTransport
     PROPERTIES LABELS "unit;parallel" TIMEOUT 180 PROCESSORS 4)
 endif()

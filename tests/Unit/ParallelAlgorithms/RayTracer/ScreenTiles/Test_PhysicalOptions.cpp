@@ -19,7 +19,7 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.PhysicalOptions",
     DirectBudget: CountV1 Fraction 1 10
     Side: 8
     Chunk: 128
-    Capacity: 536870912
+    Capacity: 536870913
     StencilPolicy: Regenerate
     Seed: 5
     Shuffle: 0
@@ -48,6 +48,32 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.PhysicalOptions",
     p.parse(text);
     return p.get<OptionTags::ScreenTiles>();
   };
+  CHECK_THROWS_WITH(parse("ScreenTiles: {PhysicalFrame: {Trajectory: {}}}"),
+                    Catch::Matchers::ContainsSubstring("Camera.Trajectory"));
+  auto hdf = input.substr(0, input.find("    Execution:"));
+  CHECK_THROWS_WITH(
+      parse(hdf + "    Execution: {Action: Synthetic, Output: HDF5}"),
+      Catch::Matchers::ContainsSubstring("Diagnostic: Synthetic"));
+  const auto replay_image = parse(hdf + R"(    ArchiveToken: 17
+    Execution:
+      Action: Replay
+      Output: HDF5
+      Batch: 4
+      WriterSlots: 2
+      Image:
+        Directory: images
+        Run: demo
+        Camera: front
+        Sequence: archive
+        Frame: 9007199254741009
+        ProperTime: 2.5
+        ClockOrigin: start
+)");
+  CHECK(replay_image.snapshot.operation == Operation::Replay);
+  CHECK(replay_image.snapshot.archive_token == 17);
+  CHECK(replay_image.capacity == 536870913);
+  CHECK(replay_image.snapshot.image->slots == 2);
+  CHECK(replay_image.snapshot.image->proper_time == 2.5);
   auto perspective = input;
   perspective.replace(perspective.find("FullSphere"), 10, "Perspective");
   CHECK_THROWS_WITH(parse(perspective),

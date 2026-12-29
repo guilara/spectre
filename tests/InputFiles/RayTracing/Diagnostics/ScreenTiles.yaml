@@ -1,8 +1,11 @@
 # Distributed under the MIT License.
 # See LICENSE.txt for details.
 
+# Diagnostic only. Exercise reversed scheduling and repeated flat frames.
 Executable: ScreenTiles
+# Run without physical integrations.
 Testing:
+  # Parse and execute the synthetic protocol.
   Check: parse;execute
 ---
 # Configure the panorama, tile scheduling and diagnostics together.

@@ -29,7 +29,8 @@ struct ScreenTiles {
       "MaxTrajectoriesPerAction bounds work before yielding. "
       "RendererMemoryLimitMiB covers managed renderer storage across this "
       "process, not RSS or a per-PE limit. See ScreenExpert.yaml. "
-      "PhysicalFrame and legacy flat inputs retain their own defaults."};
+      "Use Camera.Trajectory for sequences. PhysicalFrame is reserved for "
+      "Replay and non-HDF5 studies. Flat controls are diagnostic only."};
 };
 struct Width {
   using type = size_t;

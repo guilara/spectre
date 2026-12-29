@@ -60,6 +60,8 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.InputOptions",
     return parse(input + "  Parallelization: {" + options + "}\n");
   };
   CHECK(with("RendererMemoryLimitMiB: 73").capacity == 73 * 1048576);
+  CHECK(with("RendererMemoryLimitBytes: 536870913").capacity == 536870913);
+  CHECK(with("RendererMemoryLimitBytes: 2147483648") == c);
   CHECK(with("PlanningWorkers: 2").snapshot.planning_workers == 2);
   CHECK(with("PlanningWorkers: Auto") == c);
   CHECK(with("Placement: Block").shuffle == 2);
@@ -71,6 +73,8 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.InputOptions",
         "Seeeed: 1", "PlanningWorkers: 0", "PlanningWorkers: 2147483648",
         "Attempt: 0", "Generation: 0", "Generation: 18446744073709551615",
         "MaxRecordsPerMessage: 513", "MaxTrajectoriesPerAction: 65",
+        "RendererMemoryLimitBytes: 0",
+        "RendererMemoryLimitBytes: 536870913, RendererMemoryLimitMiB: 512",
         "RendererMemoryLimitMiB: 0", "RendererMemoryLimitMiB: 1.5",
         "RendererMemoryLimitMiB: 17592186044416", "Placement: Auto",
         "StencilPolicy: Bad"}) {
@@ -177,24 +181,31 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.InputOptions",
   auto camera = settings["Camera"];
   camera["Observer"]["Frame"] = 9007199254741009UL;
   camera["Observer"]["LookAt"][1] = 1;
-  auto historical = deck("Hdf5");
-  CHECK(parse(YAML::Dump(model)) == parse(YAML::Dump(historical)));
-  historical["ScreenTiles"]["PhysicalFrame"]["Capacity"] = 536870913;
-  CHECK(parse(YAML::Dump(historical)).capacity == 536870913);
+  const auto asymmetric = parse(YAML::Dump(model));
+  CHECK(asymmetric.side == 7);
+  CHECK(asymmetric.generation == 9711);
+  CHECK(asymmetric.snapshot.operation == Operation::Synthetic);
+  CHECK(asymmetric.snapshot.image->frame == 9007199254741009UL);
   settings["Parallelization"]["PlanningWorkers"] = 2;
   CHECK_THROWS_WITH(
       parse(YAML::Dump(model)),
       Catch::Matchers::ContainsSubstring("PlanningWorkers requires"));
   settings["Parallelization"].remove("PlanningWorkers");
-  historical.reset(deck("Trajectory"));
   auto events = YAML::Clone(
-      historical["ScreenTiles"]["PhysicalFrame"]["Trajectory"]["Events"]);
-  for (auto event : events)
-    event.remove("Motion");
+      deck("Sequence")["ScreenTiles"]["Camera"]["Trajectory"]["TimedEvents"]);
+  for (size_t i = 0; i < events.size(); ++i) {
+    events[i].remove("ProperTime");
+    events[i]["Frame"] = 9007199254741009UL + i;
+  }
+  events[1]["Top"][3] = -1;
+  events[1]["Right"][2] = -1;
   camera.remove("Observer");
   camera["Trajectory"]["Events"] = events;
   const auto actual = parse(YAML::Dump(model));
-  CHECK(actual == parse(YAML::Dump(historical)));
+  REQUIRE(actual.upcoming.size() == 2);
+  CHECK(actual.upcoming.back().image->frame == 9007199254741010UL);
+  CHECK_FALSE(actual.upcoming.back().image->proper_time.has_value());
+  CHECK(actual.upcoming.back().frame->event.up[3] == -1.);
   CHECK(serialize_and_deserialize(actual) == actual);
   settings["Parallelization"]["Generation"] = 18446744073709551613UL;
   CHECK_THROWS_WITH(parse(YAML::Dump(model)),

@@ -3,6 +3,7 @@
 """Run ScreenTiles with dispatch denied and check the published observation."""
 
 import copy
+import os
 import subprocess
 import sys
 import tempfile
@@ -94,42 +95,76 @@ def decode(path, camera="front", sequence="preview", frame=9007199254741009):
     return meta, image
 
 
-def trajectory(deck, root, run):
-    source = Path(deck).with_name("ScreenTrajectory.yaml").read_text()
-    check("Action: Synthetic" in source and "Render" not in source)
-    run(root, 1, source, True)
-    for key, value in [
-        ("Epoch: 2", "Epoch: 1"),
-        ("Epoch: 2", "Epoch: .inf"),
-        ("Frame: 9007199254741011", "Frame: 9007199254741010"),
-        ("Epoch: 2", "ProperTime: 1"),
-        ("Epoch: 2", "Epoch: 2\n          ProperTime: 1"),
-        ("Generation: 9711", "Generation: 18446744073709551614"),
-        ("Epoch: 2", "Epoch: 2\n          Motion: Static"),
-        ("Events:", "ClockOrigin: start\n      Events:"),
-        ("0.8944271909999159", "0.2"),
-    ]:
-        log = run(root, 1, source.replace(key, value), True, False)
-        check("REQUEST_SOLVE" not in log and "START," not in log)
+def load(directory, name):
+    return list(yaml.safe_load_all((Path(directory) / name).read_text()))[1]
 
-    document = list(yaml.safe_load_all(source))[1]
-    options = document["ScreenTiles"]["PhysicalFrame"]
-    events = options["Trajectory"]["Events"]
+
+def fixture(directory, sequence=False):
+    document = load(directory, "ScreenSelfTest.yaml")
+    cfg = document["ScreenTiles"]
+    check(cfg["Diagnostic"] == "Synthetic")
+    cfg["Parallelization"] = dict(TileSide=7, Generation=9711)
+    cfg["Output"].update(Directory="images", Run="demo", Sequence="preview")
+    camera = cfg["Camera"]
+    first = 9007199254741009
+    camera["Observer"].update(Frame=first, LookAt=[0, 1, 0])
+    if sequence:
+        # Borrow only the explicit legs and positions, never the Render task.
+        source = load(directory, "ScreenSequence.yaml")["ScreenTiles"]
+        events = source["Camera"]["Trajectory"]["TimedEvents"]
+        for i, event in enumerate(events):
+            del event["ProperTime"]
+            event["Frame"] = first + i
+        events[1].update(Top=[0, 0, 0, -1], Right=[0, 0, -1, 0])
+        del camera["Observer"]
+        camera["Trajectory"] = dict(Events=events)
+    return document
+
+
+def trajectory(directory, root, run):
+    document = fixture(directory, True)
+    run(root, 1, document, True)
+    for change in [
+        dict(Epoch=1),
+        dict(Epoch=float("inf")),
+        dict(Frame=9007199254741010),
+        dict(ProperTime=1),
+        dict(Motion="Static"),
+        dict(Forward=[-0.2, -0.2, 0, 0]),
+    ]:
+        broken = copy.deepcopy(document)
+        broken["ScreenTiles"]["Camera"]["Trajectory"]["Events"][-1].update(
+            change
+        )
+        run(root, 1, broken, True, False)
+    broken = copy.deepcopy(document)
+    broken["ScreenTiles"]["Parallelization"][
+        "Generation"
+    ] = 18446744073709551614
+    run(root, 1, broken, True, False)
+    broken = copy.deepcopy(document)
+    timeline = broken["ScreenTiles"]["Camera"]["Trajectory"]
+    timeline["ClockOrigin"] = "start"
+    run(root, 1, broken, True, False)
+    del timeline["ClockOrigin"]
+    last = timeline["Events"][-1]
+    last["ProperTime"] = last.pop("Epoch")
+    run(root, 1, broken, True, False)
+    events = document["ScreenTiles"]["Camera"]["Trajectory"]["Events"]
     first = events[0]["Frame"]
 
     def deck_for(indices, single=False, slots=1):
         cfg = copy.deepcopy(document)
-        settings = cfg["ScreenTiles"]["PhysicalFrame"]
-        current = settings["Trajectory"]
-        settings["Execution"]["WriterSlots"] = slots
+        settings = cfg["ScreenTiles"]
+        current = settings["Camera"]["Trajectory"]
+        settings["Parallelization"]["WriterSlots"] = slots
         current["Events"] = [
             dict(events[i % 3], Epoch=i, Frame=first + i) for i in indices
         ]
         if single:
-            e = settings.pop("Trajectory")["Events"][0]
-            settings["Execution"]["Image"]["Frame"] = e.pop("Frame")
-            settings["Observer"] = e
-        return "Executable: ScreenTiles\n---\n" + yaml.safe_dump(cfg)
+            camera = settings["Camera"]
+            camera["Observer"] = camera.pop("Trajectory")["Events"][0]
+        return cfg
 
     def frames(d):
         return sorted(p.parent for p in d.rglob("frame.h5"))
@@ -143,6 +178,22 @@ def trajectory(deck, root, run):
     for count, pes, slots in [(1, 1, 1), (3, 2, 1), (16, 4, 2)]:
         folder = root / f"sequence{count}"
         log = run(folder, pes, deck_for(range(count), slots=slots))
+        ordered = [
+            line.split(",")[:2]
+            for line in log.splitlines()
+            if line.startswith(("IMAGE_PUBLISHED,", "FRAME_DRAIN,"))
+        ]
+        check(
+            ordered
+            == [
+                record
+                for i in range(count)
+                for record in (
+                    ["IMAGE_PUBLISHED", str(9711 + i)],
+                    ["FRAME_DRAIN", str(first + i)],
+                )
+            ]
+        )
         check(log.count("FRAME_DRAIN,") == count)
         check(log.count("IMAGE_DRAINED") == 1)
         paths = frames(folder)
@@ -158,15 +209,16 @@ def trajectory(deck, root, run):
             check(f"FRAME_DRAIN,{first+i},{9711+i},6" in log)
     # Only one active tile for four PEs, with a clock and no direct keys.
     small = copy.deepcopy(document)
-    frame = small["ScreenTiles"]["PhysicalFrame"]
-    frame.update(Width=6, Height=5, DirectBudget="EligibleV1 Absolute 0")
-    timeline = frame["Trajectory"]
+    frame = small["ScreenTiles"]
+    frame["Camera"]["Resolution"] = [6, 5]
+    frame["Refinement"]["SharedSamples"] = dict(Count=0)
+    timeline = frame["Camera"]["Trajectory"]
     timeline["ClockOrigin"] = "test"
-    for i, event in enumerate(timeline["Events"]):
+    timeline["TimedEvents"] = timeline.pop("Events")
+    for i, event in enumerate(timeline["TimedEvents"]):
         event["ProperTime"] = 0.25 * i
     folder = root / "idle"
-    text = "Executable: ScreenTiles\n---\n" + yaml.safe_dump(small)
-    run(folder, 4, text)
+    run(folder, 4, small)
     check(len(frames(folder)) == 3)
     for i, path in enumerate(frames(folder)):
         meta, _ = decode(path, frame=first + i)
@@ -177,46 +229,55 @@ def trajectory(deck, root, run):
         )
     for change in ({"Top": [0, 0, 0, 0]}, {"ProperTime": 0.25}):
         broken = copy.deepcopy(small)
-        broken["ScreenTiles"]["PhysicalFrame"]["Trajectory"]["Events"][
-            -1
-        ].update(change)
-        log = run(
-            root,
-            1,
-            "Executable: ScreenTiles\n---\n" + yaml.safe_dump(broken),
-            True,
-            False,
+        broken["ScreenTiles"]["Camera"]["Trajectory"]["TimedEvents"][-1].update(
+            change
         )
-        check("REQUEST_SOLVE" not in log and "START," not in log)
+        run(root, 1, broken, True, False)
     mid = frames(root / "single1")[0].relative_to(root / "single1")
-    for collision in (True, False):
-        folder = root / f"fault{collision}"
-        if collision:
-            run(folder, 1, deck_for([1], True))
-            saved = (folder / mid / "frame.h5").read_bytes()
-        else:
-            (folder / mid).mkdir(parents=True)
-            (folder / mid / "attempt-1").write_text("blocked")
-        log = run(folder, 2, deck_for(range(3)), valid=False)
-        check(f"FRAME_FAILED,{first+1}" in log)
-        check(
-            log.count("IMAGE_PUBLISHED,") == 1
-            and "IMAGE_OPEN,9713" not in log
-            and log.count("START,") == 2
-        )
-        check(len(frames(folder)) == 1 + int(collision))
-        decode(frames(folder)[0], frame=first)
-        if collision:
-            check(saved == (folder / mid / "frame.h5").read_bytes())
+    occupied = root / "occupied"
+    run(occupied, 1, deck_for([1], True))
+    winner = occupied / mid / "frame.h5"
+    saved = winner.read_bytes()
+    log = run(occupied, 2, deck_for(range(3)), valid=False)
+    check("output exists" in log and "START," not in log)
+    check(frames(occupied) == [winner.parent] and winner.read_bytes() == saved)
+    # A file in place of the directory leaves both destinations absent
+    # at preflight but blocks directory creation by the second writer.
+    folder = root / "fault"
+    blocked = folder / mid
+    blocked.parent.mkdir(parents=True)
+    blocked.write_bytes(b"blocked")
+    log = run(folder, 2, deck_for(range(3)), valid=False)
+    check(blocked.read_bytes() == b"blocked")
+    check(len(frames(folder)) == 1)
+    decode(frames(folder)[0], frame=first)
+    check(f"FRAME_FAILED,{first+1}" in log)
+    check(
+        log.count("IMAGE_PUBLISHED,") == 1
+        and "IMAGE_OPEN,9713" not in log
+        and log.count("START,") == 2
+    )
 
 
-def exercise(launcher, exe, reader, deck, root):
-    text = Path(deck).read_text()
-    check("Action: Synthetic" in text and "Render" not in text)
+def exercise(launcher, exe, reader, directory, root):
+    document = fixture(directory)
+    max_pes = int(os.environ.get("SPECTRE_TEST_MAX_PES", "4"))
+    check(max_pes >= 2)
 
     def run(folder, pes, options, parse=False, valid=True):
         folder.mkdir(exist_ok=True)
-        (folder / "input.yaml").write_text(options)
+        cfg = options["ScreenTiles"]
+        if "PhysicalFrame" in cfg:
+            check(cfg["PhysicalFrame"]["Execution"]["Action"] == "Synthetic")
+        else:
+            check(
+                cfg.get("Diagnostic") == "Synthetic"
+                or cfg.get("Task") == "Validate"
+            )
+        (folder / "input.yaml").write_text(
+            "Executable: ScreenTiles\n---\n" + yaml.safe_dump(options)
+        )
+        pes = min(pes, max_pes)
         command = [
             launcher,
             "++local",
@@ -227,25 +288,35 @@ def exercise(launcher, exe, reader, deck, root):
         ]
         if parse:
             command.append("--check-options")
-        return launch(command, folder, valid)
+        log = launch(command, folder, valid)
+        check("REQUEST_SOLVE" not in log and "\nCOMMIT," not in log)
+        if parse:
+            check("START," not in log)
+        return log
 
-    run(root, 1, text, True)
-    trajectory(deck, root, run)
-    for old, new in [
-        ("WriterSlots: 1", "WriterSlots: 0"),
-        ("Side: 7", "Side: 33"),
-        ("Run: demo", "Run: ../invalid"),
-        ("Attempt: 1", "RecoverFrom: 1"),
-        ("Frame: 9007199254741009", "ProperTime: 1."),
+    run(root, 1, document, True)
+    trajectory(directory, root, run)
+
+    def changed(group, **kwargs):
+        result = copy.deepcopy(document)
+        result["ScreenTiles"][group].update(kwargs)
+        return result
+
+    for invalid in [
+        changed("Parallelization", WriterSlots=0),
+        changed("Parallelization", TileSide=33),
+        changed("Output", Run="../invalid"),
+        changed("Parallelization", RecoverFrom=1),
+        changed("Output", ProperTime=1.0),
     ]:
-        run(root, 1, text.replace(old, new), True, False)
-    check(
-        "IMAGE_PLAN"
-        in run(root, 1, text.replace("Action: Synthetic", "Action: Validate"))
-    )
+        run(root, 1, invalid, True, False)
+    validation = copy.deepcopy(document)
+    del validation["ScreenTiles"]["Diagnostic"]
+    validation["ScreenTiles"]["Task"] = "Validate"
+    check("IMAGE_PLAN" in run(root, 1, validation))
     check(not (root / "images").exists())
     grouped = root / "grouped"
-    run(grouped, 1, Path(deck).with_name("ScreenGrouped.yaml").read_text())
+    run(grouped, 1, load(directory, "Diagnostics/ScreenGrouped.yaml"))
     data = grouped / "grouped_202" / "a1"
     control = np.concatenate(
         [
@@ -272,13 +343,9 @@ def exercise(launcher, exe, reader, deck, root):
         (4, 9007199254741000, 9),
     ]:
         d = root / f"pe{pes}"
-        log = run(
-            d,
-            pes,
-            text.replace(
-                "Frame: 9007199254741009", f"Frame: {origin + offset}"
-            ).replace("WriterSlots: 1", f"WriterSlots: {min(pes,2)}"),
-        )
+        case = changed("Parallelization", WriterSlots=min(pes, 2))
+        case["ScreenTiles"]["Camera"]["Observer"]["Frame"] = origin + offset
+        log = run(d, pes, case)
         check(
             log.count("IMAGE_PUBLISHED,") == 1
             and log.count("IMAGE_WAIT,") == 6
@@ -295,18 +362,17 @@ def exercise(launcher, exe, reader, deck, root):
         if pes == 1:
             expected = meta
             launch([reader, "repack", path, d / "sync"], d)
-            other, copy = decode(d / "sync")
+            other, repacked = decode(d / "sync")
             check(
-                copy.tobytes() == pixels.tobytes()
+                repacked.tobytes() == pixels.tobytes()
                 and all(np.array_equal(expected[k], other[k]) for k in expected)
             )
             winner = (path / "frame.h5").read_bytes()
-            fail = run(
-                d, 1, text.replace("Attempt: 1", "Attempt: 2"), valid=False
-            )
+            fail = run(d, 1, changed("Parallelization", Attempt=2), valid=False)
             check(
                 "IMAGE_PUBLISHED" not in fail
-                and "HDF5 ScreenWriter failed" in fail
+                and "output exists" in fail
+                and "START," not in fail
             )
             check(winner == (path / "frame.h5").read_bytes())
         else:
@@ -316,39 +382,53 @@ def exercise(launcher, exe, reader, deck, root):
         run(
             d,
             2,
-            text.replace("Camera: front", f"Camera: {camera}").replace(
-                "Sequence: preview", f"Sequence: {sequence}"
-            ),
+            changed("Output", Camera=camera, Sequence=sequence),
         )
         other_path = (
             str(logical)
             .replace(b"front".hex(), camera.encode().hex())
             .replace(b"preview".hex(), sequence.encode().hex())
         )
-        other, copy = decode(d / other_path, camera, sequence)
+        other, repacked = decode(d / other_path, camera, sequence)
         check(other["CoordinateTime"][0] == 0)
         check(
             other["Choices"].tobytes() == proof
-            and copy.tobytes() == control.tobytes()
+            and repacked.tobytes() == control.tobytes()
         )
     check(len(list(d.rglob("frame.h5"))) == 3)
-    large = (
-        text.replace("Width: 18", "Width: 57")
-        .replace("Height: 11", "Height: 51")
-        .replace("Fraction 1 10", "Fraction 1 1")
-        .replace(
-            "Frame: 9007199254741009",
-            "Frame: 9007199254741009\n        ProperTime: 2.5\n       "
-            " ClockOrigin: start",
-        )
+    large = changed("Camera", Resolution=[57, 51])
+    cfg = large["ScreenTiles"]
+    cfg["Refinement"]["SharedSamples"]["Fraction"] = [1, 1]
+    camera = cfg["Camera"]
+    event = camera.pop("Observer")
+    for key in ("Motion", "LookAt", "Up"):
+        del event[key]
+    # Explicit tetrad of the asymmetric static control.
+    event.update(
+        ProperTime=2.5,
+        FourVelocity=[1.118033988749895, 0, 0, 0],
+        Forward=[
+            -0.22271770159368703,
+            -0.89087080637474791,
+            0.089087080637474794,
+            0,
+        ],
+        Top=[0, 0, 0, 1],
+        Right=[
+            0.019920476822239894,
+            0.079681907288959575,
+            0.99602384111199471,
+            0,
+        ],
     )
+    camera["Trajectory"] = dict(ClockOrigin="start", TimedEvents=[event])
     log = run(root, 4, large)
     meta, pixels = decode(root / logical)
     check(len(meta["Owners"]) == 72 and meta["Choices"][57 * 51 :].any())
     check(meta["ProperTime"][0] == 2.5 and meta["ClockOrigin"][0] == b"start")
     check(log.count("IMAGE_WAIT,") == 72)
     print(
-        "Verified 1/2/4 PE publication, collision, proof, synchronous repack"
+        "Verified multi-PE publication, collision, proof, synchronous repack"
         " and 72 tiles."
     )
 

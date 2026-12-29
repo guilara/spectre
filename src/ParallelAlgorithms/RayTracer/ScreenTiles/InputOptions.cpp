@@ -195,6 +195,11 @@ struct RendererMemoryLimitMiB {
   static constexpr Options::String help{
       "Aggregate renderer admission budget across process PEs, not RSS."};
 };
+struct RendererMemoryLimitBytes {
+  using type = size_t;
+  static constexpr Options::String help{
+      "Exact aggregate byte budget when integer MiB cannot represent it."};
+};
 struct StencilPolicy {
   using type = std::string;
   static constexpr Options::String help{
@@ -409,10 +414,12 @@ struct Output {
 struct Parallelization {
   using type = Parallelization;
   using options = list<TileSide, MaxRecordsPerMessage, MaxTrajectoriesPerAction,
-                       RendererMemoryLimitMiB, StencilPolicy, Placement, Seed,
-                       WriterSlots, PlanningWorkers, Generation, Attempt>;
+                       Alternatives<list<RendererMemoryLimitMiB>,
+                                    list<RendererMemoryLimitBytes>>,
+                       StencilPolicy, Placement, Seed, WriterSlots,
+                       PlanningWorkers, Generation, Attempt>;
   static constexpr Options::String help{"Execution limits and staging policy."};
-  size_t side, chunk, batch, mib;
+  size_t side, chunk, batch, memory;
   std::string stencil, placement;
   size_t seed, slots;
   PlanningWorkers::type workers;
@@ -454,7 +461,8 @@ YAML::Node defaults(const Options::Option& option) {
   fill("TileSide", 32);
   fill("MaxRecordsPerMessage", 512);
   fill("MaxTrajectoriesPerAction", 16);
-  fill("RendererMemoryLimitMiB", 2048);
+  if (!p["RendererMemoryLimitBytes"].IsDefined())
+    fill("RendererMemoryLimitMiB", 2048);
   fill("StencilPolicy", "Regenerate");
   fill("Placement", "Cyclic");
   fill("Seed", 113);
@@ -466,9 +474,10 @@ YAML::Node defaults(const Options::Option& option) {
   return copy;
 }
 
-void configure(Config& c, const Parallelization& p) {
+void configure(Config& c, const Parallelization& p, bool bytes) {
   constexpr size_t mib = 1048576;
-  require(p.mib > 0 && p.mib <= std::numeric_limits<size_t>::max() / mib,
+  require(p.memory > 0, "Renderer memory limit must be positive");
+  require(bytes || p.memory <= std::numeric_limits<size_t>::max() / mib,
           "RendererMemoryLimitMiB must be positive and fit in bytes");
   require(p.chunk && p.chunk <= 512, "MaxRecordsPerMessage must be 1..512");
   require(p.batch && p.batch <= 64, "MaxTrajectoriesPerAction must be 1..64");
@@ -483,7 +492,7 @@ void configure(Config& c, const Parallelization& p) {
               (*workers > 0 && *workers <= std::numeric_limits<int>::max() &&
                c.snapshot.operation == Operation::Validate),
           "PlanningWorkers requires Auto or a positive Validate worker count");
-  c.capacity = p.mib * mib;
+  c.capacity = bytes ? p.memory : p.memory * mib;
   c.side = p.side;
   c.chunk = p.chunk;
   c.generation = p.generation;
@@ -584,7 +593,7 @@ std::string path_for(const ImageOptions& id, size_t attempt, bool publish) {
   return (dir / "frame.h5").string();
 }
 
-Config resolve(const Parser<Fields>& parser, bool diagnostic) {
+Config resolve(const Parser<Fields>& parser, bool diagnostic, bool bytes) {
   Config c{};
   c.mode = 6;
   c.frames = 1;
@@ -599,7 +608,7 @@ Config resolve(const Parser<Fields>& parser, bool diagnostic) {
   s.compact = true;
   c.verify = s.operation != Operation::Validate;
   const auto parallel = parser.get<Parallelization>();
-  configure(c, parallel);
+  configure(c, parallel, bytes);
   auto camera = parser.get<Camera>();
   const auto integration = parser.get<Integration>();
   auto f = scene(camera, parser.get<Background>(), integration);
@@ -657,8 +666,8 @@ Config resolve(const Parser<Fields>& parser, bool diagnostic) {
          << "\nParallelization TileSide=" << c.side
          << " MaxRecordsPerMessage=" << c.chunk
          << " MaxTrajectoriesPerAction=" << s.batch
-         << " RendererMemoryLimitMiB=" << parallel.mib
-         << " aggregate bytes=" << c.capacity
+         << (bytes ? " RendererMemoryLimitBytes=" : " RendererMemoryLimitMiB=")
+         << parallel.memory << " aggregate bytes=" << c.capacity
          << " StencilPolicy=" << parallel.stencil
          << " Placement=" << parallel.placement << " Seed=" << c.seed
          << " WriterSlots=" << parallel.slots
@@ -743,7 +752,10 @@ Config parse_input(const Options::Option& option) {
     Options::Parser<input::Fields> p(
         "ScreenTiles physical observation or explicit synthetic diagnostic.");
     p.parse(Options::Option{input::defaults(option), option.context()});
-    return input::resolve(p, option.node()["Diagnostic"].IsDefined());
+    const auto settings = option.node()["Parallelization"];
+    return input::resolve(p, option.node()["Diagnostic"].IsDefined(),
+                          settings.IsDefined() &&
+                              settings["RendererMemoryLimitBytes"].IsDefined());
   } catch (const Options::detail::propagate_context&) {
     throw;
   } catch (const std::exception& e) {

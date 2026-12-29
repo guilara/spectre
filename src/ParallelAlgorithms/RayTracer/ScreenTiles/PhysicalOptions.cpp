@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -149,7 +148,7 @@ struct Output {
   using group = Execution;
   using type = std::string;
   static constexpr Options::String help{
-      "Comparison (default), Compact, Grouped or HDF5."};
+      "Comparison (default), Compact, Grouped or Replay HDF5."};
 };
 struct Directory {
   using type = std::string;
@@ -240,6 +239,12 @@ Config parse(const Options::Option& option) {
   auto execution = copy["Execution"];
   if (execution.IsMap() && execution["Output"].IsScalar() &&
       execution["Output"].Scalar() == "HDF5") {
+    if (execution["Action"].Scalar() != "Replay") {
+      PARSE_ERROR(option.context(),
+                  "PhysicalFrame HDF5 is for Replay only. Use Task: Render, "
+                  "Task: Validate or Diagnostic: Synthetic with Camera and "
+                  "Output. See ScreenExpert.yaml.");
+    }
     if (!execution["Image"].IsMap() || execution["RegionSide"].IsDefined() ||
         execution["RecoverFrom"].IsDefined())
       throw std::invalid_argument(
@@ -454,78 +459,10 @@ void validate_sequence(const PhysicalFrame& f,
                                   {f.width, f.height}, true, f.duration);
 }
 Config parse_physical(const Options::Option& option) {
-  using namespace ray_tracing;
-  const auto root = option.node();
-  if (root["Trajectory"].IsDefined()) {
-    const auto group = root["Trajectory"];
-    const auto image = root["Execution"]["Image"];
-    if (!group.IsMap() || !group["Events"].IsSequence() ||
-        !group["Events"].size() || root["Observer"].IsDefined() ||
-        !image.IsMap() || image["Frame"].IsDefined() ||
-        image["ProperTime"].IsDefined() || image["ClockOrigin"].IsDefined() ||
-        root["Execution"]["Output"].Scalar() != "HDF5" ||
-        root["Execution"]["Action"].Scalar() == "Replay") {
-      throw std::invalid_argument(
-          "Trajectory requires Events and HDF5 without Observer, Image clock, "
-          "Frame or Replay");
-    }
-    const bool clock = group["ClockOrigin"].IsDefined();
-    if (group.size() != 1 + size_t(clock)) {
-      throw std::invalid_argument("Unknown Trajectory option");
-    }
-    Config first{};
-    std::vector<ObserverState> events;
-    size_t last = 0;
-    double time = 0.;
-    auto common = YAML::Clone(root);
-    common.remove("Trajectory");
-    for (const auto& item : group["Events"]) {
-      auto event = YAML::Clone(item);
-      if (!event.IsMap() || !event["Frame"].IsScalar() ||
-          event["Motion"].Scalar() != "Tetrad" ||
-          event["ProperTime"].IsDefined() != clock) {
-        throw std::invalid_argument(
-            "Each event requires Frame, Tetrad and a consistent clock");
-      }
-      auto frame = YAML::Clone(common);
-      auto settings = frame["Execution"]["Image"];
-      settings["Frame"] = event["Frame"];
-      event.remove("Frame");
-      if (clock) {
-        settings["ClockOrigin"] = group["ClockOrigin"];
-        settings["ProperTime"] = event["ProperTime"];
-        event.remove("ProperTime");
-      }
-      frame["Observer"] = event;
-      auto c = parse<FourVelocity, Forward, Top, Right>(
-          Options::Option{frame, option.context()});
-      const auto& id = c.snapshot.image.value();
-      if (c.generation >
-              std::numeric_limits<size_t>::max() - group["Events"].size() ||
-          (!events.empty() &&
-           (id.frame <= last || (clock && *id.proper_time <= time)))) {
-        throw std::invalid_argument(
-            "Check increasing frame IDs, proper times and available "
-            "generations");
-      }
-      last = id.frame;
-      time = id.proper_time.value_or(0.);
-      const auto& f = *c.snapshot.frame;
-      if (!std::isfinite(f.event.epoch - f.duration)) {
-        throw std::invalid_argument("Invalid trajectory time bound");
-      }
-      c.validate(1, true);
-      events.push_back(f.event);
-      if (events.size() == 1) {
-        first = std::move(c);
-      } else {
-        first.upcoming.push_back(std::move(c.snapshot));
-      }
-    }
-    const auto& f = *first.snapshot.frame;
-    validate_sequence(f, std::move(events));
-    std::reverse(first.upcoming.begin(), first.upcoming.end());
-    return first;
+  if (option.node()["Trajectory"].IsDefined()) {
+    PARSE_ERROR(option.context(),
+                "PhysicalFrame.Trajectory retired. Use Camera.Trajectory "
+                "with Events or TimedEvents and Task or Diagnostic.");
   }
   const auto node = option.node()["Observer"]["Motion"];
   if (node.Scalar() == "Tetrad")

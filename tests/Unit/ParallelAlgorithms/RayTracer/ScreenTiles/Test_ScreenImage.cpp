@@ -78,6 +78,7 @@ void example(const fs::path& root) {
   auto second = b.finish();
   fails([&] { publish(left, p, {first, first}); });
   publish(left, p, {second, first});
+  fails([&] { publish(left, p, {second, first}); });
   publish(right, q, {c.finish(), d.finish()});
   stream(left);
   stream(right);

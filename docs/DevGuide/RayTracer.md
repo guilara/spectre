@@ -1067,7 +1067,7 @@ sampling identity and source conventions as the serial reference.
    Send final rows to the sink before reusing scratch. Never retain spans
    across destruction of their owning stencil.
 
-### Synthetic ScreenTiles executable
+### Flat ScreenTiles protocol diagnostics
 
 With Kokkos enabled, build target `ScreenTiles`. Run from a fresh
 working directory, setting `B` and `S` to absolute build and source roots.
@@ -1076,7 +1076,7 @@ working directory, setting `B` and `S` to absolute build and source roots.
 export OMP_NUM_THREADS=1 OMP_MAX_ACTIVE_LEVELS=1 OPENBLAS_NUM_THREADS=1
 export MKL_NUM_THREADS=1 OMP_PROC_BIND=false
 "$B/bin/charmrun" ++local +p2 "$B/bin/ScreenTiles" +setcpuaffinity \
-  --input-file "$S/tests/InputFiles/RayTracing/ScreenTiles.yaml"
+  --input-file "$S/tests/InputFiles/RayTracing/Diagnostics/ScreenTiles.yaml"
 ~~~
 
 Use `ScreenTiles --help` for the group summary. For camera inputs see
@@ -1084,10 +1084,10 @@ Use `ScreenTiles --help` for the group summary. For camera inputs see
 required settings and optional `StencilPolicy` and `DirectBudget` under the
 single `ScreenTiles` group. Keep
 `ResourceInfo` at the document root. The
-[annotated input](../../tests/InputFiles/RayTracing/ScreenTiles.yaml)
+[input](../../tests/InputFiles/RayTracing/Diagnostics/ScreenTiles.yaml)
 shows the metadata and required options.
 
-Old flat decks are rejected. For example, move these leaves
+Ungrouped options at the document root are rejected. Move these leaves
 
 ~~~yaml
 Width: 66
@@ -1650,7 +1650,8 @@ changes only tiling. The three independent limits are as follows.
 * `RendererMemoryLimitMiB` budgets managed renderer storage across all
   PEs in this process. It neither caps RSS nor allocates per PE. Positive
   integer MiB are multiplied by 1048576 with overflow checks. There is
-  no host scaling. Keep legacy `Capacity` for arbitrary byte counts.
+  no host scaling. For an exact byte budget use
+  `RendererMemoryLimitBytes` instead. Supplying both units is an error.
 
 Tile side is 1–32 and writer slots are 1–64. Regenerate trades stencil
 recomputation for memory. Retain keeps stencils. Placement can be Cyclic,
@@ -1671,83 +1672,45 @@ all final paths and attempt directories even during option checking.
 A conflict stops the sequence before work starts. The writer still
 enforces exclusive publication. There is no automatic skip or resume.
 
-Keep the historical `PhysicalFrame` wrapper for Replay, diagnostic
-formats and exact byte budgets. The flat protocol inputs also remain
-available. Each branch keeps its own defaults. Never mix branches.
+### Migrating older ScreenTiles inputs
+
+Start from `ScreenExpert.yaml` and preserve the original settings.
+Never run a synthetic control with `Task: Render`.
+
+| Previous setting | Camera interface under `ScreenTiles` |
+|---|---|
+| Action | `Task: Render`, `Task: Validate` or `Diagnostic: Synthetic` |
+| Background | `Background.KerrSchild` |
+| Width, Height | `Camera.Resolution` in that order |
+| Observer and Image.Frame | `Camera.Observer` including `Frame` |
+| Trajectory | `Camera.Trajectory` with explicit legs, omit `Motion: Tetrad` |
+| Image identifiers | `Output` with Directory, Run, Camera and Sequence |
+| DirectBudget | `Refinement.SharedSamples` with `Count` or `Fraction` |
+| Solver | `Integration` with SourceRadius and Numerics.Custom |
+| Side | TileSide |
+| Chunk | MaxRecordsPerMessage |
+| Execution.Batch | MaxTrajectoriesPerAction |
+| Capacity | RendererMemoryLimitMiB or exact RendererMemoryLimitBytes |
+| Shuffle 0, 1, 2 | Placement Cyclic, Shuffled, Block |
+
+Put scheduling controls in `Parallelization`. Copy Generation, Attempt,
+Seed, WriterSlots and StencilPolicy. Use `PlanningWorkers: Auto` for zero.
+Specify the original tile side explicitly when it differs from 32.
+Replace TargetRadius with SourceRadius and a disabled EscapeRadius with
+`None`. Preserve all five custom numerical settings. Keep the projection
+to preserve the eligible population. For a clocked still use one timed
+event with the resolved tetrad.
+
+The old `PhysicalFrame` group accepts single observations for Replay and
+non-HDF5 studies only. Flat controls under `ScreenTiles` still drive
+request files, probes and protocol faults. Never combine these groups.
+For historical runs use the recorded source revision, build settings,
+original input and matching request or event files in a fresh directory.
+Do not reuse archive output paths.
 
 ### One physical panorama
 
-Use `PhysicalFrame` as the only key under `ScreenTiles`. Keep
-`ResourceInfo` at root. The three complete inputs below run without
-a request file. Each uses `Action: Validate`. From a fresh directory
-with absolute source and build paths, try all three.
-
-~~~sh
-export OMP_NUM_THREADS=1 OMP_MAX_ACTIVE_LEVELS=1 OPENBLAS_NUM_THREADS=1
-export MKL_NUM_THREADS=1 OMP_PROC_BIND=false
-for view in Static Orbit Infall; do
-  "$B/bin/charmrun" ++local +p1 "$B/bin/ScreenTiles" \
-    --input-file "$S/tests/InputFiles/RayTracing/Screen${view}.yaml"
-done
-~~~
-
-* [Static Schwarzschild](../../tests/InputFiles/RayTracing/ScreenStatic.yaml)
-  points slightly off center. Change `LookAt` to aim the camera.
-* [Prograde Kerr](../../tests/InputFiles/RayTracing/ScreenOrbit.yaml)
-  uses the instantaneous circular equatorial velocity at the given
-  Cartesian position. Retrograde reverses the orbital sense.
-* [Schwarzschild infall](../../tests/InputFiles/RayTracing/ScreenInfall.yaml)
-  supplies the radial unit-energy infaller at the horizon. Keep all
-  digits when supplying an event from a transported trajectory.
-
-A complete static validation input follows.
-
-~~~yaml
-
-Executable: ScreenTiles
-Testing:
-  Check: parse;execute
----
-ScreenTiles:
-  PhysicalFrame:
-    Projection: FullSphere
-    Width: 34
-    Height: 19
-    Generation: 1
-    DirectBudget: CountV1 Fraction 1 10
-    Side: 16
-    Chunk: 512
-    Capacity: 2147483648
-    StencilPolicy: Regenerate
-    Seed: 113
-    Shuffle: 0
-    Background:
-      Mass: 1
-      SpinZ: 0
-    Observer:
-      Epoch: 0
-      Position: [10, 0, 0]
-      Motion: Static
-      LookAt: [0, 1, 0]
-      Up: [0, 0, 1]
-    Solver:
-      TargetRadius: 100
-      Lookback: 220
-      EnergyLimit: 5
-      EscapeRadius: 0
-      AbsoluteTolerance: 1.e-9
-      RelativeTolerance: 1.e-9
-      MaxTrials: 12000
-      MaxQueries: 90000
-      MaxRootWork: 150000
-    Execution:
-      Action: Validate
-      Batch: 16
-      PlanningWorkers: 0
-ResourceInfo:
-  AvoidGlobalProc0: false
-  Singletons: Auto
-~~~
+Use `Camera.Projection: FullSphere` and `Task: Validate` for planning.
 
 Use geometric units with G = c = 1. Coordinates, time, mass and radii
 share the same length unit. The Kerr–Schild hole is centered at rest.
@@ -1760,10 +1723,10 @@ For instantaneous motion replace the Observer group with e.g.
 
 ~~~yaml
     Observer:
+      Frame: 0
       Epoch: 0
       Position: [10, 0, 0]
-      Motion: Velocity
-      Velocity: [0, 0.1, 0]
+      Motion: {CoordinateVelocity: [0, 0.1, 0]}
       LookAt: [0, 0, 0]
       Up: [0, 0, 1]
 ~~~
@@ -1778,9 +1741,9 @@ free fall or a transported orientation, use an already resolved event.
 
 ~~~yaml
     Observer:
+      Frame: 0
       Epoch: 0
       Position: [2, 0, 0]
-      Motion: Tetrad
       FourVelocity: [1.5, -1, 0, 0]
       Forward: [0.5, -1, 0, 0]
       Top: [0, 0, 0, 1]
@@ -1806,12 +1769,14 @@ CompactKerr uses internal analytic tangent derivatives. The target is
 a coordinate sphere enclosing the observer and its radius sets the
 beam length scale. Lookback bounds past coordinate time. EnergyLimit
 bounds log(E/E_camera_launch) using Eulerian energy along the ray.
-EscapeRadius zero disables the optional outward stop. First events
+EscapeRadius None disables the optional outward stop. First events
 retain the existing chronological rules. A cutoff can leave light
 incomplete. Preview assigns zero to that weight without renormalizing.
 Tolerances control adaptive error. Trials, metric queries and root
 work are separate positive per-member limits. There is no center
 restart, retry or global query scheduler.
+
+The following settings apply only to diagnostic `PhysicalFrame` inputs.
 
 |Action|Behavior|
 |---|---|
@@ -1894,7 +1859,8 @@ a midpoint area estimate and has a separate contract.
 
 ### Distributed perspective frames
 
-Use the [example](../../tests/InputFiles/RayTracing/ScreenPerspective.yaml)
+For Comparison only, use the
+[deck](../../tests/InputFiles/RayTracing/Diagnostics/ScreenPerspective.yaml)
 in an empty working directory. Set S to the absolute source root and B to
 the absolute build root. Run the local multicore executable with
 
@@ -1902,8 +1868,9 @@ the absolute build root. Run the local multicore executable with
 export OMP_NUM_THREADS=1 OMP_MAX_ACTIVE_LEVELS=1 OMP_PROC_BIND=false
 export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 export BLIS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+fixtures="$S/tests/InputFiles/RayTracing/Diagnostics"
 "$B/bin/charmrun" ++local +p2 "$B/bin/ScreenTiles" \
-    --input-file "$S/tests/InputFiles/RayTracing/ScreenPerspective.yaml"
+  --input-file "$fixtures/ScreenPerspective.yaml"
 ~~~
 
 In PhysicalFrame replace the panorama projection and budget together.
@@ -1975,7 +1942,7 @@ availability. Its brightness has no geodesic interpretation.
 The optional PhysicalFrame.Execution.Output is Comparison by default.
 For FullSphere or grouped Perspective choose Compact to replace both
 comparison files with a corrected image. See the solver-free
-[compact example](../../tests/InputFiles/RayTracing/ScreenCompact.yaml).
+[compact](../../tests/InputFiles/RayTracing/Diagnostics/ScreenCompact.yaml).
 Use a fresh working directory. Validate reports COMPACT_PLAN with
 logical disk bytes, additional aggregate bytes, per-slot bytes and
 tile count. The comparison limit of 196608 visible targets still
@@ -2006,7 +1973,7 @@ diagnostics or per-key predictions.
 ### Grouped screen images
 
 Choose `Execution.Output: Grouped` for rectangular v2 storage. The
-[solver-free deck](../../tests/InputFiles/RayTracing/ScreenGrouped.yaml)
+[grouped](../../tests/InputFiles/RayTracing/Diagnostics/ScreenGrouped.yaml)
 uses compute side 7 and storage side 16. RegionSide defaults to 256
 and accepts 1 through 512. Keep the working directory private and on
 one filesystem with hard links. Start with a fresh generation and
@@ -2045,26 +2012,19 @@ build directory. From a fresh writable working directory on one multicore
 Charm node, run
 
 ```sh
-deck="$S/tests/InputFiles/RayTracing/ScreenHdf5.yaml"
+deck="$S/tests/InputFiles/RayTracing/ScreenSelfTest.yaml"
 "$B/bin/charmrun" ++local +p1 "$B/bin/ScreenTiles" \
   --input-file "$deck" --check-options
 "$B/bin/charmrun" ++local +p2 "$B/bin/ScreenTiles" --input-file "$deck"
 ```
 
-In a PhysicalFrame deck, set `ScreenTiles.PhysicalFrame.Execution.Output`
-to `HDF5`. Copy the example's `Execution.Image` group and supply a private
-`Directory` (up to 3072 bytes), `Run`, `Camera`, `Sequence` and global unsigned
-64-bit `Frame`. Use 1 to 100 ASCII letters, digits, dots, underscores or
-hyphens per identifier. Optionally add both a finite `ProperTime` and a
-`ClockOrigin` (1 to 255 printable ASCII characters) to Image. Omit both
-when unknown. The Observer event supplies the coordinate epoch. Keep
-the original deck with the output to resolve the configuration references.
-
-Use tile Side 1 to 32. Omit RegionSide and RecoverFrom. Execution accepts
-`WriterSlots` (1 to 64) and a positive `Attempt`, both defaulting to one.
-Validate only plans. Synthetic uses no solver. Replay still requires the
-matching archived inputs. Render invokes physical tracing and was outside
-the solver-free qualification. Keep the default Comparison for diagnostics.
+In `Output` supply a private `Directory` (up to 3072 bytes), `Run`,
+`Camera` and `Sequence`. Use 1 to 100 ASCII letters, digits, dots,
+underscores or hyphens per identifier. Keep the deck with the output
+to resolve the configuration references. Set the global unsigned
+64-bit `Frame` on the observer or each trajectory event.
+`Parallelization` accepts `WriterSlots` (1 to 64) and a positive
+`Attempt`, both defaulting to one.
 
 The IMAGE_PATH line gives the observation directory under Directory.
 Components in order are run-, camera-, sequence-, frame-, exposure- and
@@ -2077,20 +2037,15 @@ for independent reruns. There is no automatic restart.
 
 ### Sequential camera trajectories
 
-Run `tests/InputFiles/RayTracing/ScreenTrajectory.yaml`
-with the same commands and a fresh working directory. It uses three supplied
-tetrads and exact integer IDs above 2^53. For a trajectory, replace the
-PhysicalFrame Observer group with Trajectory. Remove Frame, ProperTime and
-ClockOrigin from Execution.Image. Keep a single Run, Camera, Sequence and
-Directory. Keep the geometry, background, budget and solver settings fixed.
-
-Trajectory.Events is a nonempty list. Each entry contains Frame and the
-usual Observer fields Epoch, Position, Motion (Tetrad), FourVelocity,
-Forward, Top and Right. Frame and coordinate Epoch must each increase
-strictly. Indices need not be consecutive. To include a proper clock,
-specify Trajectory.ClockOrigin once and increasing ProperTime on every
-entry. Otherwise omit both. Supply the actual transported legs. There is
-no interpolation or orientation reconstruction.
+See `ScreenSequence.yaml` for a physical parse-only example. For a
+solver-free run replace `Task: Render` with `Diagnostic: Synthetic` and
+use a fresh output directory. Keep geometry, background, budget and
+integration settings fixed. Use `Camera.Trajectory.Events` without a
+clock, or `TimedEvents` with `ClockOrigin` and increasing `ProperTime`
+on every event. Each entry supplies Frame, Epoch, Position, FourVelocity,
+Forward, Top and Right. Frame and Epoch must each increase strictly.
+Indices need not be consecutive. Supply the actual transported legs.
+There is no interpolation or orientation reconstruction.
 
 Use HDF5 with Validate, Synthetic or Render. Validate checks every event
 and plans the common layout. Render starts physical integrations. Replay

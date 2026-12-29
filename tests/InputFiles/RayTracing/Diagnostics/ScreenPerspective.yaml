@@ -1,27 +1,34 @@
 # Distributed under the MIT License.
 # See LICENSE.txt for details.
 
+# Diagnostic only. Exercise perspective comparison output.
 # Select the ray tracing executable.
 Executable: ScreenTiles
 # Run only the solver-free configuration.
 Testing:
-  # Check both option parsing and validation.
+  # Check both option parsing and synthetic execution.
   Check: parse;execute
 ---
 # Configure one screen.
 ScreenTiles:
   # Resolve one event without a request file.
   PhysicalFrame:
-    # Cover all longitudes and latitudes.
-    Projection: FullSphere
-    # Use an even number of columns.
-    Width: 34
-    # Set the number of latitude rows.
-    Height: 19
+    # Center a square-pixel pinhole on the visible plane.
+    Projection:
+      # Continue the visible plane without widening the camera.
+      Perspective:
+        # Full horizontal opening in degrees.
+        HorizontalDegrees: 90
+        # Include two exterior cells per edge (default) or use Clip.
+        Boundary: Margin
+    # Visible columns.
+    Width: 18
+    # Set the number of visible rows.
+    Height: 11
     # Use a positive unique output generation.
     Generation: 1
-    # Select exactly floor(8 times the pixel count divided by 10).
-    DirectBudget: CountV1 Fraction 1 10
+    # Select exactly floor(the positive-weight key count divided by 10).
+    DirectBudget: EligibleV1 Fraction 1 10
     # Allow partial tiles on both axes.
     Side: 16
     # Limit each message to this many records.
@@ -45,17 +52,13 @@ ScreenTiles:
       # Coordinate time.
       Epoch: 0
       # Cartesian Kerr-Schild event.
-      Position: [2, 0, 0]
+      Position: [10, 0, 0]
       # Static, Velocity, Prograde, Retrograde or Tetrad.
-      Motion: Tetrad
-      # Future unit timelike leg.
-      FourVelocity: [1.5, -1, 0, 0]
-      # Spatial view leg.
-      Forward: [0.5, -1, 0, 0]
-      # Spatial up leg.
-      Top: [0, 0, 0, 1]
-      # Spatial right leg.
-      Right: [0, 0, 1, 0]
+      Motion: Static
+      # Cartesian target point.
+      LookAt: [0, 1, 0]
+      # Coordinate up reference.
+      Up: [0, 0, 1]
     # Specify solver settings.
     Solver:
       # Coordinate radius of source sphere.
@@ -78,8 +81,8 @@ ScreenTiles:
       MaxRootWork: 150000
     # Specify execution settings.
     Execution:
-      # Validate, Synthetic, Replay or Render.
-      Action: Validate
+      # Validate only or run solver-free Synthetic.
+      Action: Synthetic
       # Members per action, 1 to 64.
       Batch: 16
       # Zero uses runtime, positive models eligible workers in Validate.

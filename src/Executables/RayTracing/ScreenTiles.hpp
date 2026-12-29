@@ -29,7 +29,7 @@ struct Metavariables {
   static constexpr Options::String help{
       "Render an HDF5 camera with Task: Render. Task: Validate and Diagnostic: "
       "Synthetic integrate no trajectories. See ScreenStill.yaml and "
-      "ScreenExpert.yaml."};
+      "ScreenExpert.yaml. Use Camera.Trajectory for sequences."};
   static constexpr std::array<Parallel::Phase, 3> default_phase_order{
       {Parallel::Phase::Initialization, Parallel::Phase::Execute,
        Parallel::Phase::Exit}};

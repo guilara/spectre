@@ -1,7 +1,7 @@
 # Distributed under the MIT License.
 # See LICENSE.txt for details.
 
-"""Compare the native and historical ScreenTiles inputs without integrations."""
+"""Compare ScreenTiles layouts without integrations."""
 
 import copy
 import sys
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import h5py
 import yaml
-from Test_ImageTransport import check, decode, launch
+from Test_ImageTransport import check, decode, fixture, launch, load
 
 
 def compare(left, right, frame, different_layout=False):
@@ -39,19 +39,11 @@ def compare(left, right, frame, different_layout=False):
 
 
 def exercise(launcher, exe, reader, directory, root):
-    def load(name):
-        return list(
-            yaml.safe_load_all(
-                (Path(directory) / f"Screen{name}.yaml").read_text()
-            )
-        )[1]
-
     def run(folder, data, pes=1, valid=True):
         cfg = data["ScreenTiles"]
-        action = cfg.get("PhysicalFrame", {}).get("Execution", {}).get("Action")
         check(
-            (action or cfg.get("Task") or cfg.get("Diagnostic"))
-            in ("Synthetic", "Validate")
+            cfg.get("Diagnostic") == "Synthetic"
+            or cfg.get("Task") == "Validate"
         )
         folder.mkdir(exist_ok=True)
         (folder / "input.yaml").write_text(
@@ -77,7 +69,7 @@ def exercise(launcher, exe, reader, directory, root):
         return sorted(p.parent for p in folder.rglob("frame.h5"))
 
     first = 9007199254741009
-    new = load("SelfTest")
+    new = load(directory, "ScreenSelfTest.yaml")
     broken = copy.deepcopy(new)
     integration = broken["ScreenTiles"]["Integration"]
     integration["Lookbak"] = integration.pop("Lookback")
@@ -90,22 +82,63 @@ def exercise(launcher, exe, reader, directory, root):
         and "While parsing option Integration" in log
     )
     check("START," not in log and not frames(folder))
-    cfg = new["ScreenTiles"]
-    cfg["Parallelization"] = dict(TileSide=7, Generation=9711)
-    camera = cfg["Camera"]
-    camera["Observer"].update(Frame=first, LookAt=[0, 1, 0])
-    cfg["Output"].update(Directory="images", Run="demo", Sequence="preview")
-    for count, name in [(1, "Hdf5"), (3, "Trajectory")]:
-        old = load(name)
-        if count == 3:
-            del camera["Observer"]
-            camera["Trajectory"] = copy.deepcopy(
-                old["ScreenTiles"]["PhysicalFrame"]["Trajectory"]
-            )
-            for event in camera["Trajectory"]["Events"]:
-                del event["Motion"]
+    for name, spin, observer in [
+        (
+            "Static",
+            0,
+            dict(
+                Position=[10, 0, 0],
+                Motion="Static",
+                LookAt=[0, 1, 0],
+                Up=[0, 0, 1],
+            ),
+        ),
+        (
+            "Orbit",
+            0.999,
+            dict(
+                Position=[3, 0, 0],
+                Motion="Prograde",
+                LookAt=[0, 0, 0],
+                Up=[0, 0, 1],
+            ),
+        ),
+        (
+            "Infall",
+            0,
+            dict(
+                Position=[2, 0, 0],
+                FourVelocity=[1.5, -1, 0, 0],
+                Forward=[0.5, -1, 0, 0],
+                Top=[0, 0, 0, 1],
+                Right=[0, 0, 1, 0],
+            ),
+        ),
+    ]:
+        plan = copy.deepcopy(new)
+        cfg = plan["ScreenTiles"]
+        del cfg["Diagnostic"]
+        cfg["Task"] = "Validate"
+        cfg["Background"]["KerrSchild"]["SpinZ"] = spin
+        cfg["Camera"] = dict(
+            Projection="FullSphere",
+            Resolution=[34, 19],
+            Observer=dict(Frame=0, Epoch=0, **observer),
+        )
+        cfg["Parallelization"] = dict(TileSide=16)
+        log = run(root / name, plan)
+        check(
+            "N=5168 K=516" in log
+            and "IMAGE_PLAN" in log
+            and not frames(root / name)
+        )
+
+    for count, name in [(1, "Single"), (3, "Sequence")]:
+        new = fixture(directory, count == 3)
+        cfg = new["ScreenTiles"]
+        camera = cfg["Camera"]
         ref, dest = root / name, root / ("new" + name)
-        run(ref, old)
+        run(ref, new)
         log = run(dest, new, 2)
         check(log.count("ScreenTiles input v2") == 1)
         for field in (
@@ -145,14 +178,6 @@ def exercise(launcher, exe, reader, directory, root):
         check("START," not in log and "IMAGE_OPEN," not in log)
         check(blocked.read_bytes() == b"winner")
         check(len(frames(folder)) == int(leaf == "frame.h5"))
-    # The old path still relies on the writer's own exclusive checks.
-    late = root / "writer"
-    (late / middle).mkdir(parents=True)
-    (late / middle / "attempt-1").write_bytes(b"blocked")
-    log = run(late, old, 2, False)
-    check(f"FRAME_FAILED,{first+1}" in log and len(frames(late)) == 1)
-    check("IMAGE_OPEN,9713" not in log)
-
     validation = copy.deepcopy(new)
     settings = validation["ScreenTiles"]
     del settings["Diagnostic"]
@@ -171,10 +196,7 @@ def exercise(launcher, exe, reader, directory, root):
     log = run(large, new, 2)
     check("TileSide=32" in log and "N=8685 K=868" in log)
     compare(frames(small)[0], frames(large)[0], first, True)
-    print(
-        "Verified legacy parity, preflight, writer rejection, validation and"
-        " partial tiles"
-    )
+    print("Verified PE parity, preflight, validation and partial tiles")
 
 
 if __name__ == "__main__":
