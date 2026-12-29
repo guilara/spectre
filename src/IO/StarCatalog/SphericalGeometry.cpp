@@ -105,4 +105,19 @@ Decision classify(const Direction p, const Cone c, const bool force_fallback) {
   const Wide m = margin(p, c, pi, 80);
   return {abs(m) <= Wide("1e-80") ? Membership::Unresolved : sign(m > 0), true};
 }
+namespace detail {
+std::array<double, 3> project_direction(Direction p) {
+  validate({p, 0});
+  constexpr double pi = 3.141592653589793;
+  const double c = cosine(p.dec, pi, 24);
+  return {c * cosine(p.ra, pi, 24), c * cosine(90. - p.ra, pi, 24),
+          cosine(90. - p.dec, pi, 24)};
+}
+
+double cover_chord(double degrees) {
+  // The binary64 degree-48 cosine bound is 4e-12. Allow both
+  // projected endpoints, chord error and box-distance rounding.
+  return 2 * cosine(90. - degrees / 2, 3.141592653589793, 24) + 1.e-9;
+}
+}  // namespace detail
 }  // namespace star_catalog

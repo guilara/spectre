@@ -49,6 +49,7 @@ class Catalog {
   QueryStats visit(
       Cone cone,
       const std::function<void(const Observation&, Membership)>& visitor) const;
+  Cone footprint() const { return footprint_; }
   const std::vector<size_t>& shell_counts() const { return counts_; }
 
  private:

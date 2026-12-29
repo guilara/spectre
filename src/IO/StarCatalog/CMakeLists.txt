@@ -19,6 +19,8 @@ if (Boost_VERSION VERSION_GREATER_EQUAL 1.90)
     Catalog.hpp
     ConeIndex.cpp
     ConeIndex.hpp
+    KdTree.cpp
+    KdTree.hpp
     ReadObservations.cpp
     ReadObservations.hpp
     SphericalGeometry.cpp

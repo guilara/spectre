@@ -195,3 +195,53 @@ retaining at most one block. Copy any needed fields before returning
 from the callback. Exceptions propagate and can leave partial visitor
 effects. Use stats.coverage for footprint containment. The acquisition
 command still produces no deployable catalogue.
+
+## Optional mapped KD-tree
+
+For many small cones include `IO/StarCatalog/KdTree.hpp`. The
+sidecar leaves the base files unchanged. Build it once on a stationary
+local POSIX filesystem in a new directory. Retain both digests outside
+the store. Use the same Boost-gated StarCatalog target as above.
+
+~~~cpp
+auto rows = star_catalog::catalog_source(destination, manifest_sha256);
+const auto tree_pin = star_catalog::KdTree::build(index_directory, rows);
+const star_catalog::KdTree tree(index_directory, rows, tree_pin);
+std::array<star_catalog::Match, 256> small{};
+size_t count = 0;
+bool uncertain = false;
+const auto work = tree.visit(
+    {{0., 0.}, 0.01},
+    [&](star_catalog::Match hit, star_catalog::Membership membership) {
+      if (count == small.size()) {
+        return false;
+      }
+      small[count++] = hit;
+      uncertain |= membership == star_catalog::Membership::Unresolved;
+      return true;
+    });
+~~~
+
+Treat work.cancelled as incomplete. Retry with a streaming consumer
+if necessary. For broad cones accumulate directly in the callback
+and return true. Check membership and work.coverage independently.
+The callback receives exact IDs and original base ordinals by value,
+in deterministic left-first tree order with increasing ordinal within
+each leaf. To match Catalog order sort complete small results by ID.
+The candidates method visits a conservative superset including misses.
+
+The base adapter verifies the catalogue once and owns the read-only
+row mapping. Custom KdSource adapters must authenticate the supplied
+base digest, supply ICRS binary64 degrees in Gaia DR4 row order and
+keep access immutable, thread-safe and alive. Open verifies every
+split, bound, row, source identity and checksum. Never replace or
+truncate mapped files. Each visit has a private stack and propagates
+exceptions, including those from the visitor. Prior callback effects
+remain visible. Each handle can serve concurrent readers.
+
+Budget linear scratch for construction and verified open. These
+operations project all rows and check unique IDs. Query memory is
+independent of hit count except for caller storage. Leaf capacity is
+32. The index uses 176 header bytes, 4 bytes per row and 60 per node.
+The maximum source count is 33554432. Publication uses a verified
+temporary file followed by rename. Retry failures in a fresh directory.

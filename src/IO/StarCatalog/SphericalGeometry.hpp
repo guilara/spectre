@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <utility>
 
 namespace star_catalog {
@@ -33,4 +34,8 @@ std::pair<double, double> declination_bounds(Cone cone);
 /// Classify the recorded direction independently of survey coverage.
 /// force_fallback bypasses the binary64 numerical filter for validation.
 Decision classify(Direction point, Cone cone, bool force_fallback = false);
+namespace detail {
+std::array<double, 3> project_direction(Direction p);
+double cover_chord(double degrees);
+}  // namespace detail
 }  // namespace star_catalog
