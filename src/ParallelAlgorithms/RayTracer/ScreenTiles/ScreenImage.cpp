@@ -62,7 +62,8 @@ void validate(const Plan& p) {
   for (auto owner : p.owners) {
     require(owner < p.nodes);
   }
-  require(a.visible_keys <= 67108864 && a.exterior_keys <= 67108864);
+  require(a.visible_keys <= max_visible_keys &&
+          a.exterior_keys <= max_exterior_keys);
   const auto keys = a.visible_keys + a.exterior_keys;
   require(a.choices.size() == (keys + 7) / 8);
   require(keys > 0 ? a.selection != "none" && a.selection != "unavailable"

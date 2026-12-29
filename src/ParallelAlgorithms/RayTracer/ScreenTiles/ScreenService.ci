@@ -1,0 +1,14 @@
+// Distributed under the MIT License.
+// See LICENSE.txt for details.
+
+module ScreenService {
+  nodegroup ScreenWriter {
+    entry ScreenWriter(bool isolated);
+    entry void open(screen_tiles::writer::Start description, CkCallback reply);
+    entry void reserve(screen_tiles::writer::Request request, CkCallback grant);
+    entry void submit(screen_tiles::writer::Payload data);
+    entry void finish(screen_tiles::writer::Ticket ticket);
+    entry void publish(screen_tiles::writer::Proof proof);
+    entry void cancel(screen_tiles::writer::Ticket ticket);
+  };
+};

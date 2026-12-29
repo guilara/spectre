@@ -1,0 +1,16 @@
+// Distributed under the MIT License.
+// See LICENSE.txt for details.
+
+mainmodule Test_ScreenService {
+  extern module ScreenService;
+  mainchare ImageDriver {
+    entry ImageDriver(CkArgMsg* msg);
+    entry void reply(CkDataMsg* msg);
+    entry void quiet();
+  };
+  group ImageProducer {
+    entry ImageProducer();
+    entry void produce(screen_tiles::writer::Request request,
+                       CProxy_ScreenWriter writer, bool delayed);
+  };
+};

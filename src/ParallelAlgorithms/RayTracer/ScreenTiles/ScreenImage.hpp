@@ -14,6 +14,8 @@
 
 namespace screen_tiles::image {
 using Id = uint64_t;
+inline constexpr Id max_visible_keys = 1ULL << 27;
+inline constexpr Id max_exterior_keys = 1ULL << 26;
 /// Bit union on a common support. Legacy imports only use the final two.
 enum Cause : uint16_t {
   Light = 1,

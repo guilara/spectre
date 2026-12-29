@@ -171,7 +171,8 @@ Id identity(Plan& p, File* file) {
   type.close();
   f.number("VisibleKeys", a.visible_keys);
   f.number("ExteriorKeys", a.exterior_keys);
-  check(a.visible_keys <= 67108864 && a.exterior_keys <= 67108864);
+  check(a.visible_keys <= max_visible_keys &&
+        a.exterior_keys <= max_exterior_keys);
   a.choices.resize((a.visible_keys + a.exterior_keys + 7) / 8);
   if (!a.choices.empty()) {
     f.array("Choices", H5T_STD_U8LE, a.choices.data(), a.choices.size());

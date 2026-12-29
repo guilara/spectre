@@ -32,3 +32,30 @@ if (ENABLE_PYTHON)
   set_tests_properties(Unit.ParallelAlgorithms.RayTracer.ScreenImage
     PROPERTIES LABELS "unit;parallel" TIMEOUT 60)
 endif()
+
+add_test_library(Test_WriterProtocol "Test_WriterProtocol.cpp")
+target_link_libraries(Test_WriterProtocol PRIVATE ScreenWriterProtocol Parallel)
+
+add_custom_command(
+  OUTPUT Test_ScreenService.decl.h Test_ScreenService.def.h
+  COMMAND ${CHARM_COMPILER} -no-charmrun
+    ${CMAKE_CURRENT_SOURCE_DIR}/Test_ScreenService.ci
+  DEPENDS Test_ScreenService.ci
+  VERBATIM)
+add_executable(TestScreenService
+  Test_ScreenService.cpp
+  WriterFixture.hpp
+  Test_ScreenService.decl.h Test_ScreenService.def.h)
+target_include_directories(TestScreenService PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+target_link_libraries(TestScreenService PRIVATE
+  ScreenWriterService Charmxx::main CharmModuleInit)
+add_dependencies(TestScreenService TestScreenImage)
+if (ENABLE_PYTHON)
+  add_test(NAME Unit.ParallelAlgorithms.ScreenWriter.Service
+    COMMAND ${Python_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/Test_ScreenService.py
+    ${CMAKE_BINARY_DIR}/bin/charmrun
+    $<TARGET_FILE:TestScreenService> $<TARGET_FILE:TestScreenImage>)
+  set_tests_properties(Unit.ParallelAlgorithms.ScreenWriter.Service
+    PROPERTIES LABELS "unit;parallel" TIMEOUT 150 PROCESSORS 2)
+endif()

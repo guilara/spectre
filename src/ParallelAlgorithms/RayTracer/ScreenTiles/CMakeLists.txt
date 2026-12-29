@@ -55,3 +55,23 @@ target_link_libraries(ScreenImage PRIVATE HDF5::HDF5)
 if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(ScreenImage PRIVATE -fno-fast-math -ffp-contract=off)
 endif()
+
+add_library(ScreenWriterProtocol STATIC
+  WriterProtocol.cpp
+  WriterProtocol.hpp
+  )
+target_link_libraries(ScreenWriterProtocol PUBLIC ScreenImage)
+
+add_custom_command(
+  OUTPUT ScreenService.decl.h ScreenService.def.h
+  COMMAND ${CHARM_COMPILER} -no-charmrun
+    ${CMAKE_CURRENT_SOURCE_DIR}/ScreenService.ci
+  DEPENDS ScreenService.ci
+  VERBATIM)
+add_library(ScreenWriterService STATIC
+  ScreenService.cpp
+  ScreenMessages.hpp
+  ScreenService.decl.h ScreenService.def.h)
+target_include_directories(ScreenWriterService PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
+target_link_libraries(ScreenWriterService PUBLIC
+  ScreenWriterProtocol Charmxx::charmxx)

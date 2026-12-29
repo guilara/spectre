@@ -2035,3 +2035,60 @@ With no proof, use `unavailable` and zero key counts. Ordinary images
 without selection use `none`. Neither case reconstructs a lens map,
 sample history or restart state. Keep those products independently
 versioned and linked to the exact observation.
+
+### Isolated Charm++ screen writer
+
+The `ScreenWriterService` test integration uses the nonmigrating
+`ScreenWriter` nodegroup from `ScreenService.ci`. It owns a verified
+`image::PackWriter` for each active observation. The production ScreenTiles
+executable and Grouped reader have no dependency on this service.
+Use the registered `Unit.ParallelAlgorithms.ScreenWriter.Service` test
+for a solver-free demonstration. Its driver runs on the multicore Charm
+runtime, one node, one or two PEs, one producer group and two observations.
+The two cameras may share the same coordinate time.
+
+The driver must be the sole HDF5 user in its address space. Construction
+requires explicit isolation and rejects unsupported PE or node counts.
+All HDF5 operations in this driver share a single I/O gate, including
+handle destruction on error. The queue mutex protects only short state
+transitions. Release it before I/O and message sends. This gate is
+independent of ObserverWriter's H5FileLock. Do not run this service with
+other HDF5 clients until they all share an exclusion mechanism.
+
+1. Open a fresh lane with immutable scientific metadata, a unique root,
+   the generation and attempt, and an owner for every clipped tile.
+   Each lane is used once, even after failure. The isolated service
+   requires a single real owner. The protocol also checks explicit
+   zero receipts for empty logical owners in tests.
+2. Wait for Ready. Reserve by ticket, node, producer and tile. Permit
+   one outstanding request per producer per observation. The grant
+   covers the exact column sizes. Only then build a complete owned
+   payload. One tile is active per lane, with at most one other
+   reservation waiting. Waiting producers yield to the scheduler.
+3. Submit once. After checked HDF5 transfer the writer frees the
+   payload, acknowledges the controller and grants the next request.
+   These acknowledgements return memory credits. They are provisional
+   until full publication. Do not hold a producer buffer while waiting
+   for the whole observation.
+4. Finish after every acknowledgement. Echo the verified receipt to the
+   single publication coordinator. Require a matching ticket, complete
+   receipt directory and full manifest readback. Publish by exclusive
+   hard link. Drain all callbacks and require terminal status for each
+   lane in addition to Charm quiescence.
+5. Before publication, cancel an abandoned lane and drain active work.
+   Once publishing starts, resolve the publication result before any
+   retry. Retain failed attempts. Regenerate into a fresh attempt and
+   a new service instance only after checking for a valid winner.
+   Never migrate or checkpoint live writer state. The timed cancellation
+   test injects an overdue producer. It cannot establish process loss.
+
+The maximum visible decision count in Image 1.0 is now 134,217,728
+bits. Exterior capacity remains 67,108,864 bits. The byte stream is
+unchanged. Older readers reject visible counts above 67,108,864.
+For the C8 margin layout at 4096 × 3072, the visible count is
+100,663,296 and the two-cell border adds 229,504 addresses. The
+12,611,600 proof bytes appear once in the manifest and travel only at
+startup. Concatenate visible and exterior bits before rounding up to
+bytes. Keep unused high bits zero. Exterior addresses include reserved
+sites independently of eligibility. An explicit mask records decisions,
+without implying that the chosen filter or physical solver ran.

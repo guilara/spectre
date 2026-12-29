@@ -27,7 +27,7 @@ def fnv(arrays):
     return value
 
 
-def verify(root, side, channels, attempt):
+def verify(root, side, channels, attempt, nodes=3):
     with h5py.File(root / "frame.h5") as f:
         for key, value in {
             "ImageMajor": 1,
@@ -35,7 +35,7 @@ def verify(root, side, channels, attempt):
             "Width": 65,
             "Height": 33,
             "Frame": BASE,
-            "Nodes": 3,
+            "Nodes": nodes,
             "TileSide": side,
             "Attempt": attempt,
             "Generation": BASE + 1,
@@ -74,7 +74,7 @@ def verify(root, side, channels, attempt):
             check("ProperTime" not in f)
         check(f["Choices"][:].tolist() == [129, 4])
         owners = f["Owners"][:]
-        packs = f["Packs"][:].reshape(3, 4)
+        packs = f["Packs"][:].reshape(nodes, 4)
         keys = [
             "ImageMajor",
             "ImageMinor",
@@ -105,18 +105,19 @@ def verify(root, side, channels, attempt):
             fnv(f[key][:] for key in keys + ["Packs"])
             == f["ManifestChecksum"][0]
         )
-    check(packs[2].tolist() == [2, 0, 0, 0])
+    if nodes == 3:
+        check(packs[2].tolist() == [2, 0, 0, 0])
     seen = np.zeros((33, 65), int)
     directory = root / f"attempt-{attempt}"
     check(not (directory / "pack-2.h5").exists())
-    for node in range(2):
+    for node in range(min(nodes, 2)):
         with h5py.File(directory / f"pack-{node}.h5") as f:
             check(f["Identity"][0] == identity and f["Node"][0] == node)
             rows = f["Rectangles"][:].reshape(-1, 8)
             offset = 0
             for row in rows:
                 tile, x, y, w, h, start, count, crc = map(int, row)
-                check(owners[tile] == node == int(tile % 5 == 0))
+                check(owners[tile] == node == int(nodes > 1 and tile % 5 == 0))
                 check(
                     tile == (y // side) * ((65 + side - 1) // side) + x // side
                 )
@@ -210,6 +211,9 @@ def test(exe, root):
         "invalid",
         "stale",
         "lost",
+        "visible",
+        "exterior",
+        "padding",
     ]:
         out = root / case
         out.mkdir()
@@ -222,12 +226,26 @@ def test(exe, root):
             pack.write_bytes(b"bad")
         elif case == "missing":
             pack.rename(path / "other")
-        elif case in ("unit", "choices", "stale", "lost"):
+        elif case in (
+            "unit",
+            "choices",
+            "stale",
+            "lost",
+            "visible",
+            "exterior",
+            "padding",
+        ):
             with h5py.File(out / "frame.h5", "r+") as f:
                 if case == "unit":
                     f["Unit0"][0] = b"sr"
                 elif case == "stale":
                     f["Attempt"][0] = 1
+                elif case == "visible":
+                    f["VisibleKeys"][0] = 2**27 + 1
+                elif case == "exterior":
+                    f["ExteriorKeys"][0] = 2**26 + 1
+                elif case == "padding":
+                    f["Choices"][1] = 128
                 elif case == "lost":
                     del f["Choices"]
                 else:
