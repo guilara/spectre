@@ -374,6 +374,16 @@ Catalog::Catalog(const fs::path& directory, const std::string& pin)
 QueryStats Catalog::visit(
     Cone cone,
     const std::function<void(const Observation&, Membership)>& visitor) const {
+  return visit_indexed(cone, [&](size_t, const Observation& row, Membership m) {
+    visitor(row, m);
+    return true;
+  });
+}
+
+QueryStats Catalog::visit_indexed(
+    Cone cone,
+    const std::function<bool(size_t, const Observation&, Membership)>& visitor)
+    const {
   const auto [low, high] = declination_bounds(cone);
   QueryStats stats{ConeIndex({}, footprint_).lookup(cone).coverage, 0, 0, 0};
   auto rows = input(root_ / "rows", rows_ * stride);
@@ -392,7 +402,9 @@ QueryStats Catalog::visit(
     const auto bytes =
         read_bytes(rows, stride * std::min(block_, rows_ - first));
     std::string_view rest = bytes;
+    size_t ordinal = first;
     while (not rest.empty()) {
+      const auto index_in_base = ordinal++;
       const auto row =
           detail::decode_observation(rest.substr(0, stride), {{0, 0}, 180},
                                      -std::numeric_limits<double>::infinity(),
@@ -405,7 +417,9 @@ QueryStats Catalog::visit(
       const auto decision = classify(row.position, cone);
       stats.fallbacks += decision.used_fallback;
       if (decision.membership != Membership::Outside) {
-        visitor(row, decision.membership);
+        if (not visitor(index_in_base, row, decision.membership)) {
+          return stats;
+        }
       }
     }
   }

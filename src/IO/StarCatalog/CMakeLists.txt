@@ -20,10 +20,13 @@ if (Boost_VERSION VERSION_GREATER_EQUAL 1.90)
   add_library(StarCatalog STATIC
     Catalog.cpp
     Catalog.hpp
+    CatalogIo.hpp
     ConeIndex.cpp
     ConeIndex.hpp
     KdTree.cpp
     KdTree.hpp
+    Lookup.cpp
+    Lookup.hpp
     Photometry.cpp
     Photometry.hpp
     ReadObservations.cpp

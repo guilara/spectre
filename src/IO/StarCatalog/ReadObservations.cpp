@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <boost/hash2/sha2.hpp>
 #include <boost/json/src.hpp>
 #include <charconv>
@@ -15,7 +14,8 @@
 #include <set>
 #include <stdexcept>
 #include <string_view>
-#include <type_traits>
+
+#include "IO/StarCatalog/CatalogIo.hpp"
 
 namespace star_catalog {
 namespace {
@@ -33,6 +33,8 @@ void require(const bool valid, const char* message) {
   }
 }
 
+}  // namespace
+namespace detail {
 std::string hash(const std::string_view data) {
   boost::hash2::sha2_256 state;
   state.update(data.data(), data.size());
@@ -51,6 +53,11 @@ std::string read_file(const fs::path& path) {
           "Short or changing artifact");
   return bytes;
 }
+}  // namespace detail
+namespace {
+using detail::hash;
+using detail::metadata;
+using detail::read_file;
 
 // Python repr for the bounded domain of shell coordinates, epochs and
 // magnitudes.
@@ -101,6 +108,8 @@ std::string canonical(const json::value& value) {
   return json::serialize(value);
 }
 
+}  // namespace
+namespace detail {
 json::object metadata(const std::string& bytes) {
   json::parse_options options;
   options.max_depth = 16;
@@ -109,6 +118,8 @@ json::object metadata(const std::string& bytes) {
   require(canonical(parsed) == bytes, "Noncanonical JSON");
   return std::move(parsed.as_object());
 }
+}  // namespace detail
+namespace {
 
 const char* schema() {
   return R"({"epoch":"J2017.5 TCB","family":"base-v1","fields":[)"
@@ -126,19 +137,6 @@ const char* schema() {
          R"("all_source_astrometry"],)"
          R"(["all_source_photometry","vari_cepheid","vari_rrlyrae"]],)"
          R"("release":"GaiaDR4","table":"gaiadr4.gaia_source"})";
-}
-
-template <class T>
-T little(const std::string_view data, const size_t offset) {
-  using Bits = std::conditional_t<
-      sizeof(T) == 8, uint64_t,
-      std::conditional_t<sizeof(T) == 4, uint32_t, uint16_t>>;
-  Bits bits = 0;
-  for (size_t i = 0; i < sizeof(T); ++i) {
-    bits |= static_cast<Bits>(static_cast<unsigned char>(data.at(offset + i)))
-            << (8 * i);
-  }
-  return std::bit_cast<T>(bits);
 }
 
 }  // namespace

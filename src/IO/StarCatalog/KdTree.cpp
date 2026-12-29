@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "IO/StarCatalog/Catalog.hpp"
+#include "IO/StarCatalog/CatalogIo.hpp"
 
 namespace star_catalog {
 namespace {
@@ -55,6 +56,8 @@ void put(char* p, T value) {
   std::memcpy(p, bytes.data(), bytes.size());
 }
 
+}  // namespace
+namespace detail {
 std::shared_ptr<const char> mapping(const fs::path& path, size_t size) {
   require(fs::is_regular_file(fs::symlink_status(path)) and
               fs::file_size(path) == size,
@@ -70,6 +73,9 @@ std::shared_ptr<const char> mapping(const fs::path& path, size_t size) {
   return {static_cast<char*>(addr), [size](char* p) { ::munmap(p, size); }};
 }
 
+}  // namespace detail
+namespace {
+using detail::mapping;
 uint32_t nodes(uint32_t n) {
   if (n == 0) {
     return 0;

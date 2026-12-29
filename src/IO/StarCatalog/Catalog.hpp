@@ -49,6 +49,11 @@ class Catalog {
   QueryStats visit(
       Cone cone,
       const std::function<void(const Observation&, Membership)>& visitor) const;
+  /// Like visit, with the authenticated base ordinal. False stops traversal.
+  QueryStats visit_indexed(
+      Cone cone,
+      const std::function<bool(size_t, const Observation&, Membership)>&
+          visitor) const;
   Cone footprint() const { return footprint_; }
   const std::vector<size_t>& shell_counts() const { return counts_; }
 

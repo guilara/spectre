@@ -1,0 +1,82 @@
+// Distributed under the MIT License.
+// See LICENSE.txt for details.
+
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+
+#include "IO/StarCatalog/ConeIndex.hpp"
+#include "IO/StarCatalog/Photometry.hpp"
+
+namespace star_catalog {
+struct PinnedDirectory {
+  std::filesystem::path directory;
+  std::string sha256;
+};
+
+enum class FitModel { D1, Synthetic };
+enum class Selection { Original, Conservative, HighContrast };
+enum class GState { Measured, Recovered, Missing, Invalid };
+enum class ColorMode { Strict, Preview };
+
+struct FitProduct {
+  PinnedDirectory product;
+  FitModel model;
+};
+struct MaskProduct {
+  PinnedDirectory product;
+  Selection selection;
+};
+
+/// Owned fields. A missing mask means Original without an assessment.
+struct Star {
+  size_t original_row;
+  Observation observation;
+  Membership membership;
+  double g;
+  GState g_state;
+  std::optional<Fit> fit;
+  std::optional<uint8_t> mask;
+  bool selected;
+
+  /// Parameter eligibility only. No XYZ or shifted response is implied.
+  bool unity_available(ColorMode mode = ColorMode::Strict) const;
+  /// A status-zero fit with usable G failed independently of G.
+  bool fit_failed() const;
+};
+
+struct LookupStats {
+  Coverage coverage = Coverage::Unknown;
+  size_t inside = 0;
+  size_t unresolved = 0;
+  size_t selected_inside = 0;
+  size_t selected_unresolved = 0;
+  size_t product_bytes = 0;
+  bool cancelled = false;
+};
+
+/// Verified read-only snapshot. Keep all files immutable for its lifetime.
+/// Supply an index for KD order, otherwise visits use base ID order.
+class Lookup {
+ public:
+  explicit Lookup(const PinnedDirectory& base,
+                  const std::optional<PinnedDirectory>& index = std::nullopt,
+                  const std::optional<FitProduct>& fits = std::nullopt,
+                  const std::optional<MaskProduct>& mask = std::nullopt);
+
+  /// Includes excluded stars and unresolved rims. Copy to retain a star.
+  /// False cancels. Exceptions propagate. Concurrent visits are independent.
+  LookupStats visit(Cone cone,
+                    const std::function<bool(const Star&)>& emit) const;
+
+ private:
+  struct State;
+  std::shared_ptr<const State> state_;
+};
+}  // namespace star_catalog

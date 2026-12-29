@@ -502,3 +502,92 @@ Only HighContrast computes bit 8. Original stores zeros without testing
 either measurement. Never upgrade a weaker product or use KD visit
 order. No runtime astrometric join is needed. Retain ESA/Gaia/DPAC
 credit and applicable DR4 data-use conditions.
+
+## Native stellar lookup
+
+Link StarCatalog (Boost 1.90 or later) and include Lookup.hpp. The
+following example takes four directory and SHA-256 pairs in order
+for a verified native base, KD index, synthetic fits and HighContrast
+mask. Save each pin independently at preparation. For the D1 bundle
+request FitModel::D1. Both attachments must name exactly this base.
+
+~~~cpp
+#include <cstdio>
+#include "IO/StarCatalog/Lookup.hpp"
+
+int main(int argc, char** argv) {
+  using namespace star_catalog;
+  if (argc != 9) {
+    return 2;
+  }
+  const Lookup stars(
+      {argv[1], argv[2]}, PinnedDirectory{argv[3], argv[4]},
+      FitProduct{{argv[5], argv[6]}, FitModel::Synthetic},
+      MaskProduct{{argv[7], argv[8]}, Selection::HighContrast});
+  size_t strict = 0;
+  const auto stats = stars.visit(
+      {{81.28, -69.78}, 1.2}, [&](const Star& star) {
+        if (star.membership == Membership::Inside and star.selected) {
+          strict += star.unity_available();
+        }
+        return true;
+      });
+  std::printf("%zu selected, %zu strict, %zu unresolved\n",
+              stats.selected_inside, strict, stats.unresolved);
+  return stats.cancelled or stats.coverage != Coverage::Contained;
+}
+~~~
+
+Lookup(base) uses the original ID order and no filtering. Pass
+std::nullopt for an omitted index, fit or mask. An index selects
+the same left-first order as KdTree::visit. A supplied mask requires
+its exact Selection, including Original if checking an all-zero
+product. Omitting the mask also retains everyone. Only filtered
+products carry an astrometric assessment. Check bit values 1 and 2
+for usable tests and 4 and 8 for rejection reasons. No filter is
+inferred from sky position.
+
+Every Star carries the original base ordinal, exact Observation,
+membership, selected flag, G rate and state, plus optional Fit and
+mask byte. No astrometry, calibration files or Python are required
+for lookup. Treat GState::Missing as a null G with failed recovery
+and Invalid as a measured unusable flux. Both have NaN g. Measured
+and Recovered remain usable independently of selection and fit.
+
+| Stored fit | Strict unity | Preview unity | Meaning |
+|---|---|---|---|
+|Absent|No|No|Base G only|
+|0|No|No|Invalid G or fit_failed() with usable G|
+|1|Yes|Yes|Development parameters|
+|2|No|Yes|Outside strict domain|
+|3 or 4|No|No|Insufficient colour|
+
+Preview requires unity_available(ColorMode::Preview). The signed
+excess warning is independent of eligibility. At ambiguous rounded
+codes use stored flags. Neither mode supplies XYZ, shifted response
+or physical colour validation. Synthetic parameters are test data.
+
+All inside and unresolved rows reach the callback, including excluded
+ones. Check membership and selection separately. Lifetime ends on
+return unless the caller copies the Star. False stops the traversal.
+Counts include that last callback. Check cancelled before using totals.
+Exceptions propagate and earlier callback effects remain. Coverage
+describes footprint containment even for zero hits. Visits can share
+one immutable reader with independent callbacks and scratch.
+
+Open authenticates the base and all requested components before use.
+An invalid or missing attachment throws. The GSC10LE! base fixes the
+release, epoch and schema. The sidecars bind this identity through
+the base pin. The reader checks ordered signed IDs, plans, chunks,
+digests, model and policy, per-row CRC and flag consistency. A trusted
+producer must establish correct fits and astrometry. A self-consistent
+false provenance cannot be diagnosed from these products alone.
+
+Keep all files stationary and immutable through the last visit.
+Use trusted local regular files. Open scans every product. The index
+path retains the verified base and tree mappings and uses existing
+linear KD validation scratch. Each query caches one chunk per product,
+at most 524352 fit bytes and 65536 mask bytes plus transient reads.
+LookupStats::product_bytes counts logical bytes including repeated
+chunk loads. It excludes base and index access. Dense KD scans may
+revisit many chunks. Prefer ID order for sequential processing.
