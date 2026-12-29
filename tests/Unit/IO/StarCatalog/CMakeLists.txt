@@ -14,7 +14,7 @@ endif()
 
 if (TARGET StarCatalog)
   foreach(module ReadObservations SphericalGeometry ConeIndex Catalog
-      KdTree Photometry Lookup Pages)
+      KdTree Photometry Lookup Pages Response)
     add_executable(TestStar${module} Test_${module}.cpp)
     target_link_libraries(TestStar${module} PRIVATE StarCatalog)
   endforeach()
@@ -23,6 +23,15 @@ if (TARGET StarCatalog)
   set_tests_properties(Unit.IO.StarCatalog.Photometry
     PROPERTIES LABELS "unit;io" TIMEOUT 30)
   if (ENABLE_PYTHON)
+    add_test(NAME Unit.IO.StarCatalog.Response
+      COMMAND ${Python_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/Test_Response.py
+      $<TARGET_FILE:TestStarResponse> $<TARGET_FILE:TestStarCatalog>
+      $<TARGET_FILE:TestStarKdTree> $<TARGET_FILE:StarFitCatalog>
+      $<TARGET_FILE:StarVerifyCatalog>)
+    set_tests_properties(Unit.IO.StarCatalog.Response
+      PROPERTIES ENVIRONMENT "PYTHONPATH=${PYTHONPATH}"
+      LABELS "unit;io" TIMEOUT 60)
     add_test(NAME Unit.IO.StarCatalog.Lookup
       COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/Test_Lookup.py
       $<TARGET_FILE:TestStarLookup> $<TARGET_FILE:TestStarCatalog>

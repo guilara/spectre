@@ -420,8 +420,8 @@ exceeds 0.01 or j equals 30. Status 3 has one usable colour band,
 4 only G and 0 invalid G or a failed fit. All three leave XYZ unknown.
 The v3.4 corrected excess warning at 0.1 and origin flags are separate
 diagnostics. No per-source error bars are available. Closure alone
-cannot validate physical colour. Shifted response, foreground selection,
-runtime lookup and deployment remain separate work.
+cannot validate physical colour. See the following sections for masks,
+native lookup and shifted response. Deployment remains separate.
 
 ## Offline LMC foreground masks
 
@@ -598,7 +598,7 @@ and Recovered remain usable independently of selection and fit.
 
 Preview requires unity_available(ColorMode::Preview). The signed
 excess warning is independent of eligibility. At ambiguous rounded
-codes use stored flags. Neither mode supplies XYZ, shifted response
+codes use stored flags. Lookup alone supplies no shifted XYZ
 or physical colour validation. Synthetic parameters are test data.
 
 All inside and unresolved rows reach the callback, including excluded
@@ -659,3 +659,90 @@ blocks to reduce mapping overhead, especially for repeated KD visits.
 
 Visit counters exclude open verification, base and tree work. None of
 these counters measures physical disk traffic.
+
+## Frequency-shifted stellar response
+
+Use `Response` for one resolved image of one fitted star. Supply
+the frequency ratio g (observer over source) and the image solid
+angle divided by the source solid angle, mu. The reference spectrum
+is the stationary apparent source flux density. The branch must have
+a known unsigned area ratio. Handle parity and critical or unresolved
+images separately. A pure boost gives mu = 1/g². The evaluator never
+assumes this relation.
+
+For incident F per frequency, the observer receives mu g³ F(nu/g).
+Per wavelength it receives mu g⁵ F(g lambda), in W m⁻² nm⁻¹. Total
+energy flux scales by mu g⁴. The table integrates against CIE 1931
+2-degree functions from 360 to 830 nm in the observer frame with
+683 lm/W. XYZ is linear, with Y in lux. Do not multiply by another
+Doppler factor, pixel area, determinant, distance or extinction.
+The stored G is still a stationary photon count rate. No shifted G
+or validation of physical stellar colours is implied.
+
+The following example takes the base, KD and D1 fit directories with
+their respective pins, then the shifted table file and its separate
+pin. It evaluates a single branch with g = 1.013 and mu = 2.75 for
+each definite selected hit. It counts only available strict results.
+
+~~~cpp
+#include <cstdio>
+#include "IO/StarCatalog/Response.hpp"
+
+int main(int argc, char** argv) {
+  using namespace star_catalog;
+  if (argc != 9) {
+    return 2;
+  }
+  const FitProduct fits{{argv[5], argv[6]}, FitModel::D1};
+  const Lookup stars({argv[1], argv[2]},
+                     PinnedDirectory{argv[3], argv[4]}, fits);
+  const Response response(fits.model, argv[7], argv[8]);
+  size_t available = 0;
+  double y = 0.;
+  stars.visit({{0., 0.}, 180.}, [&](const Star& star) {
+    if (star.selected and star.membership == Membership::Inside) {
+      const auto image = response.evaluate(star.fit, fits.model, 1.013, 2.75);
+      if (image.xyz) {
+        y += (*image.xyz)[1];
+        ++available;
+      }
+    }
+    return true;
+  });
+  std::printf("%zu supported, %.17g lux\n", available, y);
+}
+~~~
+
+A checked Fit can also be passed directly. A Fit does not carry its
+model. Always pass the model used to verify it. Lookup authenticates
+the GSCFit1 plan. The response checks the supplied model independently.
+Strict accepts status 1. Pass ColorMode::Preview explicitly to include
+status 2. Missing products, status 0, 3 or 4, invalid fits, mismatched
+models, missing shapes, stencil gaps and numerical failures return
+distinct ResponseStatus categories with absent XYZ. Keep selection,
+membership, stationary G and response eligibility separate.
+
+The supported closed g interval is [0.72, 1.38]. Nonpositive or
+nonfinite g is invalid. Other outside shifts are unsupported.
+Negative or nonfinite mu is invalid. Explicit zero area returns
+available zero for an otherwise supported input. Positive light
+overflowing or rounding to zero returns NumericalRange. Check the
+optional before computing a colour or ratio. Black has no defined
+chromaticity.
+
+GSCXYZ1 D1 uses a separately supplied immutable file with SHA-256
+`21e8d7dd679933b595165bbf82de9557f9ef90b1777c11dab2ef8c1fc6039d8d`.
+Its fixed layout is 133 by 59024 by 3 little-endian binary64 natural
+logs of absolute XYZ at unit amplitude and unit mu. The axes are
+increasing g = 0.72 + i/200, the original D1 shape 31t+j, then X,Y,Z.
+All entries are supported. The exact digest binds the entire layout.
+The independent 49-node fitting calibration remains mandatory for
+D1 preparation. Its relative logs are incompatible with this reader.
+Use authorized local calibration data only. The synthetic test profile
+is separate. No tables are distributed or downloaded.
+
+Open verifies the file and retains a shared read-only mapping. Keep it
+immutable through the last copy. Evaluation interpolates four nodes
+in linear g on each log channel, then includes log amplitude and log
+mu before exponentiation. No file opens or mutable shared scratch are
+needed per image. See the photometry credits and data terms above.

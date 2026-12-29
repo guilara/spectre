@@ -35,6 +35,8 @@ if (Boost_VERSION VERSION_GREATER_EQUAL 1.90)
     Photometry.hpp
     ReadObservations.cpp
     ReadObservations.hpp
+    Response.cpp
+    Response.hpp
     SphericalGeometry.cpp
     SphericalGeometry.hpp
     )
@@ -43,6 +45,7 @@ if (Boost_VERSION VERSION_GREATER_EQUAL 1.90)
   if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     set_source_files_properties(
       Photometry.cpp
+      Response.cpp
       PROPERTIES
       COMPILE_OPTIONS "-ffp-contract=off")
   endif()
