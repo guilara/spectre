@@ -101,3 +101,53 @@ Do not delete a journal to force a retry.
 
 For publications cite SpECTRE and follow the
 [publication policy](../PublicationPolicy.md).
+
+## Reading verified observations in C++
+
+The local `StarCatalog` static target is enabled with Boost 1.90 or
+later for Boost.JSON and Boost.Hash2. Include
+`IO/StarCatalog/ConeIndex.hpp` and link the target. Pass the receipt's
+own SHA-256 from a trusted manifest. Its filename instead identifies the
+plan. Supply the separate cache root explicitly. Relative arguments use
+the caller's current directory. Use trusted, stationary directories.
+
+~~~cpp
+const auto observations = star_catalog::read_observations(
+    receipt_path, cache_root, trusted_receipt_hash);
+const star_catalog::ConeIndex index(observations.rows,
+                                    observations.footprint);
+const auto matches = index.lookup({{0.0, 0.0}, 1.0});
+~~~
+
+The reader throws on failure and returns owning vectors on success.
+It supports canonical v1 base receipts with 1 to 128 ASCII letters,
+digits, dots, underscores or hyphens in the revision. It verifies the
+shell plan, independent controls, split tree, seals, little-endian bytes
+and population hashes. Metadata depth is limited to 16. The preceding
+fixture limits apply. The first four null bits must be clear. Bits 4–6
+require NaN rates when set. The final two require zero origin codes
+when set. Present origins use one-based positions in the pinned receipt
+dictionaries. The first shell has no lower bound. Subsequent lower
+bounds equal the previous exclusive limit.
+
+The index owns a copy of directions, exact IDs and original row numbers.
+Use each match's `original_row` against the original row order. Results
+own three ID-sorted lists. Candidates are a superset. Inside contains
+definite members. Keep unresolved candidates separately whenever exact
+answers matter. No result is silently truncated. Invalid data and
+oversized input throw exceptions. Coincident sources keep distinct IDs.
+
+Science cones use binary64 degrees as exact input and allow zero radius.
+RA wraps across the seam. Longitude is immaterial at either pole.
+A 180-degree query includes all valid directions. The geometric
+footprint flag is independent of hits, unresolved rows and catalogue
+completeness. Unknown includes missing footprints and uncertain rim
+containment. No flux or magnitude filter runs during lookup.
+
+The index searches outward-rounded declination bounds. Final membership
+uses a cosine difference with a Taylor series and recomputes small
+margins with portable Boost.Multiprecision or exact binary coordinates.
+The binary64 filter assumes IEEE round-to-nearest with gradual underflow
+and no unsafe reassociation. It never uses the acquisition rim allowance
+as a scientific cutoff. Check `matches.unresolved.empty()` before
+treating the list of hits as exhaustive for the supplied observations.
