@@ -141,8 +141,11 @@ T little(const std::string_view data, const size_t offset) {
   return std::bit_cast<T>(bits);
 }
 
-Observation decode(const std::string_view data, const Cone footprint,
-                   const double low, const double high) {
+}  // namespace
+
+Observation detail::decode_observation(const std::string_view data,
+                                       const Cone footprint, const double low,
+                                       const double high) {
   Observation row{little<int64_t>(data, 0),
                   {little<double>(data, 8), little<double>(data, 16)},
                   little<float>(data, 24),
@@ -173,6 +176,7 @@ Observation decode(const std::string_view data, const Cone footprint,
   return row;
 }
 
+namespace {
 struct Partition {
   const fs::path& root;
   const json::object& control;
@@ -254,7 +258,8 @@ void Partition::visit(const uint64_t start, const uint64_t stop,
   for (size_t i = begin; i < end; ++i) {
     const auto raw =
         std::string_view(data).substr((i - begin) * stride, stride);
-    const auto row = decode(raw, output.footprint, low, high);
+    const auto row =
+        detail::decode_observation(raw, output.footprint, low, high);
     const auto id = std::to_string(row.source_id);
     require(
         row.source_id >= 0 and static_cast<uint64_t>(row.source_id) >= start and

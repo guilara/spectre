@@ -151,3 +151,47 @@ The binary64 filter assumes IEEE round-to-nearest with gradual underflow
 and no unsafe reassociation. It never uses the acquisition rim allowance
 as a scientific cutoff. Check `matches.unresolved.empty()` before
 treating the list of hits as exhaustive for the supplied observations.
+
+## Building and visiting a local base catalogue
+
+Include `IO/StarCatalog/Catalog.hpp` and link the same static target.
+For one pinned base-v1 receipt use a fresh directory on a trusted local
+filesystem. Save the returned SHA-256 independently for subsequent opens.
+
+~~~cpp
+auto built = star_catalog::build_catalog(
+    destination, {{0., 360., receipt_path, cache_root, trusted_receipt_hash}},
+    1, 256, 4);
+const star_catalog::Catalog catalog(destination, built.manifest_sha256);
+size_t definite = 0;
+size_t uncertain = 0;
+const auto stats = catalog.visit(
+    {{0., 0.}, 1.},
+    [&](const star_catalog::Observation&, star_catalog::Membership m) {
+      definite += m == star_catalog::Membership::Inside;
+      uncertain += m == star_catalog::Membership::Unresolved;
+    });
+~~~
+
+The last three build arguments are trusted partition count, records per
+block (1 to 32768) and merge fan-in (2 to 32). Multiple inputs require
+an external synthetic plan of at most 1024 pinned receipts covering
+contiguous half-open RA stripes from 0 to 360 degrees. They must share
+one revision, cone and shell plan. Acquisition v1 has no stripe selection
+in its queries. This fixture convention cannot certify survey completeness.
+
+The builder sorts one bounded receipt at a time, merges by numeric ID
+and rejects duplicates. Reserve space for up to two copies of the 56-byte
+records during merge or the final store with 24 bytes per block and up
+to 75000 bytes of metadata, plus filesystem overhead. A failed build can
+leave a private directory. Retry at a new path. Only the final atomic
+manifest rename publishes a verified catalogue. This assumes exclusive
+ownership and covers process interruption. Power loss is unqualified.
+
+Open verifies all rows, hashes, shell counts and exact block bounds.
+Keep the files unchanged through the last visit. Each query streams the
+index and reads overlapping blocks. It calls the visitor in ID order,
+retaining at most one block. Copy any needed fields before returning
+from the callback. Exceptions propagate and can leave partial visitor
+effects. Use stats.coverage for footprint containment. The acquisition
+command still produces no deployable catalogue.

@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "IO/StarCatalog/SphericalGeometry.hpp"
@@ -26,6 +27,11 @@ struct Observation {
   uint8_t colour_origin;
   uint16_t nulls;
 };
+
+namespace detail {
+Observation decode_observation(std::string_view data, Cone footprint,
+                               double low, double high);
+}  // namespace detail
 
 struct Observations {
   Cone footprint;
