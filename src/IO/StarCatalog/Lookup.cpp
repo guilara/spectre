@@ -8,11 +8,18 @@
 #include <boost/hash2/sha2.hpp>
 #include <boost/json.hpp>
 #include <cmath>
+#include <fstream>
 #include <limits>
+#include <mutex>
 #include <numeric>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
+#include <vector>
+#if defined(__linux__)
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
 
 #include "IO/StarCatalog/Catalog.hpp"
 #include "IO/StarCatalog/CatalogIo.hpp"
@@ -43,36 +50,72 @@ size_t number(const json::object& obj, const char* key) {
   return static_cast<size_t>(value);
 }
 
+size_t checked_sum(size_t a, size_t b) {
+  check(b <= std::numeric_limits<size_t>::max() - a, "Product size overflow");
+  return a + b;
+}
+
+size_t checked_product(size_t a, size_t b) {
+  check(a == 0 or b <= std::numeric_limits<size_t>::max() / a,
+        "Product size overflow");
+  return a * b;
+}
+
 struct Product {
   std::filesystem::path directory;
   size_t block;
   size_t width;
   size_t count;
+  std::vector<std::shared_ptr<const char>> maps{};
+
   bool fit() const { return width == 16; }
+  size_t prefix() const { return fit() ? 64 : 0; }
+  size_t chunks() const { return count / block + (count % block != 0); }
+  std::filesystem::path path(size_t start) const {
+    return directory / (std::to_string(start) + (fit() ? ".fit" : ".mask"));
+  }
+  size_t length(size_t rows) const {
+    return checked_sum(prefix(), checked_product(width, rows));
+  }
+  size_t rounded_bytes(size_t page) const {
+    const auto round_up = [page](size_t bytes) {
+      const auto tail = bytes % page;
+      return tail == 0 ? bytes : checked_sum(bytes, page - tail);
+    };
+    const auto tail = count % block;
+    return checked_sum(checked_product(count / block, round_up(length(block))),
+                       tail == 0 ? 0 : round_up(length(tail)));
+  }
 };
 
-// The visit cache holds exactly one chunk per attached product.
+// The read path holds one chunk per product. Mapped views borrow from State.
 struct Chunk {
   size_t first = std::numeric_limits<size_t>::max();
-  std::string data;
+  std::string buffer;
+  std::string_view data;
   size_t bytes = 0;
+  size_t reads = 0;
+
   std::string_view record(const Product& product, size_t i) {
     check(i < product.count, "Product ordinal");
-    const size_t start = i - i % product.block;
-    const size_t prefix = product.fit() ? 64 : 0;
+    const size_t local = i % product.block;
+    const size_t start = i - local;
     if (first != start) {
       first = start;
-      data =
-          read_file(product.directory / (std::to_string(first) +
-                                         (product.fit() ? ".fit" : ".mask")));
-      check(data.size() ==
-                prefix + product.width *
-                             std::min(product.block, product.count - first),
-            "Wrong product chunk length");
-      bytes += data.size();
+      const auto length =
+          product.length(std::min(product.block, product.count - start));
+      if (product.maps.empty()) {
+        buffer = read_file(product.path(start));
+        check(buffer.size() == length, "Wrong product chunk length");
+        data = buffer;
+        bytes = checked_sum(bytes, length);
+        ++reads;
+      } else {
+        data = {product.maps.at(i / product.block).get(), length};
+      }
     }
-    return std::string_view(data).substr(prefix + (i - first) * product.width,
-                                         product.width);
+    // local < rows in this chunk, whose full length has been checked.
+    return data.substr(product.prefix() + local * product.width, product.width);
   }
 };
 
@@ -280,10 +323,81 @@ struct Lookup::State {
   std::optional<Product> fits, mask;
   unsigned cut = 0;
 
+  ProductStorage storage{};
+
+  static Limits host_limits() {
+#if defined(__linux__)
+    if (sizeof(size_t) < 8) {
+      return {};
+    }
+    const long page = ::sysconf(_SC_PAGESIZE);
+    std::ifstream maximum("/proc/sys/vm/max_map_count");
+    std::ifstream maps("/proc/self/maps");
+    std::ifstream memory("/proc/self/statm");
+    struct rlimit limit{};
+    size_t slots = 0;
+    size_t pages = 0;
+    if (page <= 0 or not(maximum >> slots) or not(memory >> pages) or
+        ::getrlimit(RLIMIT_AS, &limit) != 0) {
+      return {};
+    }
+    std::string line;
+    while (std::getline(maps, line)) {
+      if (slots > 0) {
+        --slots;
+      }
+    }
+    if (maps.bad() or not maps.eof()) {
+      return {};
+    }
+    const auto size = static_cast<size_t>(page);
+    const auto used = checked_product(pages, size);
+    const size_t available = limit.rlim_cur > used ? limit.rlim_cur - used : 0;
+    return {size, std::min<size_t>(4096, slots / 4),
+            std::min<size_t>(512 * 1024 * 1024, available / 4)};
+#else
+    return {};
+#endif
+  }
+
+  void attach(const Limits* override_limits) {
+    // Serialize admission through acquisition so concurrent opens observe
+    // each other's maps. No lock during verification or visits.
+    static std::mutex mutex;
+    const std::lock_guard guard(mutex);
+    const auto limits = override_limits ? *override_limits : host_limits();
+    if (limits.page == 0) {
+      storage.access = ProductAccess::UnknownCapacity;
+      return;
+    }
+    const auto chunks =
+        checked_sum(fits ? fits->chunks() : 0, mask ? mask->chunks() : 0);
+    const auto bytes = checked_sum(fits ? fits->rounded_bytes(limits.page) : 0,
+                                   mask ? mask->rounded_bytes(limits.page) : 0);
+    if (chunks > limits.maps or bytes > limits.bytes) {
+      storage.access = chunks > limits.maps ? ProductAccess::MapLimit
+                                            : ProductAccess::ByteLimit;
+      return;
+    }
+    const auto map = limits.mapper ? limits.mapper : detail::mapping;
+    for (auto* product : {&fits, &mask}) {
+      if (not *product) {
+        continue;
+      }
+      auto& p = **product;
+      p.maps.reserve(p.chunks());
+      for (size_t start = 0; start < count; start += p.block) {
+        p.maps.push_back(
+            map(p.path(start), p.length(std::min(p.block, count - start))));
+      }
+    }
+    storage = {ProductAccess::Mapped, chunks, bytes};
+  }
+
   State(const PinnedDirectory& base,
         const std::optional<PinnedDirectory>& index,
         const std::optional<FitProduct>& photometry,
-        const std::optional<MaskProduct>& foreground)
+        const std::optional<MaskProduct>& foreground, const Limits* limits)
       : catalog(base.directory, base.sha256),
         count(std::accumulate(catalog.shell_counts().begin(),
                               catalog.shell_counts().end(), size_t{0})),
@@ -309,12 +423,21 @@ struct Lookup::State {
       ids.update(rows.get() + stride * i, 8);
     }
     const auto ordered = boost::hash2::to_string(ids.result());
-    const auto open = [&](const PinnedDirectory& input, bool fit) {
+    struct Metadata {
+      json::object root;
+      std::string plan;
+      size_t shapes = 0;
+    };
+    Metadata fit_info, mask_info;
+    const auto open = [&](const PinnedDirectory& input, bool fit,
+                          Metadata& info) {
       const auto directory = std::filesystem::absolute(input.directory);
       const auto seal = read_file(directory / "manifest.json");
       check(detail::hash(seal) == input.sha256, "Product pin");
-      const auto root = detail::metadata(seal);
-      const auto bytes = read_file(directory / "plan.json");
+      info.root = detail::metadata(seal);
+      const auto& root = info.root;
+      info.plan = read_file(directory / "plan.json");
+      const auto& bytes = info.plan;
       check(root.size() == (fit ? 3 : 5) and
                 text(root, "plan") == detail::hash(bytes) and
                 text(root, "ids") == ordered,
@@ -326,21 +449,33 @@ struct Lookup::State {
                 text(plan, "base") == base.sha256,
             "Incompatible base or block");
       const Product product{directory, block, fit ? 16u : 1u, count};
-      size_t shapes = 0;
       if (fit) {
-        shapes = fit_plan(plan, photometry->model);
+        info.shapes = fit_plan(plan, photometry->model);
       } else {
         cut = mask_plan(plan, foreground->selection, base, catalog.footprint());
       }
       check_chunks(product);
-      verify_payload(product, root, bytes, rows.get(), shapes, cut);
       return product;
     };
     if (photometry) {
-      fits = open(photometry->product, true);
+      fits = open(photometry->product, true, fit_info);
     }
     if (foreground) {
-      mask = open(foreground->product, false);
+      mask = open(foreground->product, false, mask_info);
+    }
+    if (count > 0) {
+      if (index) {
+        attach(limits);
+      } else {
+        storage.access = ProductAccess::Sequential;
+      }
+    }
+    if (fits) {
+      verify_payload(*fits, fit_info.root, fit_info.plan, rows.get(),
+                     fit_info.shapes, 0);
+    }
+    if (mask) {
+      verify_payload(*mask, mask_info.root, mask_info.plan, rows.get(), 0, cut);
     }
     if (not index) {
       rows.reset();
@@ -352,7 +487,15 @@ Lookup::Lookup(const PinnedDirectory& base,
                const std::optional<PinnedDirectory>& index,
                const std::optional<FitProduct>& fits,
                const std::optional<MaskProduct>& mask)
-    : state_(std::make_shared<State>(base, index, fits, mask)) {}
+    : Lookup(base, index, fits, mask, nullptr) {}
+
+Lookup::Lookup(const PinnedDirectory& base,
+               const std::optional<PinnedDirectory>& index,
+               const std::optional<FitProduct>& fits,
+               const std::optional<MaskProduct>& mask, const Limits* limits)
+    : state_(std::make_shared<State>(base, index, fits, mask, limits)) {}
+
+ProductStorage Lookup::storage() const { return state_->storage; }
 
 bool Star::unity_available(ColorMode mode) const {
   return fit and (fit->status == 1 or
@@ -404,7 +547,10 @@ LookupStats Lookup::visit(Cone cone,
   } else {
     stats.coverage = s.catalog.visit_indexed(cone, deliver).coverage;
   }
-  stats.product_bytes = fits.bytes + mask.bytes;
+  stats.product_bytes = checked_sum(fits.bytes, mask.bytes);
+  stats.product_reads = fits.reads + mask.reads;
+  stats.logical_bytes = (stats.inside + stats.unresolved) *
+                        ((s.fits ? 16u : 0u) + (s.mask ? 1u : 0u));
   return stats;
 }
 }  // namespace star_catalog

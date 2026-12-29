@@ -620,8 +620,42 @@ false provenance cannot be diagnosed from these products alone.
 Keep all files stationary and immutable through the last visit.
 Use trusted local regular files. Open scans every product. The index
 path retains the verified base and tree mappings and uses existing
-linear KD validation scratch. Each query caches one chunk per product,
-at most 524352 fit bytes and 65536 mask bytes plus transient reads.
-LookupStats::product_bytes counts logical bytes including repeated
-chunk loads. It excludes base and index access. Dense KD scans may
-revisit many chunks. Prefer ID order for sequential processing.
+linear KD validation scratch. Never replace, edit or truncate a file
+while any reader, copy or visit can reference it. A late truncation
+can fault the process. Copies share the snapshot. Product mappings
+are read-only and their descriptors close immediately after mapping.
+The last owner releases them. Copy a Star to keep it after a callback.
+
+For repeated KD queries, the reader tries to map all requested product
+chunks together. It verifies the actual mapped bytes before returning.
+Each hit uses the original base ordinal and checks the exact source ID.
+Fit chunks have a 64-byte header and 16 bytes per record. Mask chunks
+use one byte per record without a header. Each has its own block size.
+
+Inspect `stars.storage()` to see the selected ProductAccess. None
+means no records to attach. Sequential uses bounded reads in ID order.
+Mapped retains the product chunks. On 64-bit Linux, admission uses
+at most one quarter of the remaining map slots and address space,
+capped at 4096 maps and 512 MiB per reader. It counts current process
+mappings and reads the system map limit and process address limit.
+Each file counts separately, rounded up to the system page size.
+Concurrent product admissions are serialized. Unrelated allocations
+can still race the estimate.
+
+MapLimit and ByteLimit select verified reads before any product map.
+UnknownCapacity does the same on other systems or if capacity cannot
+be determined. Any integrity or mapping failure throws and releases
+partial state. Read visits cache one chunk per product, at most 524352
+fit bytes and 65536 mask bytes plus transient reads. Use larger writer
+blocks to reduce mapping overhead, especially for repeated KD visits.
+
+- `storage().mappings` and `storage().mapped_bytes` count retained
+  product maps and page-rounded virtual bytes. Resident memory varies.
+- `LookupStats::product_reads` counts chunk loads. `product_bytes`
+  counts requested bytes including repeated loads and fit headers.
+  Both are zero for mapped visits.
+- `logical_bytes` counts product record bytes delivered, including
+  excluded stars and the final callback on cancellation.
+
+Visit counters exclude open verification, base and tree work. None of
+these counters measures physical disk traffic.

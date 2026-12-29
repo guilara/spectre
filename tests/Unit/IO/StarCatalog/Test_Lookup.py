@@ -24,7 +24,7 @@ CENTER = (81.28, -69.78)
 CUT = {"Original": 0, "Conservative": 4, "HighContrast": 12}
 
 
-def build(root, n, tools, wide=False, revision="fixture-1"):
+def build(root, n, tools, wide=False, revision="fixture-1", widths=(7, 9)):
     _, builder, kd, fitter, verifier = tools
     rows = []
     astro = np.zeros(n, fg.CORRECTED)
@@ -82,7 +82,7 @@ def build(root, n, tools, wide=False, revision="fixture-1"):
     index = cat.invoke(kd, "build", tree, base, pin)[0]
     photo.bundle(root / "cal", True)
     fits = root / "fits"
-    fit_pin = photo.prepare(base, pin, root / "cal", fits, fitter, 7)
+    fit_pin = photo.prepare(base, pin, root / "cal", fits, fitter, widths[0])
     sup = root / "sup"
     sup.mkdir()
     data = astro[::-1].tobytes()
@@ -110,7 +110,7 @@ def build(root, n, tools, wide=False, revision="fixture-1"):
             name,
             "create",
             root / name,
-            block=9,
+            block=widths[1],
             **settings,
         )
         masks[name] = (root / name, result["pin"], name)
@@ -155,6 +155,28 @@ def compare(
     cmd, rows, queries, fit=None, mask=None, selection="Original", wide=False
 ):
     output = cat.invoke(*cmd, queries=queries)
+    products = []
+    for directory, width, prefix in [(cmd[5], 16, 64), (cmd[8], 1, 0)]:
+        if directory != "-":
+            plan = json.loads((Path(directory) / "plan.json").read_bytes())
+            products.append((plan["block"], width, prefix))
+    if cmd[3] != "-" and products and rows and len(cmd) == 11:
+        # A direct read must reproduce the entire ordered mapped stream.
+        def science(lines):
+            return [
+                line.split()[:6] if line.startswith("end ") else line
+                for line in lines
+            ]
+
+        for mode in ("read", "map"):
+            other = cat.invoke(*cmd, mode, queries=queries)
+            assert science(output) == science(other)
+            for line in other:
+                if line.startswith("end "):
+                    fields = list(map(int, line.split()[1:]))
+                    assert bool(fields[-2]) == (mode == "map")
+                    if mode == "map":
+                        assert fields[5:7] == [0, 0]
     expected = {}
     orders = []
     for index, raw in enumerate(rows):
@@ -169,9 +191,29 @@ def compare(
             fields = line.split()
             if fields[0] == "end":
                 assert list(map(int, fields[1:6])) == [coverage, *counts], line
-                assert (int(fields[6]) > 0) == (
-                    bool(seen) and (fit is not None or mask is not None)
+                requested, reads, logical, maps, mapped = map(int, fields[6:])
+                calls = total = chunks = rounded = 0
+                for block, width, prefix in products:
+                    last = None
+                    for start in range(0, len(rows), block):
+                        size = prefix + width * min(block, len(rows) - start)
+                        chunks += 1
+                        rounded += ((size + 4095) // 4096) * 4096
+                    for ordinal in seen:
+                        start = ordinal // block * block
+                        if start != last:
+                            calls += 1
+                            total += prefix + width * min(
+                                block, len(rows) - start
+                            )
+                            last = start
+                assert logical == len(seen) * sum(p[1] for p in products)
+                assert (requested, reads) == (
+                    (0, 0) if maps else (total, calls)
                 )
+                assert maps == 0 or (cmd[3] != "-" and maps == chunks)
+                if len(cmd) == 12:
+                    assert mapped == (rounded if maps else 0)
                 break
             i = int(fields[0])
             seen.append(i)
@@ -369,6 +411,38 @@ class TestLookup(unittest.TestCase):
                     wide=True,
                 )
 
+    def test_capacity(self):
+        for n, widths in [(19, (7, 9)), (2051, (1024, 2048))]:
+            with tempfile.TemporaryDirectory() as tmp:
+                base, tree, fits, masks = build(
+                    Path(tmp), n, TOOLS, widths=widths
+                )
+                mask = masks["HighContrast"]
+                cmd = command(TOOLS[0], base, tree, fits, mask)
+                rows = [
+                    r
+                    for (r,) in struct.iter_unpack(
+                        "56s", (base[0] / "rows").read_bytes()
+                    )
+                ]
+                modes = ["map", "read", "unknown"]
+                if n == 19:
+                    modes.extend(["exact", "slots", "bytes"])
+                    cat.invoke(*cmd, "fail", error="Injected mapping failure")
+                    cat.invoke(*cmd, "overflow", error="Product size overflow")
+                orders = [
+                    compare(
+                        [*cmd, mode],
+                        rows,
+                        [ALL, (*CENTER, 0.0), ALL],
+                        payload(fits[0], "fit", 64),
+                        payload(mask[0], "mask", 0),
+                        "HighContrast",
+                    )
+                    for mode in modes
+                ]
+                self.assertTrue(all(o == orders[0] for o in orders))
+
     def test_bad_products(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -376,11 +450,13 @@ class TestLookup(unittest.TestCase):
             mask = masks["HighContrast"]
 
             def reject(f=fits, m=mask):
-                result = subprocess.run(
-                    command(TOOLS[0], base, tree, f, m), capture_output=True
-                )
-                self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertFalse(result.stdout)
+                for mode in ("read", "map"):
+                    result = subprocess.run(
+                        [*command(TOOLS[0], base, tree, f, m), mode],
+                        capture_output=True,
+                    )
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertFalse(result.stdout)
 
             reject((fits[0], "0" * 64, "synthetic"))
             reject((fits[0], fits[1], "D1"))
@@ -412,7 +488,12 @@ class TestLookup(unittest.TestCase):
                     reject(m=mask if is_fit else product)
                 first.write_bytes(saved)
                 extra = path / f"00.{suffix}"
-                first.rename(extra)
+                held = root / ("alias" + name)
+                first.rename(held)
+                first.symlink_to(held)
+                reject(m=mask if is_fit else product)
+                first.rename(root / ("link" + name))
+                held.rename(extra)
                 reject(m=mask if is_fit else product)
                 first.write_bytes(saved)
                 reject(m=mask if is_fit else product)

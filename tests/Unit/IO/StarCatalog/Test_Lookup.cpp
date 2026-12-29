@@ -7,10 +7,12 @@
 #include <cstdio>
 #include <future>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "IO/StarCatalog/CatalogIo.hpp"
 
 namespace {
 using namespace star_catalog;
@@ -46,20 +48,23 @@ void print(const Star& star) {
   std::puts(out.str().c_str());
 }
 
-void exercise(const Lookup& reader) {
+void exercise(const Lookup& reader, const Lookup& second) {
   const Cone all{{0., 0.}, 180.};
-  auto collect = [&]() {
+  auto collect = [&](const Lookup& source) {
     std::vector<int64_t> result;
-    auto work = reader.visit(all, [&](const Star& star) {
+    auto work = source.visit(all, [&](const Star& star) {
       result.push_back(star.observation.source_id);
       return true;
     });
     check(not work.cancelled and work.inside == result.size());
     return result;
   };
-  auto parallel = std::async(std::launch::async, collect);
-  auto serial = collect();
-  check(parallel.get() == serial);
+  const auto serial = collect(reader);
+  for (const auto* other : {&reader, &second}) {
+    auto parallel = std::async(std::launch::async, collect, std::cref(*other));
+    check(collect(reader) == serial);
+    check(parallel.get() == serial);
+  }
   if (not serial.empty()) {
     auto work = reader.visit(all, [](const Star&) { return false; });
     check(work.cancelled and work.inside == 1);
@@ -69,14 +74,72 @@ void exercise(const Lookup& reader) {
     } catch (int code) {
       check(code == 1);
     }
-    check(collect() == serial);
+    check(collect(reader) == serial);
   }
 }
 }  // namespace
 
+namespace star_catalog {
+struct LookupTest {
+  static Lookup open(const PinnedDirectory& base,
+                     const std::optional<PinnedDirectory>& index,
+                     const std::optional<FitProduct>& fits,
+                     const std::optional<MaskProduct>& mask,
+                     const std::string& mode) {
+    if (mode.empty()) {
+      return Lookup(base, index, fits, mask);
+    }
+    Lookup::Limits limits{4096, 4096, 512 * 1024 * 1024};
+    auto expected = ProductAccess::Mapped;
+    if (mode == "read") {
+      limits.maps = 0;
+      expected = ProductAccess::MapLimit;
+    } else if (mode == "unknown") {
+      limits.page = 0;
+      expected = ProductAccess::UnknownCapacity;
+    } else if (mode == "overflow") {
+      limits.page = std::numeric_limits<size_t>::max();
+    } else if (mode == "fail") {
+      static std::weak_ptr<const char> first;
+      limits.mapper = [](const std::filesystem::path& path, size_t size) {
+        if (not first.expired()) {
+          throw std::runtime_error("Injected mapping failure");
+        }
+        auto ptr = detail::mapping(path, size);
+        first = ptr;
+        return ptr;
+      };
+      try {
+        Lookup unexpected(base, index, fits, mask, &limits);
+      } catch (const std::runtime_error&) {
+        check(first.expired());
+        throw;
+      }
+      check(false);
+    } else if (mode != "map") {
+      // 19 rows at 7/9 records per chunk need six 4 KiB pages.
+      limits.maps = 6;
+      limits.bytes = 6 * limits.page;
+      if (mode == "slots") {
+        --limits.maps;
+        expected = ProductAccess::MapLimit;
+      } else if (mode == "bytes") {
+        --limits.bytes;
+        expected = ProductAccess::ByteLimit;
+      } else {
+        check(mode == "exact");
+      }
+    }
+    const Lookup result(base, index, fits, mask, &limits);
+    check(result.storage().access == expected);
+    return result;
+  }
+};
+}  // namespace star_catalog
+
 int main(int argc, char** argv) try {
   using namespace star_catalog;
-  check(argc == 11);
+  check(argc == 11 or argc == 12);
   const PinnedDirectory base{argv[1], argv[2]};
   std::optional<PinnedDirectory> index;
   std::optional<FitProduct> fits;
@@ -96,8 +159,15 @@ int main(int argc, char** argv) try {
                        : policy == "Conservative" ? Selection::Conservative
                                                   : Selection::HighContrast};
   }
-  const Lookup reader(base, index, fits, mask);
-  exercise(reader);
+  const auto open = [&]() {
+    return LookupTest::open(base, index, fits, mask,
+                            argc == 11 ? "" : argv[11]);
+  };
+  const auto reader = open();
+  const auto info = reader.storage();
+  exercise(reader, open());
+  check((info.access == ProductAccess::Mapped) == (info.mappings > 0));
+  check((info.mappings > 0) == (info.mapped_bytes > 0));
   Cone q{};
   while (std::scanf("%lf %lf %lf", &q.center.ra, &q.center.dec, &q.radius) ==
          3) {
@@ -105,10 +175,12 @@ int main(int argc, char** argv) try {
       print(star);
       return true;
     });
-    std::printf("end %d %zu %zu %zu %zu %zu\n",
+    std::printf("end %d %zu %zu %zu %zu %zu %zu %zu %zu %zu\n",
                 static_cast<int>(stats.coverage), stats.inside,
                 stats.unresolved, stats.selected_inside,
-                stats.selected_unresolved, stats.product_bytes);
+                stats.selected_unresolved, stats.product_bytes,
+                stats.product_reads, stats.logical_bytes, info.mappings,
+                info.mapped_bytes);
   }
   return 0;
 } catch (const std::exception& e) {
