@@ -4,6 +4,7 @@
 set(LIBRARY_SOURCES
   Test_Admission.cpp
   Test_Capture.cpp
+  Test_Companion.cpp
   Test_CompactImage.cpp
   Test_GroupedImage.cpp
   Test_ImageOutput.cpp
@@ -23,7 +24,7 @@ set(LIBRARY_SOURCES
   Test_ScreenTilesTags.cpp
   )
 add_test_library(Test_ScreenTiles "${LIBRARY_SOURCES}")
-target_link_libraries(Test_ScreenTiles PRIVATE ScreenTileDiagnostics Options Parallel)
+target_link_libraries(Test_ScreenTiles PRIVATE ScreenTileDiagnostics Options Parallel HDF5::HDF5)
 add_dependencies(Test_ScreenTiles ScreenTiles)
 
 add_executable(TestScreenImage Test_ScreenImage.cpp)
