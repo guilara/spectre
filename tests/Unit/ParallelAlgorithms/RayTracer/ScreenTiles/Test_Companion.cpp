@@ -7,16 +7,21 @@
 #include <array>
 #include <bit>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "ParallelAlgorithms/RayTracer/EventDispatch.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/AnalyticLaunch.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Capture.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Diagnostics/ScreenProbe.hpp"
@@ -24,6 +29,7 @@
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/LiveFrame.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/OwnerCapture.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Radix.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/Retention.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenStorage.hpp"
 #include "WriterFixture.hpp"
 
@@ -213,12 +219,17 @@ struct Stream {
   size_t rows, stride;
   bool active;
 };
-auto streams(size_t mask, size_t k) {
+auto streams(size_t mask, size_t k, size_t centers, size_t positive) {
   return std::array<Stream, 3>{
-      {{Phase::Centers, "Centers", 330,
+      {{Phase::Centers, "Centers", centers,
         16UL + (mask & 1 ? 120 : 0) + (mask & 4 ? 136 : 0), bool(mask & 5)},
-       {Phase::Priorities, "Priorities", 2312, 48, bool(mask & 2)},
+       {Phase::Priorities, "Priorities", positive, 48, bool(mask & 2)},
        {Phase::Direct, "Direct", k, 152, bool(mask & 4)}}};
+}
+auto streams(size_t mask, size_t k) { return streams(mask, k, 330, 2312); }
+auto schema(const Fixture& f, size_t mask) { return streams(mask, f.k); }
+size_t domain(const Fixture&, Phase phase) {
+  return phase == Phase::Centers ? 330 : 2640;
 }
 size_t owner(const Fixture& f, Phase phase, size_t q) {
   return phase == Phase::Centers ? f.owners.owner(q) : f.owners.sample_owner(q);
@@ -301,7 +312,7 @@ struct Arena {
   }
   Byte* take(size_t n) {
     auto offset = used - 64;
-    used += ((n + 63) / 64) * 64;
+    used = retention::add(used, capture::aligned(n));
     ensure(used <= capacity);
     return base + offset;
   }
@@ -321,13 +332,13 @@ struct Stage {
   Stage(const Stream& s, const capture::Layout& l, size_t limit, Word binding,
         Word generation = 1)
       : arena(l.bytes(), limit) {
-    size_t packet = 64 + chunk * s.stride;
+    const size_t packet = l.packet;
     for (auto& p : queue) {
-      p.scratch = arena.take(chunk * s.stride);
+      p.scratch = arena.take(l.chunk * s.stride);
       for (auto& copy : p.copies)
         copy = arena.take(packet);
     }
-    coverage = arena.take(s.phase == Phase::Centers ? 330 : 2640);
+    coverage = arena.take(l.coverage);
     writer = arena.take(packet);
     reader = arena.take(packet);
     page = arena.take(4096);
@@ -335,7 +346,7 @@ struct Stage {
     std::uninitialized_value_construct_n(slots, 2);
     ensure(arena.used == arena.capacity && s.stride == l.stride);
     credits.emplace(std::span<Credits::Slot>(slots, 2), l, limit, s.phase,
-                    binding, generation, 1, chunk);
+                    binding, generation, 1, l.chunk);
   }
 };
 static_assert(sizeof(Stage) < 1024);
@@ -360,7 +371,8 @@ enum class Fault { None, Owner, Interrupt, Lost, Cancel };
 Word write_stream(File& file, const Fixture& f, const Stream& s, size_t mask,
                   Fault fault, const Path& image_root,
                   std::optional<Stage>* quarantine) {
-  Data data(file.handle.get(), s.name, s.rows * s.stride, true);
+  Data data(file.handle.get(), s.name, retention::multiply(s.rows, s.stride),
+            true);
   Hash digest{};
   if (!s.rows)
     return digest.value;
@@ -536,9 +548,10 @@ void check_row(const Fixture&, const Byte* row, size_t mask, Phase phase,
                size_t key) {
   oracle(row, mask, phase, key);
 }
-void verify(const auto& f, size_t mask, const Path& path, const Path& root) {
-  ensure(mask > 0 && mask <= 7);
-  ensure(required(f, mask) <= arena_limit);
+void verify(const auto& f, size_t mask, const Path& path, const Path& root,
+            size_t limit_bytes = arena_limit) {
+  ensure(mask > 0 && mask <= 7 && limit_bytes <= arena_limit);
+  ensure(required(f, mask) <= limit_bytes);
   auto expected = header(f, mask, verify_image(f, root));
   File file(path, false);
   Handle group(H5Gopen2(file.handle.get(), "/", H5P_DEFAULT), H5Gclose);
@@ -549,28 +562,31 @@ void verify(const auto& f, size_t mask, const Path& path, const Path& root) {
       .transfer(false, 0, seal.size(), seal.data(), H5T_NATIVE_UINT64);
   ensure(std::equal(expected.begin(), expected.begin() + 11, seal.begin()));
   size_t links = 1, i = 11;
-  for (const auto& s : streams(mask, f.k)) {
+  for (const auto& s : schema(f, mask)) {
+    const auto keys = domain(f, s.phase);
     if (s.active) {
       ++links;
-      Data data(file.handle.get(), s.name, s.stride * s.rows, false);
+      Data data(file.handle.get(), s.name,
+                retention::multiply(s.stride, s.rows), false);
       Hash digest{};
       if (s.rows) {
         const auto model = layout(f, s, mask);
         Stage a(s, model, model.bytes(), f.decision());
         size_t rows = 0, q = 0;
         while (rows < s.rows) {
-          size_t count = std::min(chunk, s.rows - rows);
+          const size_t count = std::min(model.chunk, s.rows - rows);
+          ensure(count && count * s.stride <= model.packet - 64);
           data.transfer(false, rows * s.stride, count * s.stride, a.reader);
           digest.append(a.reader, count * s.stride);
           for (size_t j = 0; j < count; ++j) {
-            while (q < 2640 && !wanted(f, s.phase, q))
+            while (q < keys && !wanted(f, s.phase, q))
               ++q;
-            ensure(q < 2640);
+            ensure(q < keys);
             check_row(f, a.reader + j * s.stride, mask, s.phase, q++);
           }
           rows += count;
         }
-        for (; q < 2640; ++q)
+        for (; q < keys; ++q)
           ensure(!wanted(f, s.phase, q));
       }
       expected[i] = digest.value;
@@ -595,7 +611,7 @@ void publish_private(const auto& f, size_t mask, const Path& path,
 }
 
 enum class Status { Unrequested, Incomplete, Verified };
-Status lookup(const Fixture& f, size_t mask, const Path& dest,
+Status lookup(const auto& f, size_t mask, const Path& dest,
               const Path& image_root) {
   if (!mask)
     return Status::Unrequested;
@@ -799,28 +815,113 @@ Config configuration(size_t event, size_t k) {
   return c;
 }
 
-struct Case : Fixture {
+// Test inputs own geometry, eligibility, installed choices and the independent
+// field oracle. The codec never sizes these from a companion.
+struct Observation {
   Config config;
-  std::array<Priority, 2640> digits{};
+  OwnerMask::Layout owners;
+  size_t k, packet;
+  std::vector<bool> eligible, expected;
   std::vector<Byte> choices{};
   Word content = 0;
-  explicit Case(size_t event, size_t count)
-      : Fixture(count), config(configuration(event, count)) {
-    expected.fill(false);
+  explicit Observation(Config c, size_t batch)
+      : config(std::move(c)),
+        owners(config.layout()),
+        k(config.direct.limit(config.keys())),
+        packet(batch) {
+    const auto& physical = *config.snapshot.frame;
+    const auto cells = owners.cells();
+    ensure(cells && owners.plane() && cells == physical.centers() &&
+           physical.width == config.width && physical.height == config.height &&
+           config.keys() == owners.plane()->eligible() && k <= config.keys() &&
+           physical.decision(k) == decision() && packet && packet <= chunk);
+    const auto keys = retention::multiply(8, cells);
+    // Even test eligibility inputs must fit the largest legal coverage domain.
+    ensure(capture::aligned(cells) <= arena_limit);
+    const auto pixels = retention::multiply(config.width, config.height);
+    ensure(pixels <= cells);
+    eligible.resize(keys);
+    expected.resize(keys);
+    for (size_t p = 0; p < pixels; ++p)
+      for (auto tap : owners.plane()->occurrences(p))
+        if (tap.weight > 0.)
+          eligible.at(tap.key) = true;
+    ensure(size_t(std::count(eligible.begin(), eligible.end(), true)) ==
+           config.keys());
   }
+  virtual ~Observation() = default;
+  virtual void fields(const Byte* row, size_t mask, Phase phase,
+                      size_t key) const = 0;
   Word id() const { return config.snapshot.image->frame; }
   Word decision() const { return config.frame; }
 };
-Word token(const Case& f, size_t mask) {
-  return RetentionPlan::bind(*f.config.snapshot.image, Operation::Synthetic,
-                             f.decision(), mask)
+
+struct Case : Observation {
+  std::array<Priority, 2640> digits{};
+  explicit Case(size_t event, size_t count)
+      : Observation(configuration(event, count), chunk) {}
+  void fields(const Byte*, size_t, Phase, size_t) const override;
+};
+
+size_t domain(const Observation& f, Phase phase) {
+  return phase == Phase::Centers ? f.owners.cells() : f.eligible.size();
+}
+bool wanted(const Observation& f, Phase phase, size_t key) {
+  if (key >= domain(f, phase))
+    return false;
+  return phase == Phase::Centers ||
+         (phase == Phase::Priorities ? f.eligible[key]
+                                     : f.expected[key] && f.eligible[key]);
+}
+size_t owner(const Observation& f, Phase phase, size_t key) {
+  return phase == Phase::Centers ? f.owners.owner(key)
+                                 : f.owners.sample_owner(key);
+}
+auto schema(const Observation& f, size_t mask) {
+  ensure(mask && mask <= 7 && f.k <= f.config.keys() &&
+         f.config.snapshot.frame->decision(f.k) == f.decision());
+  return streams(mask, f.k, f.owners.cells(), f.config.keys());
+}
+auto layout(const Observation& f, const Stream& s, size_t mask) {
+  return capture::layout(s.phase, mask, f.owners.cells(), f.k, 2, 2, f.packet,
+                         f.packet);
+}
+size_t required(const Observation& f, size_t mask) {
+  size_t peak = 0;
+  for (const auto& s : schema(f, mask))
+    if (s.active) {
+      retention::multiply(s.rows, s.stride);
+      peak = std::max(peak, layout(f, s, mask).bytes());
+    }
+  return peak;
+}
+void check_row(const Observation& f, const Byte* row, size_t mask, Phase phase,
+               size_t key) {
+  ensure(wanted(f, phase, key) && get(row) == f.id() && get(row + 8) == key);
+  f.fields(row + 16, mask, phase, key);
+}
+Word token(const Observation& f, size_t mask) {
+  return RetentionPlan::bind(*f.config.snapshot.image,
+                             f.config.snapshot.operation, f.decision(), mask)
       .binding();
 }
-Seal header(const Case& f, size_t mask, const Proof& proof) {
-  return {manufactured, 2,        f.id(),   f.decision(), mask, 330, 2312,
-          f.k,          proof[0], proof[1], proof[2],     0,    0,   0};
+Seal header(const Observation& f, size_t mask, const Proof& proof) {
+  return {manufactured,
+          2,
+          f.id(),
+          f.decision(),
+          mask,
+          f.owners.cells(),
+          f.config.keys(),
+          f.k,
+          proof[0],
+          proof[1],
+          proof[2],
+          0,
+          0,
+          0};
 }
-Proof verify_image(const Case& f, const Path& root) {
+Proof verify_image(const Observation& f, const Path& root) {
   Hash pixels{};
   auto actual =
       image::read(root, [&](const auto&, const auto&, const image::Tile& t) {
@@ -828,10 +929,15 @@ Proof verify_image(const Case& f, const Path& root) {
         pixels.append(&sum, 8);
       });
   auto wanted_plan = image_plan(f.config, f.choices);
-  ensure(actual.image.choices == f.choices && pixels.value == f.content);
-  for (size_t q = 0; q < 2640; ++q)
+  ensure(actual.image.choices == f.choices && pixels.value == f.content &&
+         actual.generation == wanted_plan.generation &&
+         actual.attempt == wanted_plan.attempt &&
+         f.choices.size() == f.owners.cells() &&
+         size_t(std::count(f.expected.begin(), f.expected.end(), true)) == f.k);
+  for (size_t q = 0; q < f.expected.size(); ++q)
     ensure(bool(actual.image.choices[q / 8] & (1U << (q % 8))) ==
-           f.expected[q]);
+               f.expected[q] &&
+           (!f.expected[q] || f.eligible[q]));
   actual.generation = wanted_plan.generation = 1;
   actual.attempt = wanted_plan.attempt = 1;
   const auto identity = codec::identity(actual);
@@ -909,17 +1015,15 @@ Priority independent_priority(const Score& score, Word q) {
   encode(17, q);
   return result;
 }
-void check_row(const Case& f, const Byte* row, size_t mask, Phase phase,
-               size_t key) {
-  ensure(get(row) == f.id() && get(row + 8) == key);
-  row += 16;
+void Case::fields(const Byte* row, size_t mask, Phase phase, size_t key) const {
+  const auto& f = *this;
   if (phase == Phase::Priorities) {
     ensure(std::equal(f.digits[key].begin(), f.digits[key].end(), row));
     for (size_t i = 25; i < 32; ++i)
       ensure(!row[i]);
     return;
   }
-  const size_t id = key + (phase == Phase::Direct ? 330 : 0);
+  const size_t id = key + (phase == Phase::Direct ? owners.cells() : 0);
   const size_t tag = id % 9;
   const size_t base = 1000000 * (f.id() - frame) + 100 * id;
   auto same = [](const Byte* p, double x) {
@@ -949,37 +1053,56 @@ void check_row(const Case& f, const Byte* row, size_t mask, Phase phase,
 }
 
 struct Sink {
-  Case& f;
+  const Observation& f;
   size_t mask;
   Stream stream;
   Stage stage;
   Data data;
   size_t rows = 0, refusals = 0;
-  Sink(Case& input, size_t bits, Stream s, File& file)
+  // Leave 512 bytes for the checked one-row ticket. The rest of the
+  // existing 4 KiB page holds at most 448 sparse rank prefixes.
+  static constexpr size_t prefixes = (4096 - 512) / 8;
+  size_t block = 1;
+  Sink(const Observation& input, size_t bits, Stream s, File& file,
+       size_t limit)
       : f(input),
         mask(bits),
         stream(s),
-        stage(s, layout(input, s, bits), arena_limit, token(input, bits),
+        stage(s, layout(input, s, bits), limit, token(input, bits),
               input.config.generation),
-        data(file.handle.get(), s.name, s.rows * s.stride, true) {}
+        data(file.handle.get(), s.name, retention::multiply(s.rows, s.stride),
+             true) {
+    ensure(s.stride <= 512 - 64);
+    const auto keys = domain(f, s.phase);
+    block = 1 + (keys - 1) / prefixes;
+    size_t count = 0;
+    for (size_t q = 0; q < keys; ++q) {
+      if (q % block == 0)
+        put(stage.page + 512 + 8 * (q / block), count);
+      count += wanted(f, s.phase, q);
+    }
+    ensure(count == s.rows);
+  }
   void consume(size_t slot) {
     auto& p = stage.queue.at(slot);
-    ensure(stage.credits->submitted(p.grant));
+    ensure(stage.credits->submitted(p.grant) && p.grant.header.count == 1 &&
+           rows < stream.rows);
     const auto n = stream.stride;
     std::copy_n(p.copies[3], 64 + n, stage.writer);
     std::copy_n(stage.writer + 64, n, stage.page + 64);
     packet_header(stage.page, p.grant, n);
     ensure(std::equal(stage.page, stage.page + 64, stage.writer));
     auto key = get(stage.writer + 72);
-    ensure(key < (stream.phase == Phase::Centers ? 330UL : 2640UL) &&
-           wanted(f, stream.phase, key) &&
+    ensure(key < domain(f, stream.phase) && wanted(f, stream.phase, key) &&
            owner(f, stream.phase, key) == p.grant.header.owner &&
            !stage.coverage[key]);
     check_row(f, stage.writer + 64, mask, stream.phase, key);
     stage.coverage[key] = 1;
-    size_t rank = 0;
-    for (size_t q = 0; q < key; ++q)
+    const auto group = key / block;
+    size_t rank = get(stage.page + 512 + 8 * group);
+    for (size_t q = group * block; q < key; ++q)
       rank += wanted(f, stream.phase, q);
+    ensure(rank < stream.rows);
     data.transfer(true, n * rank, n, stage.writer + 64);
     data.transfer(false, n * rank, n, stage.reader);
     ensure(std::equal(stage.reader, stage.reader + n, p.copies[0] + 64));
@@ -1030,17 +1153,96 @@ struct Sink {
       consume(0);
     ensure(rows == stream.rows && !stage.credits->outstanding());
     Hash hash{};
-    for (size_t j = 0; j < rows; ++j) {
-      data.transfer(false, j * stream.stride, stream.stride, stage.reader);
-      hash.append(stage.reader, stream.stride);
+    for (size_t key = 0; key < domain(f, stream.phase); ++key)
+      ensure(bool(stage.coverage[key]) == wanted(f, stream.phase, key));
+    for (size_t j = 0; j < rows;) {
+      const auto count = std::min(f.packet, rows - j);
+      const auto bytes = count * stream.stride;
+      data.transfer(false, j * stream.stride, bytes, stage.reader);
+      hash.append(stage.reader, bytes);
+      j += count;
     }
     std::printf(
-        "OWNER stage=%zu rows=%zu peak=%zu high=%zu refused=%zu live=%zu\n",
-        size_t(stream.phase), rows, stage.arena.used + 4096, stage.high,
-        refusals, stage.live);
+        "OWNER stage=%zu rows=%zu chunk=%zu tail=%zu peak=%zu high=%zu "
+        "refused=%zu live=%zu\n",
+        size_t(stream.phase), rows, f.packet, rows % f.packet,
+        stage.arena.used + 4096, stage.high, refusals, stage.live);
     return hash.value;
   }
 };
+
+// Stages are disjoint. Even an empty requested stream has a dataset.
+struct Writer {
+  const Observation& f;
+  size_t mask, limit, next = 0;
+  bool started = false;
+  Path candidate;
+  std::optional<File> file;
+  std::optional<Sink> sink;
+  Seal seal{};
+  Writer(const Observation& input, size_t bits, const Path& path,
+         size_t capacity)
+      : f(input), mask(bits), limit(capacity), candidate(path) {
+    if (mask) {
+      ensure(limit <= arena_limit && required(f, mask) <= limit);
+      file.emplace(candidate, true);
+    }
+  }
+  void start(size_t index) {
+    ensure(!started && !sink && index == next && index < 3);
+    started = true;
+    if (!mask)
+      return;
+    const auto s = schema(f, mask).at(index);
+    if (!s.active)
+      return;
+    if (s.rows)
+      sink.emplace(f, mask, s, *file, limit);
+    else {
+      Data empty(file->handle.get(), s.name, 0, true);
+      seal[11 + index] = Hash{}.value;
+    }
+  }
+  void end(size_t index) {
+    ensure(started && index == next && index < 3);
+    started = false;
+    if (sink) {
+      seal[11 + index] = sink->drain();
+      sink.reset();
+    }
+    ++next;
+  }
+  Proof finish(const Path& root, const Path& published) {
+    ensure(next == 3 && !sink);
+    const auto proof = verify_image(f, root);
+    if (mask) {
+      const auto values = header(f, mask, proof);
+      std::copy_n(values.begin(), 11, seal.begin());
+      Data(file->handle.get(), "Seal", seal.size(), true, H5T_STD_U64LE)
+          .transfer(true, 0, seal.size(), seal.data(), H5T_NATIVE_UINT64);
+      file->handle.close();
+      publish_private(f, mask, candidate, root, published);
+      verify(f, mask, published, root, limit);
+    } else
+      ensure(!fs::exists(candidate) && !fs::exists(published));
+    return proof;
+  }
+};
+static_assert(sizeof(Writer) < 4096);
+
+size_t exact_limit(const Observation& f, size_t mask, const Path& dir) {
+  if (!mask)
+    return 0;
+  const auto bytes = required(f, mask);
+  ensure(bytes <= arena_limit);
+  const auto short_path = dir / "short";
+  CHECK_THROWS_AS(Writer(f, mask, short_path, bytes - 1), std::runtime_error);
+  CHECK_FALSE(fs::exists(short_path));
+  std::printf(
+      "CAPACITY frame=%lu C=%zu N=%zu K=%zu mask=%zu peak=%zu short=refused\n",
+      f.id(), f.owners.cells(), f.config.keys(), f.k, mask, bytes);
+  return bytes;
+}
 
 // Provider callbacks have no context argument. This lease is scoped to one
 // synchronous advance and never enters the tile, a message or the renderer.
@@ -1081,31 +1283,8 @@ void run(Case& f, Tiles& tiles, size_t mask, const Path& dir) {
   const auto root = dir / "image", candidate = dir / "candidate",
              published = dir / "published";
   ensure(fs::create_directory(dir));
-  std::optional<File> file;
-  if (mask) {
-    ensure(required(f, mask) <= arena_limit);
-    file.emplace(candidate, true);
-  }
-  const auto schema = streams(mask, f.k);
-  Seal seal{};
-  std::optional<Sink> sink;
-  auto start = [&](size_t index) {
-    const auto& s = schema[index];
-    if (!s.active)
-      return;
-    if (s.rows)
-      sink.emplace(f, mask, s, *file);
-    else {
-      Data empty(file->handle.get(), s.name, 0, true);
-      seal[11 + index] = Hash{}.value;
-    }
-  };
-  auto end = [&](size_t index) {
-    if (sink) {
-      seal[11 + index] = sink->drain();
-      sink.reset();
-    }
-  };
+  Writer companion(f, mask, candidate, exact_limit(f, mask, dir));
+  auto& sink = companion.sink;
   produced = 0;
   auto advance = [&](size_t t, Kind kind) {
     Message msg{c, c.generation, 0, t, 0, 0, kind};
@@ -1136,10 +1315,10 @@ void run(Case& f, Tiles& tiles, size_t mask, const Path& dir) {
   };
   for (auto t : order)
     advance(t, Kind::Prepare);
-  start(0);
+  companion.start(0);
   for (auto t : order)
     advance(t, Kind::Centers);
-  end(0);
+  companion.end(0);
   ensure(produced == 330);
   for (auto kind : {Kind::Publish, Kind::Render})
     for (auto t : order)
@@ -1153,7 +1332,7 @@ void run(Case& f, Tiles& tiles, size_t mask, const Path& dir) {
     selection.accept(sum, 6);
   }
   size_t positive = 0;
-  start(1);
+  companion.start(1);
   for (auto t : order) {
     auto& tile = tiles[t];
     ensure(tile.live->records.empty() &&
@@ -1162,7 +1341,8 @@ void run(Case& f, Tiles& tiles, size_t mask, const Path& dir) {
       for (size_t q = 8 * p; q < 8 * p + 8; ++q)
         f.expected[q] = tile.live->selected(q);
     auto audit = [&](size_t q, const Score& score) {
-      ensure(f.eligible.at(q) && f.owners.sample_owner(q) == t);
+      ensure(f.eligible.at(q) && f.owners.sample_owner(q) == t &&
+             score.influence > 0. && f.digits[q] == Priority{});
       ++positive;
       f.digits[q] = independent_priority(score, q);
       if (sink) {
@@ -1181,7 +1361,7 @@ void run(Case& f, Tiles& tiles, size_t mask, const Path& dir) {
     }
     capture::final_scores(tile, t, c.generation, std::ref(audit));
   }
-  end(1);
+  companion.end(1);
   ensure(positive == 2312);
   std::array<size_t, 2312> ranked{};
   size_t n = 0;
@@ -1192,10 +1372,10 @@ void run(Case& f, Tiles& tiles, size_t mask, const Path& dir) {
             [&](auto a, auto b) { return f.digits[a] < f.digits[b]; });
   for (size_t j = 0; j < ranked.size(); ++j)
     ensure(f.expected[ranked[j]] == (j < f.k));
-  start(2);
+  companion.start(2);
   for (auto t : order)
     collect_mask(c, advance(t, Kind::Rays), f.choices);
-  end(2);
+  companion.end(2);
   ensure(produced == 330 + f.k);
   auto plan = image_plan(c, f.choices);
   image::begin(root, plan);
@@ -1218,17 +1398,14 @@ void run(Case& f, Tiles& tiles, size_t mask, const Path& dir) {
   }
   const auto receipt = writer.finish();
   image::publish(root, plan, {receipt});
-  const auto proof = verify_image(f, root);
+  const auto proof = companion.finish(root, published);
+  CHECK(lookup(f, mask, published, root) ==
+        (mask ? Status::Verified : Status::Unrequested));
   if (mask) {
-    const auto values = header(f, mask, proof);
-    std::copy_n(values.begin(), 11, seal.begin());
-    Data(file->handle.get(), "Seal", seal.size(), true, H5T_STD_U64LE)
-        .transfer(true, 0, seal.size(), seal.data(), H5T_NATIVE_UINT64);
-    file->handle.close();
-    publish_private(f, mask, candidate, root, published);
-    verify(f, mask, published, root);
-  } else
-    ensure(!fs::exists(candidate) && !fs::exists(published));
+    CHECK(lookup(f, mask, dir / "absent", root) == Status::Incomplete);
+    CHECK_THROWS_AS(verify(f, mask, published, root, companion.limit - 1),
+                    std::runtime_error);
+  }
   std::printf(
       "TYPED frame=%lu decision=%lu mask=%zu K=%zu calls=%zu pixels=%lu "
       "manifest=%lu disk=%zu\n",
@@ -1254,6 +1431,34 @@ void negative(Case& f, const Path& dir) {
                     std::runtime_error);
     CHECK_FALSE(fs::exists(dest));
   }
+  // Replace the first purchased q by an earlier eligible, unpurchased
+  // key. Preserve sorted order, cardinality and the stream checksum.
+  const auto substituted = dir / "substitution";
+  ensure(fs::copy_file(path, substituted));
+  {
+    Handle file(H5Fopen(substituted.c_str(), H5F_ACC_RDWR, H5P_DEFAULT),
+                H5Fclose);
+    Data data(file.get(), "Direct", retention::multiply(f.k, 152), false);
+    std::array<Byte, 152> row{};
+    data.transfer(false, 0, row.size(), row.data());
+    const auto first = get(row.data() + 8);
+    size_t replacement = 0;
+    while (replacement < first && !f.eligible.at(replacement))
+      ++replacement;
+    ensure(replacement < first && !f.expected.at(replacement));
+    put(row.data() + 8, replacement);
+    data.transfer(true, 0, row.size(), row.data());
+    Hash sum{};
+    for (size_t j = 0; j < f.k; ++j) {
+      data.transfer(false, j * row.size(), row.size(), row.data());
+      sum.append(row.data(), row.size());
+    }
+    Data(file.get(), "Seal", 14, false, H5T_STD_U64LE)
+        .transfer(true, 13, 1, &sum.value, H5T_NATIVE_UINT64);
+  }
+  CHECK_THROWS_AS(publish_private(f, 7, substituted, root, dest),
+                  std::runtime_error);
+  CHECK_FALSE(fs::exists(dest));
   const auto incompatible = dir / "old-version";
   ensure(fs::copy_file(path, incompatible));
   {
@@ -1269,6 +1474,12 @@ void negative(Case& f, const Path& dir) {
   verify(f, 7, path, root);
 }
 void failures(Case& f) {
+  CHECK_THROWS_AS(required(f, 8), std::runtime_error);
+  CHECK_THROWS_AS(required(f, 0), std::runtime_error);
+  CHECK_THROWS_AS(
+      capture::layout(Phase::Centers, 7, std::numeric_limits<size_t>::max(), 1,
+                      2, 2, 8, 8),
+      std::overflow_error);
   const auto plan = FramePlan::read(f.config);
   const OwnerMask::Layout sphere(4, 2, 2);
   OwnerMask spherical(sphere, 1, {0, 0, 0, 0});
@@ -1284,7 +1495,7 @@ void failures(Case& f) {
     CHECK(r.fields.empty());
   }
   auto s = sample(plan, 0);
-  const auto stream = streams(7, f.k)[0];
+  const auto stream = schema(f, 7)[0];
   Stage stage(stream, layout(f, stream, 7), arena_limit, token(f, 7));
   auto& credits = *stage.credits;
   auto grant = credits.acquire(0, 1).value();
@@ -1364,6 +1575,257 @@ void failures(Case& f) {
   CHECK_THROWS_AS(target.check(Phase::Centers), std::invalid_argument);
   CHECK(!credits.outstanding());
 }
+// Optional sealed test input. Read only the typed witness and score records.
+// No launch or renderer provider is involved in this adapter.
+Config clip_config() {
+  PhysicalFrame f{};
+  f.width = f.height = 1;
+  f.horizontal = 90.;
+  f.eligible = 8;
+  f.event.position = {10., 0., 0.};
+  orient(f, {20., 0., 0.}, {0., 0., 1.}, {});
+  Config c{1, 1,   1, f.decision(1), 9711, 1, 113,
+           0, 512, 0, 2147483648UL,  6,    1, 0};
+  ensure(c.frame == 7472744181132831228ULL);
+  c.policy = StencilPolicy::Regenerate;
+  c.direct = {DirectBudget::Kind::Fraction, 1, 8};
+  auto& s = c.snapshot;
+  s.frame = std::make_shared<PhysicalFrame>(f);
+  s.operation = Operation::Render;
+  s.compact = s.quiet = true;
+  s.image = ImageOptions{"images", "demo", "front", "preview", frame, 1};
+  s.retention = RetentionPlan::bind(*s.image, s.operation, c.frame, 0);
+  return c;
+}
+struct WitnessReader {
+  std::ifstream input;
+  explicit WitnessReader(const Path& path) : input(path) {
+    input.exceptions(std::ios::failbit | std::ios::badbit);
+  }
+  void tag(const char* name) {
+    std::string text;
+    input.width(32);
+    input >> text;
+    ensure(text == name);
+  }
+  Word word() {
+    Word value{};
+    input >> value;
+    return value;
+  }
+  double number() {
+    const auto value = std::bit_cast<double>(word());
+    ensure(std::isfinite(value));
+    return value;
+  }
+  void numbers(auto& values) {
+    for (auto& value : values)
+      value = number();
+  }
+  rt::EventSample read(size_t key, bool center) {
+    tag("sample");
+    ensure(word() == frame && word() == key);
+    rt::EventSample sample{};
+    auto& m = sample.members.emplace_back();
+    auto& r = m.result;
+    sample.reason = center ? Reason::Valid : Reason::NotRequested;
+    r.stop = Stop::Source;
+    r.visibility = rt::SourceVisibility::Reached;
+    r.evidence = rt::SourceEvidence::Crossing;
+    m.attempts = 1;
+    ensure(word() == Word(sample.reason) && word() == Word(r.stop) &&
+           word() == Word(r.visibility) && word() == Word(r.evidence) &&
+           word() == m.attempts);
+    for (auto* point : {&r.event, &r.safe}) {
+      tag("present");
+      auto& p = point->emplace();
+      p.epoch = number();
+      numbers(p.state);
+    }
+    if (center) {
+      for (auto& column : sample.sphere_columns.emplace()) {
+        tag("column");
+        numbers(column);
+      }
+    } else
+      tag("unavailable");
+    // Compact sky and axes only satisfy the existing commit validation.
+    tag("compact");
+    ensure(word() == (center ? key : key + 1) && word() == 0 && word() == 0);
+    numbers(m.sky.emplace());
+    if (center) {
+      numbers(sample.screen.direction);
+      for (auto& axis : sample.screen.tangents)
+        numbers(axis);
+      for (auto& axis : sample.jacobian.emplace())
+        numbers(axis);
+      ensure(word() == 0);
+    }
+    return sample;
+  }
+};
+struct Clip final : Observation {
+  std::array<rt::EventSample, 2> samples{};
+  std::array<Score, 8> scores{};
+  Word observation = 0;
+  explicit Clip(const Path& path) : Observation(clip_config(), 5) {
+    WitnessReader in(path);
+    in.tag("witness_bytes");
+    ensure(in.word() > 0);
+    samples[0] = in.read(0, true);
+    std::array<Priority, 8> ranking{};
+    Byte bits = 0;
+    for (size_t q = 0; q < scores.size(); ++q) {
+      in.tag("score");
+      ensure(in.word() == q && eligible.at(q));
+      const auto chosen = in.word();
+      ensure(chosen <= 1 && in.word() == 0 && in.word() == 1);
+      expected[q] = chosen == 1;
+      bits |= static_cast<Byte>(chosen << q);
+      auto& s = scores[q];
+      s.mixing = in.number();
+      s.sigma = in.number();
+      s.influence = in.number();
+      ensure(s.influence > 0. && *s.sigma > 0.);
+      ranking[q] = independent_priority(s, q);
+    }
+    ensure(bits == 0x80 && std::min_element(ranking.begin(), ranking.end()) ==
+                               ranking.begin() + 7);
+    choices.push_back(bits);
+    samples[1] = in.read(7, false);
+    in.tag("image");
+    observation = in.word();
+    content = in.word();
+    ensure(in.word() == 7);
+    in.tag("replay");
+  }
+  void fields(const Byte* row, size_t mask, Phase phase,
+              size_t key) const override {
+    ensure(mask == 7);
+    if (phase == Phase::Priorities) {
+      auto bytes = independent_priority(scores.at(key), key);
+      ensure(std::equal(bytes.begin(), bytes.end(), row));
+      for (size_t i = 25; i < 32; ++i)
+        ensure(row[i] == 0);
+      return;
+    }
+    const bool center = phase == Phase::Centers;
+    const auto& s = samples[center ? 0 : 1];
+    auto same = [&](double x) {
+      ensure(get(row) == std::bit_cast<Word>(x));
+      row += 8;
+    };
+    if (center) {
+      for (const auto& column : s.sphere_columns.value())
+        for (double x : column)
+          same(x);
+      ensure(get(row) == 1);
+      row += 8;
+    }
+    const auto& r = s.members.front().result;
+    for (const auto* p : {&r.event.value(), &r.safe.value()}) {
+      same(p->epoch);
+      for (double x : p->state)
+        same(x);
+    }
+    ensure(get(row) == 3);
+  }
+};
+
+void clip_negatives(const Clip& f, const Path& dir, const Path& root) {
+  const auto published = dir / "published", dest = dir / "refused";
+  const auto proof = verify_image(f, root);
+  for (const std::string cause : {"q6", "stale", "duplicate", "missing",
+                                  "status", "truncated", "identity"}) {
+    const auto path = dir / cause;
+    ensure(fs::copy_file(published, path));
+    {
+      Handle file(H5Fopen(path.c_str(), H5F_ACC_RDWR, H5P_DEFAULT), H5Fclose);
+      if (cause == "missing" || cause == "truncated") {
+        ensure(H5Ldelete(file.get(), "Direct", H5P_DEFAULT) >= 0);
+        if (cause == "truncated") {
+          Data short_row(file.get(), "Direct", 151, true);
+        }
+      } else if (cause == "identity") {
+        Word wrong = proof[0] ^ 1;
+        Data(file.get(), "Seal", 14, false, H5T_STD_U64LE)
+            .transfer(true, 8, 1, &wrong, H5T_NATIVE_UINT64);
+      } else {
+        // Recompute the digest to test semantic validation even on a consistent
+        // file.
+        const bool duplicate = cause == "duplicate";
+        const size_t n = duplicate ? 384 : 152;
+        Data data(file.get(), duplicate ? "Priorities" : "Direct", n, false);
+        std::array<Byte, 384> buf{};
+        data.transfer(false, 0, n, buf.data());
+        if (duplicate)
+          std::copy_n(buf.data(), 48, buf.data() + 48);
+        else if (cause == "stale")
+          put(buf.data(), frame - 1);
+        else if (cause == "q6")
+          put(buf.data() + 8, 6);
+        else
+          put(buf.data() + 144, 0xff03);
+        data.transfer(true, 0, n, buf.data());
+        Hash digest{};
+        digest.append(buf.data(), n);
+        Data(file.get(), "Seal", 14, false, H5T_STD_U64LE)
+            .transfer(true, duplicate ? 12 : 13, 1, &digest.value,
+                      H5T_NATIVE_UINT64);
+      }
+    }
+    CHECK_THROWS_AS(publish_private(f, 7, path, root, dest),
+                    std::runtime_error);
+    CHECK_FALSE(fs::exists(dest));
+  }
+  CHECK_THROWS_AS(publish_private(f, 7, dir / "candidate", root, published),
+                  fs::filesystem_error);
+  CHECK(verify_image(f, root) == proof);
+  verify(f, 7, published, root);
+}
+void archive(const Path& input, const Path& dir) {
+  rt::EventDispatch denied(false);
+  denied.start = -1.;
+  const Clip f(input / "witness");
+  const auto root = input / "image";
+  ensure(fs::create_directory(dir));
+  ensure(verify_image(f, root)[0] == f.observation);
+  verify(f, 7, input / "published", root);
+  CHECK_THROWS_AS(verify(f, 7, input / "published", root, required(f, 7) - 1),
+                  std::runtime_error);
+  Writer writer(f, 7, dir / "candidate", exact_limit(f, 7, dir));
+  for (size_t stage = 0; stage < 3; ++stage) {
+    writer.start(stage);
+    auto& sink = writer.sink.value();
+    for (size_t key = 0; key < domain(f, sink.stream.phase); ++key) {
+      if (!wanted(f, sink.stream.phase, key))
+        continue;
+      auto out = sink.reserve(0);
+      if (stage == 1)
+        out.copy_priority(key, f.scores.at(key));
+      else {
+        Record record{};
+        record.begin();
+        capture::commit(record, f.samples.at(stage / 2), key, stage == 0, false,
+                        &out);
+      }
+      sink.handoff(out);
+    }
+    writer.end(stage);
+  }
+  writer.finish(root, dir / "published");
+  clip_negatives(f, dir, root);
+  verify(f, 7, input / "published", root);
+  CHECK((denied.start == -1. && denied.end == 0.));
+  size_t bytes = 0;
+  for (const auto& s : schema(f, 7))
+    bytes += s.rows * s.stride;
+  CHECK(bytes == 808);
+  std::printf("ARCHIVE C=1 N=8 K=1 q=7 bytes=%zu original=%zu written=%zu\n",
+              bytes, size_t(fs::file_size(input / "published")),
+              size_t(fs::file_size(dir / "published")));
+}
+
 SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.OwnerCapture",
                   "[Unit][Parallel]") {
   const auto dir =
@@ -1378,6 +1840,8 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.OwnerCapture",
       "sample=%zu\n",
       sizeof(Target), sizeof(Sink), sizeof(Case), sizeof(TileState),
       sizeof(Record), sizeof(rt::EventSample));
+  if (const char* path = std::getenv("SPECTRE_TEST_COMPANION_ARCHIVE"))
+    archive(path, dir / "clip");
   Case first(0, 231);
   failures(first);
   run(first, tiles, 0, dir / "off");
