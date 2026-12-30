@@ -23,6 +23,7 @@ namespace screen_tiles::capture {
 class PriorityLane {
  public:
   static constexpr size_t slots = 2, chunk = 3, header = 64, stride = 48;
+  static constexpr uint8_t member = 0x80;
   using Packet = std::array<uint8_t, header + chunk * stride>;
   enum class Return : unsigned {
     Done = 1,
@@ -50,12 +51,15 @@ class PriorityLane {
 
   PriorityLane(std::span<uint8_t> coverage, size_t capacity, uint64_t frame,
                uint64_t binding, uint64_t generation, uint64_t attempt,
-               std::span<const uint8_t> owners = {})
+               std::span<const uint8_t> owners = {},
+               std::optional<size_t> sealed_count = {})
       : coverage_(coverage),
         owners_(owners),
         frame_(frame),
         binding_(binding),
-        expected_(coverage.size()) {
+        expected_(sealed_count.value_or(coverage.size())),
+        marker_(sealed_count ? member : 0) {
+    check(!sealed_count || (owners.empty() && expected_ <= coverage.size()));
     // Optional immutable map, disjoint from coverage, alive through drain.
     // Zero denotes a hole. All other entries encode one plus the owner.
     if (!owners.empty()) {
@@ -81,7 +85,7 @@ class PriorityLane {
     generation_ = generation;
     attempt_ = attempt;
     covered_ = 0;
-    std::fill(coverage_.begin(), coverage_.end(), 0);
+    clear_progress();
   }
 
   std::optional<Grant> reserve(size_t owner, size_t count) {
@@ -100,7 +104,7 @@ class PriorityLane {
             (owners_.empty() ||
              (g.header.owner < 255 &&
               owners_[row.address.key] == g.header.owner + 1)) &&
-            coverage_[row.address.key] == 0 && valid(row));
+            coverage_[row.address.key] == marker_ && valid(row));
       for (size_t j = 0; j < i; ++j)
         check(rows[j].address.key != row.address.key);
     }
@@ -124,7 +128,7 @@ class PriorityLane {
     put(body, 56, digest(body.subspan(header)));
     credits_->submit(g);
     for (const auto& row : rows)
-      coverage_[row.address.key] = 1;
+      coverage_[row.address.key] |= 1;
     cell.pending = all_returns;
   }
 
@@ -171,11 +175,11 @@ class PriorityLane {
     auto& cell = active(g);
     const auto flag = bit(evidence);
     check(std::has_single_bit(flag) && (cell.pending & flag) &&
-          (cell.received || evidence == Return::Done ||
-           evidence == Return::Producer));
+          (cell.received || (marker_ && cancelled()) ||
+           evidence == Return::Done || evidence == Return::Producer));
     if (evidence == Return::Ack && !cancelled()) {
       for (size_t i = 0; i < g.header.count; ++i)
-        coverage_[cell.source[i].address.key] = 2;
+        coverage_[cell.source[i].address.key] = marker_ | 2;
       covered_ += g.header.count;
     }
     cell.pending &= ~flag;
@@ -187,7 +191,7 @@ class PriorityLane {
   void cancel() {
     credits_->cancel();
     covered_ = 0;
-    std::fill(coverage_.begin(), coverage_.end(), 0);
+    clear_progress();
   }
   bool cancelled() const { return credits_->cancelled(); }
   bool submitted(const Grant& g) const { return credits_->submitted(g); }
@@ -212,6 +216,16 @@ class PriorityLane {
   }
 
  private:
+  // In the sealed mode only progress bits belong to the lane. Cancellation
+  // still requires negative completion and every physical handback.
+  void clear_progress() {
+    if (marker_ == 0) {
+      std::fill(coverage_.begin(), coverage_.end(), 0);
+      return;
+    }
+    for (auto& b : coverage_)
+      b &= marker_;
+  }
   struct alignas(64) Cell {
     std::array<PriorityRow, chunk> source{};
     unsigned pending = 0;
@@ -271,6 +285,7 @@ class PriorityLane {
   std::span<const uint8_t> owners_;
   uint64_t frame_, binding_, generation_ = 0, attempt_ = 0;
   size_t expected_, covered_ = 0;
+  uint8_t marker_;
   std::array<Credits::Slot, slots> table_{};
   std::array<Cell, slots> cells_{};
   std::optional<Credits> credits_;

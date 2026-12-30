@@ -13,6 +13,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 #include "InjectedOwners.hpp"
@@ -20,9 +21,206 @@
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Capture.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/LiveFrame.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/OwnerPriorities.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/PriorityDiscovery.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/PriorityLane.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Radix.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenProtocol.hpp"
+
+namespace screen_tiles::capture {
+// Test-only fault injection. No alternate production source of membership.
+struct DiscoveryTest {
+  using Arena = PriorityDiscovery<2640, 6>;
+  static void malformed(const Config& c, std::span<const TileState> tiles) {
+    for (size_t fault = 0; fault < 10; ++fault) {
+      auto arena = Arena::create(Arena::required(2640, 6), c);
+      arena->begin(1, 1);
+      const auto a = arena->produce(tiles).value();
+      const auto b = arena->produce(tiles).value();
+      const auto prior = arena->deliver(a);
+      using R = PriorityLane::Return;
+      for (auto r : {R::Done, R::Ack, R::Producer, R::Service, R::Data})
+        arena->confirm(a, r);
+      auto& lane = arena->active();
+      PriorityLane::Packet packet{};
+      auto wire = arena->body(b);
+      std::copy(wire.begin(), wire.end(), packet.begin());
+      auto* last = packet.data() + 160;
+      auto put = [](uint8_t* out, uint64_t value) {
+        for (size_t j = 0; j < 8; ++j)
+          out[j] = static_cast<uint8_t>(value >> (8 * j));
+      };
+      size_t extent = packet.size();
+      switch (fault) {
+        case 0:
+          std::copy_n(packet.data() + 64, 48, last);
+          break;
+        case 1:
+          std::copy_n(prior.bytes.data() + 64, 48, last);
+          break;
+        case 2:
+        case 3: {
+          size_t q = 0;
+          while (q < 2640 &&
+                 (fault == 2 ? !arena->eligible(q) ||
+                                   arena->s_.layout.sample_owner(q) == 0
+                             : arena->eligible(q) ||
+                                   arena->s_.layout.sample_owner(q) != 0))
+            ++q;
+          REQUIRE(q < 2640);
+          put(last + 8, q);
+          for (size_t j = 0; j < 8; ++j)
+            last[40 - j] = static_cast<uint8_t>(q >> (8 * j));
+          break;
+        }
+        case 4:
+          extent -= 48;
+          put(packet.data() + 48, 2);
+          break;
+        case 5:
+          REQUIRE_FALSE(tiles[0].live->selected(5));
+          last[24] ^= 1;
+          break;
+        case 6:
+          last[47] = 1;
+          break;
+        case 7:
+          packet[16] ^= 1;
+          break;
+        case 8:
+          packet[8] ^= 1;
+          break;
+        case 9:
+          break;
+        default:
+          throw std::logic_error("Unknown discovery fault");
+      }
+      auto echo = std::span{packet}.first(extent);
+      put(packet.data() + 56, PriorityLane::digest(echo.subspan(64)));
+      if (fault == 9)
+        packet[56] ^= 1;
+      // Observe rejection before the scheduler intentionally revokes coverage.
+      const auto before = arena->coverage_;
+      CHECK_THROWS_AS(lane.receive(b, echo), std::invalid_argument);
+      CHECK(before == arena->coverage_);
+      CHECK(lane.pending(b.slot) == 63);
+      CHECK(lane.covered() == 3);
+      CHECK_THROWS_AS(lane.confirm(b, R::Ack), std::invalid_argument);
+      CHECK_THROWS_AS(arena->receive(b, echo), std::invalid_argument);
+      CHECK(lane.cancelled());
+      CHECK_FALSE(arena->success());
+      CHECK(lane.covered() == 0);
+      for (size_t q = 0; q < before.size(); ++q)
+        Arena::require(arena->coverage_[q] ==
+                       (before[q] & PriorityLane::member));
+      CHECK_THROWS_AS(arena->close(), std::invalid_argument);
+      for (auto r : {R::Done, R::Producer, R::Data, R::Ack, R::Control})
+        arena->confirm(b, r);
+      arena->confirm(a, R::Control);
+      CHECK_THROWS_AS(arena->close(), std::invalid_argument);
+      arena->confirm(b, R::Service);
+      arena->close();
+      arena->begin(1, 2);
+      for (size_t q = 0; q < before.size(); ++q)
+        Arena::require(arena->coverage_[q] ==
+                       (before[q] & PriorityLane::member));
+      arena->cancel();
+      arena->close();
+    }
+  }
+
+  static void producer_faults() {
+    using A = PriorityDiscovery<8, 1>;
+    for (size_t fault = 0; fault < 4; ++fault) {
+      A arena(OwnerMask::Layout(1, 1, 1), 1, 2, 1, 1);
+      for (size_t i = 0; i < 6; ++i)
+        arena.coverage_[i] = PriorityLane::member;
+      arena.seal(6);
+      arena.begin(1, 1);
+      const auto read = [fault](size_t,
+                                size_t& pos) -> std::optional<PriorityRow> {
+        auto q = pos++;
+        if (q == 5) {
+          if (fault == 0)
+            return {};
+          // Duplicate in packet, duplicate of earlier packet, hole.
+          q = fault == 1 ? 4 : fault == 2 ? 2 : 6;
+        }
+        return PriorityRow{{1, q}, priority(Score{true, 1., 1.}, q)};
+      };
+      const auto g = arena.pull(read).value();
+      arena.deliver(g);
+      CHECK_THROWS_AS(arena.pull(read), std::invalid_argument);
+      CHECK(arena.owner(0).issued == 3);
+      CHECK(arena.active().cancelled());
+      CHECK_FALSE(arena.success());
+      CHECK_THROWS_AS(arena.close(), std::invalid_argument);
+      using R = PriorityLane::Return;
+      for (auto r :
+           {R::Done, R::Ack, R::Producer, R::Service, R::Data, R::Control})
+        arena.confirm(g, r);
+      arena.close();
+    }
+  }
+
+  template <size_t N>
+  static void wide() {
+    using A = PriorityDiscovery<8 * N, N>;
+    using R = PriorityLane::Return;
+    static_assert(sizeof(typename A::Owner) == 32);
+    REQUIRE(A::required(8 * N, N) == sizeof(A) + A::external);
+    for (bool holes : {true, false}) {
+      A arena(OwnerMask::Layout(N, 1, 1), 1, 2, 1, 1);
+      const size_t first = 8 * (N - 1);
+      if (!holes)
+        for (size_t q = first; q < 8 * N; ++q)
+          arena.coverage_[q] = PriorityLane::member;
+      arena.seal(holes ? 0 : 8);
+      arena.begin(1, 1);
+      const auto read = [&](size_t owner,
+                            size_t& pos) -> std::optional<PriorityRow> {
+        if (pos == 8 || holes || owner != N - 1) {
+          pos = 8;
+          return {};
+        }
+        auto q = first + pos++;
+        return PriorityRow{{1, q}, priority(Score{true, 1., 1.}, q)};
+      };
+      CHECK_THROWS_AS(arena.terminal(1, 1, 1), std::invalid_argument);
+      CHECK_THROWS_AS(arena.terminal(0, 1, 2), std::invalid_argument);
+      for (size_t i = 0; !holes && i < 3; ++i) {
+        auto g = arena.pull(read).value();
+        A::require(g.header.owner == N - 1 && g.header.serial == i + 1);
+        arena.deliver(g);
+        for (auto r :
+             {R::Ack, R::Service, R::Done, R::Producer, R::Data, R::Control})
+          arena.confirm(g, r);
+      }
+      // Even full coverage lacks the final exhaustion terminal.
+      CHECK_FALSE(arena.success());
+      CHECK_THROWS_AS(arena.close(), std::invalid_argument);
+      CHECK_FALSE(arena.pull(read));
+      CHECK_THROWS_AS(arena.terminal(N - 1, 1, 1), std::invalid_argument);
+      CHECK(arena.success());
+      arena.close();
+      for (size_t i = 0; i < N; ++i)
+        A::require(arena.owner(i).terminal);
+      CHECK(arena.visits().local == 8 * N);
+      CHECK(arena.visits().audit == 8 * N);
+    }
+    std::array<uint8_t, 8> plan{};
+    using Old = OwnerPriorities<8>;
+    if constexpr (N > 255) {
+      CHECK_THROWS_AS(Old::create(sizeof(Old), 1, 2, N, plan),
+                      std::invalid_argument);
+    } else {
+      plan[0] = 255;
+      CHECK(Old::create(sizeof(Old), 1, 2, N, plan) != nullptr);
+    }
+    std::printf("WIDE owner=%zu count=%zu roster=%zu arena=%zu\n", N - 1, N,
+                sizeof(typename A::Owner), sizeof(A));
+  }
+};
+}  // namespace screen_tiles::capture
 
 namespace {
 using namespace screen_tiles;
@@ -237,6 +435,7 @@ void sparse_keys() {
   CHECK(empty.covered() == 0);
 }
 
+template <bool Discover = false>
 void owner_stream() {
   std::array<TileState, 6> tiles{};
   const auto c = screen_tiles::test::inject_margin(tiles);
@@ -248,7 +447,8 @@ void owner_stream() {
       RetentionPlan::bind(*c.snapshot.image, c.snapshot.operation, c.frame,
                           retention::Refinement)
           .binding();
-  using Arena = cap::OwnerPriorities<2640>;
+  using Legacy = cap::OwnerPriorities<2640>;
+  using Arena = std::conditional_t<Discover, cap::DiscoveryTest::Arena, Legacy>;
   std::array<uint8_t, 2640> plan{};
   std::array<size_t, 6> counts{};
   for (size_t pixel = 0; pixel < 198; ++pixel)
@@ -261,32 +461,58 @@ void owner_stream() {
       ++counts.at(owner - 1);
   constexpr std::array<size_t, 6> expected{568, 475, 363, 367, 307, 232};
   REQUIRE(counts == expected);
-  const auto bytes = Arena::required(plan.size());
-  REQUIRE(bytes == 16832);
-  CHECK_THROWS_AS(Arena::required(std::numeric_limits<size_t>::max()),
-                  std::overflow_error);
-  CHECK_THROWS_AS(Arena::create(bytes - 1, frame_id, binding, 6, plan),
-                  std::invalid_argument);
-  CHECK_THROWS_AS(Arena::create(11520, frame_id, binding, 6, plan),
-                  std::invalid_argument);
-  // Same cardinality, different partition. No row may escape on mismatch.
-  auto wrong = plan;
-  std::swap(wrong[0], wrong[56]);
-  REQUIRE(wrong[0] != plan[0]);
-  auto bad = Arena::create(bytes, frame_id, binding, 6, wrong);
-  bad->begin(1, 1);
-  CHECK_THROWS_AS(bad->produce(tiles), std::invalid_argument);
-  CHECK_FALSE(bad->success());
-  bad->close();
-  bad.reset();
-  // A missing owner must be checked even when it requests no packets.
-  wrong.fill(0);
-  bad = Arena::create(bytes, frame_id, binding, 6, wrong);
-  bad->begin(1, 1);
-  CHECK_FALSE(bad->success());
-  CHECK_THROWS_AS(bad->produce(tiles), std::invalid_argument);
-  bad->close();
-  bad.reset();
+  std::unique_ptr<Arena> arena;
+  if constexpr (Discover) {
+    const auto bytes = Arena::required(2640, 6);
+    REQUIRE(bytes == sizeof(Arena) + Arena::external);
+    CHECK(bytes == 14336);
+    std::printf("BUDGET charged=%zu external=%zu layout=%zu optionalRow=%zu\n",
+                bytes, Arena::external, sizeof(OwnerMask::Layout),
+                sizeof(std::optional<cap::PriorityRow>));
+    CHECK_THROWS_AS(Arena::create(bytes - 1, c), std::invalid_argument);
+    CHECK_THROWS_AS(Arena::required(2640, std::numeric_limits<size_t>::max()),
+                    std::overflow_error);
+    CHECK_THROWS_AS(Arena::required(std::numeric_limits<size_t>::max(), 6),
+                    std::overflow_error);
+    arena = Arena::create(bytes, c);
+    for (size_t q = 0; q < plan.size(); ++q) {
+      require_valid(arena->eligible(q) == bool(plan[q]));
+      if (std::getenv("SPECTRE_TEST_PRIORITY_TRACE") != nullptr)
+        std::printf("MEMBER %zu %zu %d\n", q, layout.sample_owner(q),
+                    int(arena->eligible(q)));
+    }
+    for (size_t i = 0; i < counts.size(); ++i)
+      CHECK(arena->owner(i).expected == expected[i]);
+    CHECK_THROWS_AS(arena->begin(2, 1), std::invalid_argument);
+  } else {
+    const auto bytes = Arena::required(plan.size());
+    REQUIRE(bytes == 16832);
+    CHECK_THROWS_AS(Arena::required(std::numeric_limits<size_t>::max()),
+                    std::overflow_error);
+    CHECK_THROWS_AS(Arena::create(bytes - 1, frame_id, binding, 6, plan),
+                    std::invalid_argument);
+    CHECK_THROWS_AS(Arena::create(11520, frame_id, binding, 6, plan),
+                    std::invalid_argument);
+    // Same cardinality, different partition. No row may escape on mismatch.
+    auto wrong = plan;
+    std::swap(wrong[0], wrong[56]);
+    REQUIRE(wrong[0] != plan[0]);
+    auto bad = Arena::create(bytes, frame_id, binding, 6, wrong);
+    bad->begin(1, 1);
+    CHECK_THROWS_AS(bad->produce(tiles), std::invalid_argument);
+    CHECK_FALSE(bad->success());
+    bad->close();
+    bad.reset();
+    // A missing owner must be checked even when it requests no packets.
+    wrong.fill(0);
+    bad = Arena::create(bytes, frame_id, binding, 6, wrong);
+    bad->begin(1, 1);
+    CHECK_FALSE(bad->success());
+    CHECK_THROWS_AS(bad->produce(tiles), std::invalid_argument);
+    bad->close();
+    bad.reset();
+    arena = Arena::create(bytes, frame_id, binding, 6, plan);
+  }
   size_t cursor = 0;
   CHECK_THROWS_AS(
       cap::next_priority(tiles[0], 0, 1, 1, frame_id, binding + 1, cursor),
@@ -300,7 +526,7 @@ void owner_stream() {
   CHECK_THROWS_AS(
       cap::next_priority(tiles[0], 0, 2, 1, frame_id, binding, cursor),
       std::invalid_argument);
-  auto arena = Arena::create(bytes, frame_id, binding, 6, plan);
+
   const auto compete = [&] { arena->with_scratch(Phase::Direct, [](auto) {}); };
   arena->begin(1, 1);
   CHECK_THROWS_AS(compete(), std::invalid_argument);
@@ -376,7 +602,9 @@ void owner_stream() {
   CHECK_FALSE(arena->produce(tiles));
   CHECK_THROWS_AS(arena->begin(1, 2), std::invalid_argument);
   arena->confirm(b, Evidence::Producer);
+  size_t serial = 2, denied = 0;
   while (auto g = arena->produce(tiles)) {
+    require_valid(g->header.serial == ++serial);
     require_valid(g->slot == b.slot && arena->live_bytes() <= 416);
     if (g->header.count == 1)
       require_valid(arena->live_bytes() == 320);
@@ -385,7 +613,14 @@ void owner_stream() {
       // A still owns its data. This packet has Ack and Done but retains
       // control. Admitting the next one-row tail would account for 528 B.
       CHECK(arena->live_bytes() + 112 == 528);
-      CHECK_FALSE(arena->produce(tiles));
+      if constexpr (Discover) {
+        const auto saved = arena->cursor();
+        CHECK_FALSE(arena->produce(tiles));
+        CHECK(arena->cursor() == saved);
+        ++denied;
+      } else {
+        CHECK_FALSE(arena->produce(tiles));
+      }
     }
     arena->confirm(*g, Evidence::Control);
   }
@@ -425,6 +660,27 @@ void owner_stream() {
       sizeof(Arena), sizeof(Lane), Arena::working_bytes(), batches, tails,
       ranked.size());
   arena->close();
+  if constexpr (Discover) {
+    const auto& v = arena->visits();
+    CHECK(denied == 5);
+    CHECK(v.candidates == 39600);
+    CHECK(v.positive == 19930);
+    CHECK(v.census == 2640);
+    CHECK(v.local == 2640);
+    CHECK(v.checked == 2312);
+    CHECK(v.audit == 2640);
+    for (size_t i = 0; i < counts.size(); ++i) {
+      CHECK(arena->owner(i).terminal);
+      CHECK(arena->owner(i).issued == expected[i]);
+    }
+    std::printf(
+        "DISCOVERY candidates=%zu positive=%zu census=%zu local=%zu "
+        "checked=%zu audit=%zu denied=%zu roster=%zu delivery=%zu "
+        "packet=%zu grant=%zu align=%zu\n",
+        v.candidates, v.positive, v.census, v.local, v.checked, v.audit, denied,
+        sizeof(typename Arena::Owner), sizeof(typename Arena::Delivery),
+        sizeof(Lane::Packet), sizeof(Grant), alignof(Arena));
+  }
   arena->with_scratch(Phase::Centers, [&](auto scratch) {
     CHECK(scratch.size() == 144);
     CHECK_THROWS_AS(arena->begin(1, 2), std::invalid_argument);
@@ -822,6 +1078,18 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.Capture",
                   "[Unit][Parallel]") {
   using Return = cap::PriorityLane::Return;
   SECTION("Sparse priority membership") { sparse_keys(); }
+  SECTION("Independent owner discovery") { owner_stream<true>(); }
+  SECTION("Discovery rejection and drain") {
+    std::array<TileState, 6> tiles{};
+    const auto c = screen_tiles::test::inject_margin(tiles);
+    cap::DiscoveryTest::malformed(c, tiles);
+    cap::DiscoveryTest::producer_faults();
+  }
+  SECTION("Wide owner discovery") {
+    cap::DiscoveryTest::wide<255>();
+    cap::DiscoveryTest::wide<256>();
+    cap::DiscoveryTest::wide<257>();
+  }
   SECTION("Injected owner priorities") { owner_stream(); }
   SECTION("Transactional priority wire validation") {
     priority_transport(std::nullopt);
