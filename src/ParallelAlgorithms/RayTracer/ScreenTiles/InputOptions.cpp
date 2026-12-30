@@ -25,8 +25,8 @@
 #include "Options/Auto.hpp"
 #include "Options/ParseError.hpp"
 #include "ParallelAlgorithms/RayTracer/PerspectiveFilter.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/Admission.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ImageOutput.hpp"
-
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Retention.hpp"
 
 namespace screen_tiles::input {
@@ -817,11 +817,12 @@ Config resolve(const Parser<Fields>& parser, bool diagnostic, bool bytes) {
            "Estimated uncompressed bytes: image=114/pixel choices=1/center "
            "Beam=120/center Refinement=25/eligible Endpoints=136/(center or "
            "direct). "
-           "HDF5 overhead, summaries and diagnostic RAM unknown. "
+           "File overhead and companion writer RAM unknown. "
            "Only renderer memory enforced.\n";
   uint64_t total = 0;
   std::vector<ray_tracing::ObserverState> states;
   std::vector<Snapshot> frames;
+  c.upcoming.reserve(count - 1);
   for (size_t i = 0; i < count; ++i) {
     const auto& event = timeline.events[i];
     try {
@@ -849,12 +850,23 @@ Config resolve(const Parser<Fields>& parser, bool diagnostic, bool bytes) {
       c.frame = f.decision(k);
       OptionTags::validate_image_options(c);
       const auto mask = policy.resolve(event.frame.value);
+      s.retention = RetentionPlan::bind(id, s.operation, c.frame, mask);
       unmatched.erase(event.frame.value);
       const auto cost = retention::estimate(mask, f.width, f.height,
                                             f.centers(), f.keys(), k);
       total = retention::add(total, cost.total());
       const auto workers = s.planning_workers ? s.planning_workers : 1;
-      const auto admitted = c.validate(workers, true);
+      LaneStorage lane;
+      const auto admitted = c.validate(workers, true, 0, 0, &lane);
+      if (planning)
+        report << "Lane id=" << id.frame << " binding=" << s.retention.binding()
+               << " planBytes=" << lane.plans << " credits=" << lane.credits
+               << " scratch/flight centers=" << lane.centers.scratch << "/"
+               << lane.centers.flight
+               << " priorities=" << lane.priorities.scratch << "/"
+               << lane.priorities.flight
+               << " endpoints=" << lane.endpoints.scratch << "/"
+               << lane.endpoints.flight << " companion=unqualified\n";
       if (planning)
         report << "Retention id=" << event.frame.value << " mask=" << mask
                << " image=" << cost.image << " choices=" << cost.choices

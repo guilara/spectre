@@ -12,10 +12,59 @@
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/CompactImage.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/GroupedImage.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Radix.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/Retention.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenProtocol.hpp"
 #include "ParallelAlgorithms/RayTracer/SharedSampling.hpp"
 
 namespace screen_tiles {
+namespace {
+void admit_lane(StoragePlan& plan, const Snapshot& snapshot, size_t chunk,
+                size_t pending_slots) {
+  using retention::add;
+  using retention::multiply;
+  const auto& image = snapshot.image.value();
+  if (!snapshot.frame || !image.slots || image.slots > 64 || !snapshot.batch ||
+      snapshot.batch > 64)
+    throw std::invalid_argument("Invalid retention lane bounds");
+  auto& lane = plan.lane;
+  // Controller, active configuration, plan and transition copy. Each tile
+  // has settings and a LiveFrame. Allow 12 plan copies per active slot
+  // for commands, replies, serialization and queued completion descriptors.
+  lane.plans =
+      multiply(sizeof(RetentionPlan),
+               add(add(4, pending_slots),
+                   add(multiply(2, plan.tiles), multiply(12, plan.slots))));
+  const auto mask = snapshot.retention.mask();
+  lane.credits = mask ? std::min({plan.slots, image.slots, size_t{64}}) : 0;
+  // Proposed record: two uint64 keys, then payload padded to 8 bytes.
+  // One scratch batch per worker, four copies of a 64-byte header plus
+  // one packet per granted credit. Pressure probes carry no payload.
+  auto stage = [&](size_t& peak, LaneStorage::Buffers& buffers, size_t payload,
+                   size_t batch) {
+    peak = add(peak, lane.plans);
+    if (!payload)
+      return;
+    const auto stride = add(16, payload);
+    buffers.scratch = multiply(multiply(plan.slots, batch), stride);
+    buffers.flight =
+        multiply(multiply(4, lane.credits), add(64, multiply(chunk, stride)));
+    peak = add(peak, add(buffers.scratch, buffers.flight));
+  };
+  const size_t endpoints = mask & retention::Endpoints ? 136 : 0;
+  stage(plan.render, lane.centers,
+        (mask & retention::Beam ? 120 : 0) + endpoints, snapshot.batch);
+  stage(plan.selection, lane.priorities, mask & retention::Refinement ? 32 : 0,
+        chunk);
+  stage(plan.correction, lane.endpoints, plan.direct_limit ? endpoints : 0,
+        snapshot.batch);
+  // Existing image buffers can overlap the correction phase.
+  plan.correction = add(plan.correction,
+                        add(add(multiply(4, snapshot.frame->centers()),
+                                multiply(plan.tiles, 128)),
+                            add(multiply(image.slots, 4 * 131072), 8388608)));
+}
+}  // namespace
+
 size_t StoragePlan::required() const {
   return std::max({render, selection, correction});
 }
@@ -39,7 +88,8 @@ StoragePlan plan_storage(size_t width, size_t height, size_t side,
                          size_t workers, size_t reserved, StencilPolicy policy,
                          StorageModel model, size_t chunk, DirectBudget budget,
                          const PhysicalFrame* frame, bool compact,
-                         size_t region) {
+                         size_t region, const Snapshot* snapshot,
+                         size_t pending_slots) {
   // Check operands before arithmetic. With <= 2^26 cells and tiles,
   // <= 2^31 PEs and side <= 128 even 2^30 bytes per tile fits size_t.
   static_assert(std::numeric_limits<size_t>::digits >= 64);
@@ -133,6 +183,8 @@ StoragePlan plan_storage(size_t width, size_t height, size_t side,
     plan.selection += output.memory;
     plan.correction += output.memory;
   }
+  if (snapshot && snapshot->image)
+    admit_lane(plan, *snapshot, chunk, pending_slots);
   return plan;
 }
 }  // namespace screen_tiles

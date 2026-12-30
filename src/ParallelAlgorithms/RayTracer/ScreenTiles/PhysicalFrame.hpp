@@ -47,6 +47,21 @@ struct ImageOptions {
   bool operator==(const ImageOptions&) const = default;
   void pup(PUP::er& p);
 };
+/// Value carried by image snapshots only. No rule lists or execution tickets.
+class RetentionPlan {
+ public:
+  static RetentionPlan bind(const ImageOptions& image, Operation operation,
+                            uint64_t decision, uint64_t mask);
+  uint64_t mask() const { return descriptor_ & 0xff; }
+  uint64_t binding() const { return binding_; }
+  bool operator==(const RetentionPlan&) const = default;
+  void pup(PUP::er& p);
+
+ private:
+  // Version in bits 16..63, mandatory Image 1.0 in bit 8.
+  uint64_t descriptor_ = 0, frame_ = 0, decision_ = 0, binding_ = 0;
+};
+
 struct Snapshot {
   std::shared_ptr<const PhysicalFrame> frame{};
   Operation operation = Operation::Validate;
@@ -60,6 +75,8 @@ struct Snapshot {
   }
   size_t region = 0, attempt = 1, recover = 0;
   std::optional<ImageOptions> image{};
+  RetentionPlan retention{};
+  void check_retention(uint64_t decision) const;
   bool operator==(const Snapshot& other) const;
   void pup(PUP::er& p);
 };

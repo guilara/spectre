@@ -415,8 +415,10 @@ Config parse(const Options::Option& option) {
   }
   c.frame = f.decision(c.direct.limit(n));
   s.frame = std::make_shared<const PhysicalFrame>(f);
-  if (image)
+  if (image) {
     validate_image_options(c);
+    s.retention = RetentionPlan::bind(*image, s.operation, c.frame, 0);
+  }
   return c;
 }
 }  // namespace

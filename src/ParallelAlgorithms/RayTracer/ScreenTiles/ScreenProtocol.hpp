@@ -40,8 +40,11 @@ struct Config {
   }
   void pup(PUP::er& p);
   bool operator==(const Config&) const = default;
-  size_t validate(size_t workers, bool distributed = false,
-                  size_t reserved = 0) const;
+  void check_binding() const;
+  void check_successor(const Config& next) const;
+  size_t validate(size_t workers, bool distributed = false, size_t reserved = 0,
+                  size_t pending_slots = 0,
+                  struct LaneStorage* lane = nullptr) const;
   Ids placement(size_t workers, const Ids& excluded) const;
 };
 

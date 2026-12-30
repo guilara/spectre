@@ -2085,6 +2085,40 @@ Keep Run, Camera, Sequence, global Frame, instant exposure, corrected
 pass and physics fixed when splitting a timeline. Generation and Attempt
 identify execution tickets. They never enter the schedule.
 
+#### Frame binding and single-lane memory
+
+After resolution each Image event owns a fixed v1 plan. The plan carries
+the mandatory image flag, selected mask, exact global ID, decision and
+an association checksum. It covers Run, Camera, Sequence, clock metadata,
+synthetic or physical model, instant exposure and corrected pass. The
+decision already covers the tetrad, spacetime, solver settings, sampling
+and direct count. The checksum detects accidental mismatches. It provides
+no authentication. Changing a path, logging, placement or delivery ticket
+does not select a new set of fields. Retain the complete input deck.
+
+Read the `Lane` and `Retention` rows together. `rendererBytes` is the
+peak renderer allowance for that event, including plan copies and
+provisional buffers. `estimated` is the file payload estimate. The
+`planBytes` allowance reserves four control copies, pending plan capacity,
+two copies per tile and twelve per active slot. The pending vector stays
+on the controller. Its capacity can differ across input partitions.
+
+For planning only, a capture record has two 64-bit keys and an eight-byte
+aligned payload. Center batches combine selected Beam and Endpoints data.
+Priority packets pad each 25-byte priority to 32 bytes. Direct batches
+carry Endpoints only when the direct limit is positive. A worker can
+stage one batch (one packet for priorities). Each proposed credit allows
+four simultaneous packet copies including a 64-byte header. Use at most
+the minimum of active slots, WriterSlots and 64 such credits. These
+buffers must drain between phases. The peak is the largest of the
+render, selection and correction allowances. Existing image buffers
+remain charged during correction. No companion credit is issued today.
+
+Validate enforces these bounded estimates. Companion storage internals,
+indexes, HDF5 overhead and total process RSS remain unqualified.
+The plan transport is for a single invocation on a consistent build.
+It does not enable checkpoint recovery or a new output format.
+
 ### Sequential camera trajectories
 
 See `ScreenSequence.yaml` for a physical parse-only example. For a

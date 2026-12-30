@@ -54,6 +54,7 @@ struct Deliver {
           !msg.config.snapshot.image || !msg.config.upcoming.empty()) {
         throw std::logic_error("Invalid frame transition");
       }
+      before.check_successor(msg.config);
       db::mutate<typename M::settings_tag>(
           [&](auto settings) { *settings = msg.config; }, make_not_null(&box));
     }
@@ -131,6 +132,7 @@ struct Start {
           if (state->generation || !state->owners.empty()) {
             throw std::logic_error("Duplicate screen initialization");
           }
+          c.check_binding();
           state->pending = std::exchange(c.upcoming, {});
           if (c.snapshot.image && cache.number_of_nodes() != 1)
             throw std::invalid_argument("HDF5 requires one Charm node");

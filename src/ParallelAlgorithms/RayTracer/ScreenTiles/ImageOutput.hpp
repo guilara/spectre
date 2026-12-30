@@ -32,6 +32,7 @@ class ImageFlow {
   void sealed();
   void published();
   void failed();
+  size_t outstanding() const { return outstanding_; }
   bool terminal() const {
     return phase_ == Phase::Published || phase_ == Phase::Failed;
   }

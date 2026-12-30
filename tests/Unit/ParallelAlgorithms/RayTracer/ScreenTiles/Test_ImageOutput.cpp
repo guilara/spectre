@@ -29,6 +29,8 @@ struct StartFlow {
           auto config = c;
           config.upcoming.push_back(c.snapshot);
           ++config.upcoming.back().image->frame;
+          config.upcoming.back().retention = RetentionPlan::bind(
+              *config.upcoming.back().image, c.snapshot.operation, c.frame, 0);
           CHECK(serialize_and_deserialize(config) == config);
           state->pending = std::exchange(config.upcoming, {});
           state->generation = c.generation + 1;
@@ -127,6 +129,9 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.ImageOutput",
   }
   settings.proper_time = 4.5;
   settings.clock_origin = "origin";
+  c.frame = f->decision(c.direct.limit(c.keys()));
+  c.snapshot.retention =
+      RetentionPlan::bind(settings, c.snapshot.operation, c.frame, 0);
   CHECK(serialize_and_deserialize(c) == c);
   CHECK(image_plan(c, p.image.choices).image.proper_time == 4.5);
   Message local{c, c.generation, 1, 0, static_cast<size_t>(Kind::Rays),
@@ -183,4 +188,133 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.ImageOutput",
   CHECK(flow.terminal());
   CHECK_THROWS_AS(flow.failed(), std::logic_error);
   CHECK_THROWS_AS(flow.published(), std::logic_error);
+
+  // Drive the real Correct scheduler through the final Rays completion.
+  // PE 64 aliases PE 0, while PE 1 can finish independently.
+  for (bool ack_first : {false, true}) {
+    auto cfg = c;
+    cfg.width = 12;
+    auto physical = std::make_shared<PhysicalFrame>(*f);
+    physical->width = cfg.width;
+    cfg.snapshot.frame = physical;
+    cfg.snapshot.image->slots = 2;
+    cfg.snapshot.operation = Operation::Synthetic;
+    cfg.frame = physical->decision(cfg.direct.limit(cfg.keys()));
+    cfg.snapshot.retention = RetentionPlan::bind(
+        *cfg.snapshot.image, cfg.snapshot.operation, cfg.frame, 0);
+    Controller ctrl{};
+    ctrl.generation = cfg.generation;
+    ctrl.owners = {0, 64, 1};
+    ctrl.slots.assign(65, 3);
+    ctrl.seen.assign(3, 0);
+    ctrl.results.resize(3);
+    ctrl.stage = Kind::Rays;
+    ctrl.selected_target = 0;
+    auto receipt = [&](size_t tile, Kind stage) {
+      Message result{cfg,
+                     cfg.generation,
+                     tile,
+                     0,
+                     static_cast<size_t>(stage),
+                     0,
+                     Kind::Done,
+                     Stream::Direct,
+                     static_cast<int>(ctrl.owners[tile]),
+                     0};
+      result.totals.pixels = 16;
+      result.totals.keys = 128;
+      return result;
+    };
+    auto accept = [&](const Message& m) {
+      return ctrl.accept(cfg, m, example_provider.finish);
+    };
+    for (size_t tile = 0; tile < 3; ++tile)
+      ctrl.slots[ctrl.owners[tile]] = tile;
+    std::vector<Message> commands;
+    for (size_t tile = 0; tile < 3; ++tile) {
+      auto r = receipt(tile, Kind::Rays);
+      r.decisions.resize(16);
+      r.checksum = OwnerMask(cfg.layout(), tile, r.decisions)
+                       .checksum(cfg.frame, cfg.generation);
+      commands = accept(r);
+    }
+    REQUIRE(ctrl.output);
+    auto& lane = *ctrl.output;
+    REQUIRE(commands.size() == 2);
+    CHECK(commands[0].destination == 0);
+    CHECK(commands[1].destination == 2);
+    for (const auto& command : commands)
+      lane.enqueue(command, ctrl.owners.at(command.destination));
+    lane.ready();
+    const auto zero = lane.reserve().value();
+    const auto one = lane.reserve().value();
+    CHECK_FALSE(lane.reserve());
+    CHECK(lane.outstanding() == 2);
+    CHECK(zero.producer == 0);
+    CHECK(one.producer == 1);
+    CHECK(lane.grant(zero).destination == 0);
+    CHECK(lane.grant(one).destination == 2);
+    const auto first = receipt(0, Kind::Correct);
+    auto stale_request = zero;
+    ++stale_request.ticket.attempt;
+    CHECK_THROWS_AS(lane.ack(stale_request), std::logic_error);
+    auto stale_done = first;
+    --stale_done.generation;
+    CHECK_THROWS_AS(lane.done(stale_done), std::logic_error);
+    if (ack_first) {
+      CHECK_FALSE(lane.ack(zero));
+      CHECK_THROWS_AS(lane.ack(zero), std::logic_error);
+    } else {
+      CHECK_FALSE(lane.done(first));
+      CHECK_THROWS_AS(lane.done(first), std::logic_error);
+    }
+    CHECK_FALSE(lane.done(receipt(2, Kind::Correct)));
+    const auto other = lane.ack(one).value();
+    CHECK(accept(other).empty());
+    CHECK_THROWS_AS(accept(other), std::invalid_argument);
+    CHECK(lane.outstanding() == (ack_first ? 0 : 1));
+    CHECK(ctrl.slots[1] == 3);
+    CHECK(ctrl.slots[0] == 0);
+    CHECK(ctrl.slots[64] == 3);
+    CHECK_FALSE(lane.reserve());
+    CHECK_THROWS_AS(lane.finish(), std::logic_error);
+    auto joined = (ack_first ? lane.done(first) : lane.ack(zero)).value();
+    CHECK(lane.outstanding() == 0);
+    joined.pe = 64;
+    CHECK_THROWS_AS(accept(joined), std::invalid_argument);
+    joined.pe = 0;
+    commands = accept(joined);
+    REQUIRE(commands.size() == 1);
+    CHECK(commands.front().destination == 1);
+    CHECK(ctrl.slots[64] == 1);
+    lane.enqueue(commands.front(), 64);
+    const auto alias = lane.reserve().value();
+    CHECK(lane.outstanding() == 1);
+    CHECK(alias.producer == 0);
+    CHECK(alias.tile == 1);
+    CHECK(lane.grant(alias).destination == 1);
+    CHECK_FALSE(lane.ack(alias));
+    auto last = lane.done(receipt(1, Kind::Correct)).value();
+    CHECK(last.pe == 64);
+    const auto release = accept(last);
+    CHECK(ctrl.stage == Kind::Release);
+    CHECK(release.size() == 3);
+    CHECK_THROWS_AS(accept(last), std::invalid_argument);
+    CHECK_THROWS_AS(lane.ack(alias), std::out_of_range);
+    // Complete the release barrier without a physical or synthetic solve.
+    const auto finish =
+        +[](const Config&, size_t, const std::vector<Totals>&, double) {};
+    for (const auto& cmd : release) {
+      CHECK(cmd.kind == Kind::Release);
+      CHECK(ctrl.accept(cfg, receipt(cmd.destination, Kind::Release), *finish)
+                .empty());
+    }
+    CHECK(ctrl.generation == cfg.generation + 1);
+    CHECK(lane.outstanding() == 0);
+    lane.finish();
+    lane.sealed();
+    lane.published();
+    CHECK(lane.terminal());
+    CHECK_FALSE(lane.reserve());
+  }
 }

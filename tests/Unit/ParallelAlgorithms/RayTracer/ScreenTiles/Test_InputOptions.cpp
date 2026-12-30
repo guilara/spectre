@@ -1,7 +1,10 @@
 // Distributed under the MIT License.
 // See LICENSE.txt for details.
 
+#include <array>
+#include <bit>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <string>
 #include <vector>
@@ -10,15 +13,17 @@
 #include "Framework/TestingFramework.hpp"
 #include "Informer/InfoFromBuild.hpp"
 #include "Options/ParseOptions.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/Admission.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/LiveFrame.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/OptionTags.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Retention.hpp"
 
 namespace {
 using namespace screen_tiles;
 Config parse(const std::string& text) {
-  Options::Parser<tmpl::list<OptionTags::ScreenTiles>> p{"Test"};
+  Options::Parser<tmpl::list<screen_tiles::OptionTags::ScreenTiles>> p{"Test"};
   p.parse(text);
-  return p.get<OptionTags::ScreenTiles>();
+  return p.get<screen_tiles::OptionTags::ScreenTiles>();
 }
 }  // namespace
 SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.InputOptions",
@@ -46,6 +51,12 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.InputOptions",
   Output: {Directory: images, Run: demo, Camera: front, Sequence: preview}
 )";
   const auto c = parse(input);
+  std::printf(
+      "ABI Snapshot=%zu Config=%zu FramePlan=%zu LiveFrame=%zu Message=%zu "
+      "StoragePlan=%zu Controller=%zu Wire=%zu\n",
+      sizeof(Snapshot), sizeof(Config), sizeof(FramePlan), sizeof(LiveFrame),
+      sizeof(Message), sizeof(StoragePlan), sizeof(Controller),
+      Message{c}.bytes());
   CHECK(c.side == 32);
   CHECK(c.snapshot.image->frame == 9007199254741009UL);
   CHECK(serialize_and_deserialize(c) == c);
@@ -77,8 +88,93 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.InputOptions",
   CHECK(formatted == 0);
   c.snapshot.comparison_log([&] { ++formatted; });
   CHECK(formatted == 1);
-  CHECK(output("Diagnostics: [{Fields: [Beam], Every: {Interval: 1}, "
-               "Frames: [18446744073709551615]}]") == c);
+  const auto with_beam = output(
+      "Diagnostics: [{Fields: [Beam], Every: {Interval: 1}, "
+      "Frames: [18446744073709551615]}]");
+  CHECK(with_beam.snapshot.retention.mask() == 1);
+  CHECK(with_beam.frame == c.frame);
+  CHECK(with_beam != c);
+  CHECK(quiet.snapshot.retention == c.snapshot.retention);
+  static_assert(sizeof(RetentionPlan) == 32);
+  auto bind = [](Config& cfg, uint64_t id, uint64_t mask) {
+    auto& s = cfg.snapshot;
+    s.image->frame = id;
+    s.retention = RetentionPlan::bind(*s.image, s.operation, cfg.frame, mask);
+  };
+  for (uint64_t mask = 0; mask < 8; ++mask) {
+    for (bool silent : {false, true}) {
+      auto cfg = c;
+      cfg.snapshot.quiet = silent;
+      bind(cfg, 9007199254740993UL, mask);
+      auto next = cfg;
+      ++next.generation;
+      bind(next, 9007199254740994UL, mask);
+      auto last = next;
+      ++last.generation;
+      bind(last, std::numeric_limits<uint64_t>::max(), mask ^ 7);
+      CHECK(cfg.snapshot.retention != next.snapshot.retention);
+      cfg.check_successor(next);
+      next.check_successor(last);
+      CHECK_THROWS_AS(cfg.check_successor(last), std::invalid_argument);
+      CHECK_THROWS_AS(cfg.check_successor(cfg), std::invalid_argument);
+      auto wrong = next;
+      wrong.snapshot.retention = cfg.snapshot.retention;
+      CHECK_THROWS_AS(cfg.check_successor(wrong), std::invalid_argument);
+      CHECK_THROWS_AS(Controller{}.begin(wrong, 1, 1), std::invalid_argument);
+      wrong = next;
+      wrong.snapshot.image->camera += "x";
+      CHECK_THROWS_AS(Controller{}.begin(wrong, 1, 1), std::invalid_argument);
+      wrong = next;
+      ++wrong.frame;
+      CHECK_THROWS_AS(Controller{}.begin(wrong, 1, 1), std::invalid_argument);
+      wrong = next;
+      ++wrong.snapshot.image->frame;
+      CHECK_THROWS_AS(Controller{}.begin(wrong, 1, 1), std::invalid_argument);
+      const auto msg = serialize_and_deserialize(Message{cfg, cfg.generation});
+      CHECK(msg.config == cfg);
+      CHECK(msg.config.snapshot.retention.mask() == mask);
+      CHECK(msg.config.snapshot.quiet == silent);
+      CHECK(msg.config.snapshot.compact);
+      CHECK(FramePlan::read(cfg).snapshot == cfg.snapshot);
+      cfg.upcoming = {last.snapshot, next.snapshot};
+      CHECK(serialize_and_deserialize(cfg) == cfg);
+      Controller state{};
+      state.pending = std::exchange(cfg.upcoming, {});
+      CHECK(serialize_and_deserialize(state).pending == state.pending);
+      CHECK_FALSE(state.advance_frame(cfg, cfg.generation));
+      state.stage = Kind::Release;
+      state.generation = next.generation;
+      state.published = true;
+      state.pending.back() = wrong.snapshot;
+      CHECK_THROWS_AS(state.advance_frame(cfg, cfg.generation),
+                      std::invalid_argument);
+      CHECK(state.pending.size() == 2);
+      state.pending.back() = next.snapshot;
+      CHECK(state.advance_frame(cfg, cfg.generation));
+      CHECK(cfg == next);
+      state.stage = Kind::Release;
+      state.generation = last.generation;
+      state.published = true;
+      CHECK(state.advance_frame(cfg, cfg.generation));
+      CHECK(cfg == last);
+      CHECK(state.pending.empty());
+    }
+  }
+  // Corrupt version, mandatory-image bit and reserved field bit.
+  for (uint64_t bit : {1UL << 16, 1UL << 8, 8UL}) {
+    auto bad = c;
+    auto wire = std::bit_cast<std::array<uint64_t, 4>>(bad.snapshot.retention);
+    wire.front() ^= bit;
+    bad.snapshot.retention = std::bit_cast<RetentionPlan>(wire);
+    CHECK_THROWS_AS(Controller{}.begin(bad, 1, 1), std::invalid_argument);
+    CHECK_THROWS_AS(Message{bad}.bytes(), std::invalid_argument);
+  }
+  CHECK_THROWS_AS(
+      RetentionPlan::bind(*c.snapshot.image, Operation::Validate, c.frame, 8),
+      std::invalid_argument);
+  auto restricted = with_beam;
+  restricted.snapshot.operation = Operation::Render;
+  CHECK_THROWS_AS(Controller{}.begin(restricted, 1, 1), std::invalid_argument);
   for (const std::string value :
        {"-1", "-0", "1.5", "18446744073709551616", "0x10", "01", "true", "null",
         "[]", "{}", "1e3", "'7'", "!!float 1"}) {
@@ -281,6 +377,57 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.InputOptions",
   camera["Observer"]["LookAt"][1] = 1;
   const auto asymmetric = parse(YAML::Dump(model));
   CHECK(asymmetric.side == 7);
+  auto margin = asymmetric;
+  margin.snapshot.operation = Operation::Validate;
+  margin.verify = 0;
+  margin.snapshot.quiet = true;
+  margin.snapshot.image->slots = 1;
+  bind(margin, 67, 0);
+  LaneStorage lane;
+  const auto ordinary = margin.validate(1, true, 0, 0, &lane);
+  CHECK(lane.plans == 28 * sizeof(RetentionPlan));
+  CHECK(ordinary == 18561930 + lane.plans);
+  CHECK(lane.credits == 0);
+  CHECK(lane.centers.flight == 0);
+  CHECK(margin.validate(1, true, 0, 239) ==
+        ordinary + 239 * sizeof(RetentionPlan));
+  CHECK_THROWS_AS(
+      margin.validate(1, true, 0, std::numeric_limits<size_t>::max()),
+      std::overflow_error);
+  bind(margin, 67, 7);
+  const auto all = margin.validate(1, true, 0, 0, &lane);
+  CHECK(lane.credits == 1);
+  CHECK(lane.centers.scratch == 16 * 272);
+  CHECK(lane.centers.flight == 4 * (64 + 512 * 272));
+  CHECK(lane.priorities.scratch == 512 * 48);
+  CHECK(lane.endpoints.scratch == 16 * 152);
+  CHECK(all == ordinary + lane.endpoints.scratch + lane.endpoints.flight);
+  // A more expensive future mask must also pass the real allocation
+  // before Validate returns, even when the current event fits.
+  auto first_frame = margin;
+  bind(first_frame, 7, 0);
+  first_frame.capacity = ordinary + sizeof(RetentionPlan);
+  Controller timeline{};
+  timeline.pending.push_back(margin.snapshot);
+  CHECK_THROWS_AS(timeline.begin(first_frame, 1, 1), std::invalid_argument);
+  CHECK(timeline.owners.empty());
+  first_frame.capacity = all + sizeof(RetentionPlan);
+  CHECK(timeline.begin(first_frame, 1, 1).empty());
+  timeline.pending.front().image->camera = "wrong";
+  CHECK_THROWS_AS(timeline.begin(first_frame, 1, 1), std::invalid_argument);
+  margin.capacity = all;
+  CHECK(Controller{}.begin(margin, 1, 1).empty());
+  CHECK_THROWS_AS(Controller{}.begin(margin, 2, 1), std::invalid_argument);
+  --margin.capacity;
+  CHECK_THROWS_AS(Controller{}.begin(margin, 1, 1), std::invalid_argument);
+  margin.capacity = c.capacity;
+  margin.snapshot.image->slots = 64;
+  margin.validate(65, true, 0, 0, &lane);
+  CHECK(lane.credits == 6);
+  margin.validate(65, true, 63, 0, &lane);
+  CHECK(lane.credits == 2);
+  margin.snapshot.image->slots = 65;
+  CHECK_THROWS_AS(margin.validate(1, true), std::invalid_argument);
   CHECK(asymmetric.generation == 9711);
   CHECK(asymmetric.snapshot.operation == Operation::Synthetic);
   CHECK(asymmetric.snapshot.image->frame == 9007199254741009UL);

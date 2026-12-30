@@ -103,12 +103,58 @@ void ImageOptions::pup(PUP::er& p) {
     proper_time.reset();
   p | clock_origin;
 }
+RetentionPlan RetentionPlan::bind(const ImageOptions& image,
+                                  Operation operation, uint64_t decision,
+                                  uint64_t mask) {
+  if (mask > 7)
+    throw std::invalid_argument("Unknown retention field bits");
+  RetentionPlan plan;
+  plan.descriptor_ = 0x10100 | mask;
+  plan.frame_ = image.frame;
+  plan.decision_ = decision;
+  // Domain v1 fixes instant exposure and corrected pass. This is an
+  // association check, independent of the existing physical hashes.
+  uint64_t h = combine(0x52455441494e01ULL, plan.descriptor_);
+  for (const auto* label :
+       {&image.run, &image.camera, &image.sequence, &image.clock_origin}) {
+    h = combine(h, label->size());
+    for (unsigned char ch : *label)
+      h = combine(h, ch);
+  }
+  h = combine(h, image.proper_time.has_value());
+  if (image.proper_time)
+    h = combine(h, std::bit_cast<uint64_t>(*image.proper_time));
+  h = combine(h, operation == Operation::Synthetic);
+  plan.binding_ = combine(combine(h, image.frame), decision);
+  return plan;
+}
+
+void RetentionPlan::pup(PUP::er& p) {
+  p | descriptor_;
+  p | frame_;
+  p | decision_;
+  p | binding_;
+  if (descriptor_ != (0x10100 | (descriptor_ & 7)))
+    throw std::invalid_argument("Invalid retention version, image or mask");
+}
+
+void Snapshot::check_retention(uint64_t decision) const {
+  if (image ? !frame ||
+                  retention != RetentionPlan::bind(*image, operation, decision,
+                                                   retention.mask())
+            : retention != RetentionPlan{})
+    throw std::invalid_argument("Mismatched frame retention plan");
+  if (retention.mask() && operation != Operation::Validate)
+    throw std::invalid_argument("Diagnostics require Task: Validate");
+}
+
 bool Snapshot::operator==(const Snapshot& other) const {
-  return quiet == other.quiet && image == other.image &&
-         region == other.region && attempt == other.attempt &&
-         recover == other.recover && compact == other.compact &&
-         archive_token == other.archive_token && operation == other.operation &&
-         batch == other.batch && planning_workers == other.planning_workers &&
+  return retention == other.retention && quiet == other.quiet &&
+         image == other.image && region == other.region &&
+         attempt == other.attempt && recover == other.recover &&
+         compact == other.compact && archive_token == other.archive_token &&
+         operation == other.operation && batch == other.batch &&
+         planning_workers == other.planning_workers &&
          (frame == other.frame ||
           (frame && other.frame &&
            frame->decision(0) == other.frame->decision(0)));
@@ -117,7 +163,8 @@ void Snapshot::pup(PUP::er& p) {
   bool present = bool(frame);
   p | present;
   if (!present) {
-    frame.reset();
+    if (p.isUnpacking())
+      *this = Snapshot{};
     return;
   }
   PhysicalFrame value{};
@@ -132,6 +179,8 @@ void Snapshot::pup(PUP::er& p) {
   uint8_t flags = uint8_t(compact) | (uint8_t(quiet) << 1);
   p | flags;
   if (p.isUnpacking()) {
+    if (flags > 3)
+      throw std::invalid_argument("Invalid snapshot flags");
     compact = (flags & 1) != 0;
     quiet = (flags & 2) != 0;
   }
@@ -144,8 +193,11 @@ void Snapshot::pup(PUP::er& p) {
     if (p.isUnpacking())
       image.emplace();
     p | *image;
-  } else
+    p | retention;
+  } else if (p.isUnpacking()) {
     image.reset();
+    retention = {};
+  }
   if (p.isUnpacking())
     frame = std::make_shared<const PhysicalFrame>(value);
 }

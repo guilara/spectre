@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <unordered_set>
+#include <vector>
 
 #include "DataStructures/TaggedTuple.hpp"
 #include "Parallel/Algorithms/AlgorithmArray.hpp"
@@ -49,7 +50,9 @@ struct ScreenTile {
         static_cast<size_t>(local.number_of_procs()),
         Ids(excluded.begin(), excluded.end()));
     auto initial = options;
-    tuples::get<typename M::settings_tag>(initial).upcoming.clear();
+    // Release the backing storage too. Tiles carry only their active plan.
+    std::vector<Snapshot>{}.swap(
+        tuples::get<typename M::settings_tag>(initial).upcoming);
     for (size_t i = 0; i < owners.size(); ++i)
       proxy[static_cast<int>(i)].insert(cache, initial, owners[i]);
     proxy.doneInserting();

@@ -198,6 +198,26 @@ Partition Config::layout() const {
   const auto& f = snapshot.frame;
   return Partition(width, height, side, f ? f->horizontal : 0., f && f->margin);
 }
+void Config::check_binding() const {
+  snapshot.check_retention(frame);
+  if (snapshot.image)
+    check(snapshot.frame->decision(direct.limit(keys())) == frame,
+          "Retention decision mismatch");
+}
+
+void Config::check_successor(const Config& next) const {
+  check_binding();
+  next.check_binding();
+  check(snapshot.image && next.snapshot.image && next.generation > generation &&
+            next.generation - generation == 1 && next.upcoming.empty() &&
+            snapshot.operation == next.snapshot.operation &&
+            snapshot.image->run == next.snapshot.image->run &&
+            snapshot.image->camera == next.snapshot.image->camera &&
+            snapshot.image->sequence == next.snapshot.image->sequence &&
+            snapshot.image->frame < next.snapshot.image->frame,
+        "Invalid retention successor");
+}
+
 void Config::pup(PUP::er& p) {
   p | width;
   p | height;
@@ -219,6 +239,13 @@ void Config::pup(PUP::er& p) {
   p | direct.denominator;
   p | snapshot;
   p | upcoming;
+  if (p.isUnpacking()) {
+    check_binding();
+    for (const auto& s : upcoming) {
+      check(s.frame && s.image, "Missing pending image");
+      s.check_retention(s.frame->decision(direct.limit(s.frame->keys())));
+    }
+  }
 }
 void Totals::pup(PUP::er& p) {
   p | pixels;
@@ -316,6 +343,14 @@ bool Controller::advance_frame(Config& c, size_t previous) {
   }
   check(!output && generation == previous + 1 && stage == Kind::Release &&
         !selection && !ranking && !selected_target && choices.empty());
+  if (!pending.empty()) {
+    Config next = c;
+    next.snapshot = pending.back();
+    check(next.snapshot.frame != nullptr, "Missing pending frame");
+    ++next.generation;
+    next.frame = next.snapshot.frame->decision(next.direct.limit(next.keys()));
+    c.check_successor(next);
+  }
   auto remaining = std::move(pending);
   *this = Controller{};
   if (remaining.empty()) {
@@ -330,9 +365,10 @@ bool Controller::advance_frame(Config& c, size_t previous) {
 }
 void Controller::pup(PUP::er& p) {
   check((!ranking && !selection && !selected_target && !output &&
-         choices.empty() && pending.empty() && !published) ||
+         choices.empty() && !published && (pending.empty() || !generation)) ||
         p.isSizing());
   p | generation;
+  p | pending;
   p | completed;
   p | committed;
   p | stage;
@@ -343,8 +379,9 @@ void Controller::pup(PUP::er& p) {
   p | results;
   p | start;
 }
-size_t Config::validate(size_t workers, bool distributed,
-                        size_t reserved) const {
+size_t Config::validate(size_t workers, bool distributed, size_t reserved,
+                        size_t pending_slots, LaneStorage* lane) const {
+  check_binding();
   if (snapshot.frame) {
     check(distributed && frames == 1 && !fault && shuffle <= 2 && !reverse &&
               verify == (snapshot.operation != Operation::Validate),
@@ -395,12 +432,10 @@ size_t Config::validate(size_t workers, bool distributed,
                               : distributed ? StorageModel::Radix
                                             : StorageModel::Legacy,
                               chunk, direct, snapshot.frame.get(),
-                              snapshot.compact, snapshot.region);
-  if (snapshot.image) {
-    const auto extra = 4 * snapshot.frame->centers() + l.count() * 128 +
-                       snapshot.image->slots * 4 * 131072 + 8388608;
-    storage.correction += extra;
-  }
+                              snapshot.compact, snapshot.region, &snapshot,
+                              std::max(pending_slots, upcoming.capacity()));
+  if (lane)
+    *lane = storage.lane;
   return storage.admit(capacity);
 }
 Ids Config::placement(size_t workers, const Ids& excluded) const {
@@ -1483,10 +1518,13 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
 }
 std::vector<Message> Controller::begin(const Config& c, size_t workers,
                                        size_t tiles, const Ids& reserved) {
+  check(c.upcoming.empty(), "Transfer pending events before begin");
+  c.check_binding();
   if (c.snapshot.frame) {
     const auto& s = c.snapshot;
     const auto& f = *s.frame;
-    const auto actual = c.validate(workers, true, reserved.size());
+    const auto actual =
+        c.validate(workers, true, reserved.size(), pending.capacity());
     std::printf("PHYSICAL,1,%lu,%lu,%lu,%zu,%zu,%zu\n", f.trajectory(),
                 f.sampling(), c.frame, f.centers(), c.direct.limit(c.keys()),
                 actual);
@@ -1502,8 +1540,31 @@ std::vector<Message> Controller::begin(const Config& c, size_t workers,
     }
     if (s.operation == Operation::Validate) {
       check(tiles == 1 && owners.empty());
-      const auto planned =
-          s.planning_workers ? c.validate(s.planning_workers, true) : actual;
+      auto planned = s.planning_workers ? c.validate(s.planning_workers, true,
+                                                     0, pending.capacity())
+                                        : actual;
+      // Validate has no NextFrame. Recheck every pending plan against the
+      // actual allocation here. Execution rechecks as each frame becomes
+      // active.
+      if (!pending.empty()) {
+        Config prior = c;
+        for (auto i = pending.rbegin(); i != pending.rend(); ++i) {
+          Config next = prior;
+          next.snapshot = *i;
+          check(i->frame != nullptr, "Missing pending frame");
+          ++next.generation;
+          next.frame = i->frame->decision(next.direct.limit(next.keys()));
+          prior.check_successor(next);
+          const auto required =
+              next.validate(workers, true, reserved.size(), pending.capacity());
+          const auto estimate = s.planning_workers
+                                    ? next.validate(s.planning_workers, true, 0,
+                                                    pending.capacity())
+                                    : required;
+          planned = std::max(planned, estimate);
+          prior = std::move(next);
+        }
+      }
       if (s.image) {
         std::printf("IMAGE_PLAN,%zu,%zu,%zu\n", c.layout().count(), f.centers(),
                     s.image->slots);
@@ -1540,7 +1601,8 @@ std::vector<Message> Controller::begin(const Config& c, size_t workers,
   check(tiles == Partition(c.width, c.height, c.side).count() &&
         owners.empty());
   const auto plan = c.mode >= 4 ? FramePlan::read(c) : FramePlan{};
-  auto budget = c.validate(workers, plan.distributed, reserved.size());
+  auto budget = c.validate(workers, plan.distributed, reserved.size(),
+                           pending.capacity());
   if (c.mode >= 4) {
     std::printf("BUDGET,C8-r0-v%zu,%s,%zu,%zu,%zu,%zu,%s\n",
                 c.layout().cells() > (1UL << 24) ? 2UL : 1UL,
