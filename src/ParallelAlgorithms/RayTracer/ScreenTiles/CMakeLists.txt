@@ -4,6 +4,7 @@
 add_spectre_library(ScreenTileProtocol)
 spectre_target_sources(ScreenTileProtocol PRIVATE
   Admission.cpp
+  Capture.cpp
   CompactImage.cpp
   GroupedImage.cpp
   ImageOutput.cpp
@@ -23,6 +24,7 @@ spectre_target_headers(ScreenTileProtocol
   INCLUDE_DIRECTORY ${CMAKE_SOURCE_DIR}/src
   HEADERS
   Admission.hpp
+  Capture.hpp
   CompactImage.hpp
   GroupedImage.hpp
   ImageOutput.hpp

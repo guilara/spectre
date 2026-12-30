@@ -388,6 +388,7 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.InputOptions",
   CHECK(lane.plans == 28 * sizeof(RetentionPlan));
   CHECK(ordinary == 18561930 + lane.plans);
   CHECK(lane.credits == 0);
+  CHECK(lane.arena == 0);
   CHECK(lane.centers.flight == 0);
   CHECK(margin.validate(1, true, 0, 239) ==
         ordinary + 239 * sizeof(RetentionPlan));
@@ -401,7 +402,8 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.InputOptions",
   CHECK(lane.centers.flight == 4 * (64 + 512 * 272));
   CHECK(lane.priorities.scratch == 512 * 48);
   CHECK(lane.endpoints.scratch == 16 * 152);
-  CHECK(all == ordinary + lane.endpoints.scratch + lane.endpoints.flight);
+  CHECK(all == ordinary + lane.arena);
+  CHECK(lane.arena == lane.centers.bytes());
   // A more expensive future mask must also pass the real allocation
   // before Validate returns, even when the current event fits.
   auto first_frame = margin;

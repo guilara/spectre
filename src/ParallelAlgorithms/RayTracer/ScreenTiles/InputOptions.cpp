@@ -860,13 +860,17 @@ Config resolve(const Parser<Fields>& parser, bool diagnostic, bool bytes) {
       const auto admitted = c.validate(workers, true, 0, 0, &lane);
       if (planning)
         report << "Lane id=" << id.frame << " binding=" << s.retention.binding()
-               << " planBytes=" << lane.plans << " credits=" << lane.credits
+               << " planBytes=" << lane.plans << " captureArena=" << lane.arena
+               << " credits=" << lane.credits
                << " scratch/flight centers=" << lane.centers.scratch << "/"
                << lane.centers.flight
                << " priorities=" << lane.priorities.scratch << "/"
                << lane.priorities.flight
                << " endpoints=" << lane.endpoints.scratch << "/"
-               << lane.endpoints.flight << " companion=unqualified\n";
+               << lane.endpoints.flight
+               << " stageBytes=" << lane.centers.bytes() << "/"
+               << lane.priorities.bytes() << "/" << lane.endpoints.bytes()
+               << " companion=unqualified\n";
       if (planning)
         report << "Retention id=" << event.frame.value << " mask=" << mask
                << " image=" << cost.image << " choices=" << cost.choices

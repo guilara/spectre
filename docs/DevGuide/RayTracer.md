@@ -2098,24 +2098,36 @@ does not select a new set of fields. Retain the complete input deck.
 
 Read the `Lane` and `Retention` rows together. `rendererBytes` is the
 peak renderer allowance for that event, including plan copies and
-provisional buffers. `estimated` is the file payload estimate. The
+the capture arena. `estimated` is the file payload estimate. The
 `planBytes` allowance reserves four control copies, pending plan capacity,
 two copies per tile and twelve per active slot. The pending vector stays
 on the controller. Its capacity can differ across input partitions.
 
-For planning only, a capture record has two 64-bit keys and an eight-byte
-aligned payload. Center batches combine selected Beam and Endpoints data.
-Priority packets pad each 25-byte priority to 32 bytes. Direct batches
-carry Endpoints only when the direct limit is positive. A worker can
-stage one batch (one packet for priorities). Each proposed credit allows
-four simultaneous packet copies including a 64-byte header. Use at most
-the minimum of active slots, WriterSlots and 64 such credits. These
-buffers must drain between phases. The peak is the largest of the
-render, selection and correction allowances. Existing image buffers
-remain charged during correction. No companion credit is issued today.
+For planning only, each v1 row starts with the global frame and owner
+key (two unsigned 64-bit integers). A center row contains Beam (120
+bytes), Endpoints (136 bytes) or both. Priority rows pad 25 bytes to
+32. Purchased direct keys have separate Endpoints rows. A zero purchase
+requires no direct buffer. These are internal sizes, with no public
+file encoding.
 
-Validate enforces these bounded estimates. Companion storage internals,
-indexes, HDF5 overhead and total process RSS remain unqualified.
+`stageBytes` lists center, priority and direct allowances. Each active
+worker gets one batch of scratch (one packet for priorities). At most
+the minimum of active slots, WriterSlots and 64 credits can coexist.
+Each reserves a 128-byte descriptor and four copies of a packet with a
+64-byte header. Two shared packets cover writing and readback. Include
+one coverage byte per address (all eight slots per center for either
+sample stream), 4096 bytes each for index and control, and 64 bytes
+for allocation alignment. Round each buffer to 64 bytes.
+
+`captureArena` adds the largest stage once to each ordinary phase,
+including correction with its existing image buffers. Reuse requires
+a full drain. Reserve before producing, yield on exhausted credits and
+return each submitted credit only after verified receipt or confirmed
+cancellation. The internal mock exercises this contract. The public
+renderer issues no capture credits. Mask zero reserves no capture arena.
+
+Validate enforces these application allowances. Runtime queues, actual
+companion storage, HDF5 overhead and total process RSS remain unqualified.
 The plan transport is for a single invocation on a consistent build.
 It does not enable checkpoint recovery or a new output format.
 

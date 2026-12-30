@@ -36,27 +36,22 @@ void admit_lane(StoragePlan& plan, const Snapshot& snapshot, size_t chunk,
                    add(multiply(2, plan.tiles), multiply(12, plan.slots))));
   const auto mask = snapshot.retention.mask();
   lane.credits = mask ? std::min({plan.slots, image.slots, size_t{64}}) : 0;
-  // Proposed record: two uint64 keys, then payload padded to 8 bytes.
-  // One scratch batch per worker, four copies of a 64-byte header plus
-  // one packet per granted credit. Pressure probes carry no payload.
-  auto stage = [&](size_t& peak, LaneStorage::Buffers& buffers, size_t payload,
-                   size_t batch) {
-    peak = add(peak, lane.plans);
-    if (!payload)
-      return;
-    const auto stride = add(16, payload);
-    buffers.scratch = multiply(multiply(plan.slots, batch), stride);
-    buffers.flight =
-        multiply(multiply(4, lane.credits), add(64, multiply(chunk, stride)));
-    peak = add(peak, add(buffers.scratch, buffers.flight));
+  auto buffers = [&](capture::Phase phase) {
+    return capture::layout(phase, mask, snapshot.frame->centers(),
+                           plan.direct_limit, plan.slots, lane.credits,
+                           snapshot.batch, chunk);
   };
-  const size_t endpoints = mask & retention::Endpoints ? 136 : 0;
-  stage(plan.render, lane.centers,
-        (mask & retention::Beam ? 120 : 0) + endpoints, snapshot.batch);
-  stage(plan.selection, lane.priorities, mask & retention::Refinement ? 32 : 0,
-        chunk);
-  stage(plan.correction, lane.endpoints, plan.direct_limit ? endpoints : 0,
-        snapshot.batch);
+  lane.centers = buffers(capture::Phase::Centers);
+  lane.priorities = buffers(capture::Phase::Priorities);
+  lane.endpoints = buffers(capture::Phase::Direct);
+  // One slab, reused only after drain. Reserve the largest layout throughout
+  // the frame, even during ordinary correction and publication.
+  lane.arena = std::max(
+      {lane.centers.bytes(), lane.priorities.bytes(), lane.endpoints.bytes()});
+  const auto resident = add(lane.plans, lane.arena);
+  plan.render = add(plan.render, resident);
+  plan.selection = add(plan.selection, resident);
+  plan.correction = add(plan.correction, resident);
   // Existing image buffers can overlap the correction phase.
   plan.correction = add(plan.correction,
                         add(add(multiply(4, snapshot.frame->centers()),

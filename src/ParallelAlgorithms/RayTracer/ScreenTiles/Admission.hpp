@@ -5,6 +5,7 @@
 
 #include <cstddef>
 
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/Capture.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/DirectBudget.hpp"
 
 namespace screen_tiles {
@@ -16,11 +17,8 @@ struct PhysicalFrame;
 struct Snapshot;
 struct LaneStorage {
   size_t plans = 0, credits = 0;
-  // Separate phase peaks for centers, priorities and ordinary endpoints.
-  struct Buffers {
-    size_t scratch = 0, flight = 0;
-  };
-  Buffers centers{}, priorities{}, endpoints{};
+  capture::Layout centers{}, priorities{}, endpoints{};
+  size_t arena = 0;
 };
 struct StoragePlan {
   size_t tiles, slots, keys, max_taps, output_bytes;

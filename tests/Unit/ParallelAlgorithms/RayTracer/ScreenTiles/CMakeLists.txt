@@ -3,6 +3,7 @@
 
 set(LIBRARY_SOURCES
   Test_Admission.cpp
+  Test_Capture.cpp
   Test_CompactImage.cpp
   Test_GroupedImage.cpp
   Test_ImageOutput.cpp
