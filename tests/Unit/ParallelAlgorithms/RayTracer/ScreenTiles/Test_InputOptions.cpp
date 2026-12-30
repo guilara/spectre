@@ -390,8 +390,11 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.InputOptions",
   CHECK(lane.credits == 0);
   CHECK(lane.arena == 0);
   CHECK(lane.centers.flight == 0);
-  CHECK(margin.validate(1, true, 0, 239) ==
-        ordinary + 239 * sizeof(RetentionPlan));
+  CHECK(margin.validate(1, true, 0, 239) == ordinary + 239 * sizeof(Snapshot));
+  const auto overflow_slots =
+      std::numeric_limits<size_t>::max() / sizeof(Snapshot) + 1;
+  CHECK_THROWS_AS(margin.validate(1, true, 0, overflow_slots),
+                  std::overflow_error);
   CHECK_THROWS_AS(
       margin.validate(1, true, 0, std::numeric_limits<size_t>::max()),
       std::overflow_error);
@@ -408,12 +411,17 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.InputOptions",
   // before Validate returns, even when the current event fits.
   auto first_frame = margin;
   bind(first_frame, 7, 0);
-  first_frame.capacity = ordinary + sizeof(RetentionPlan);
   Controller timeline{};
+  timeline.pending.reserve(3);
   timeline.pending.push_back(margin.snapshot);
+  const auto backing = timeline.pending.capacity() * sizeof(Snapshot);
+  first_frame.capacity = ordinary + backing;
   CHECK_THROWS_AS(timeline.begin(first_frame, 1, 1), std::invalid_argument);
   CHECK(timeline.owners.empty());
-  first_frame.capacity = all + sizeof(RetentionPlan);
+  first_frame.capacity = all + backing - 1;
+  CHECK_THROWS_AS(timeline.begin(first_frame, 1, 1), std::invalid_argument);
+  CHECK(timeline.owners.empty());
+  first_frame.capacity = all + backing;
   CHECK(timeline.begin(first_frame, 1, 1).empty());
   timeline.pending.front().image->camera = "wrong";
   CHECK_THROWS_AS(timeline.begin(first_frame, 1, 1), std::invalid_argument);

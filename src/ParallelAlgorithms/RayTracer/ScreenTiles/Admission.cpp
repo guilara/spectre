@@ -48,7 +48,11 @@ void admit_lane(StoragePlan& plan, const Snapshot& snapshot, size_t chunk,
   // the frame, even during ordinary correction and publication.
   lane.arena = std::max(
       {lane.centers.bytes(), lane.priorities.bytes(), lane.endpoints.bytes()});
-  const auto resident = add(lane.plans, lane.arena);
+  // Pending snapshots keep their vector capacity across frame transitions.
+  // The inline retention plan in each slot is already included in plans.
+  const auto pending =
+      multiply(pending_slots, sizeof(Snapshot) - sizeof(RetentionPlan));
+  const auto resident = add(add(lane.plans, pending), lane.arena);
   plan.render = add(plan.render, resident);
   plan.selection = add(plan.selection, resident);
   plan.correction = add(plan.correction, resident);
