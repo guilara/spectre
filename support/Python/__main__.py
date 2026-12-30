@@ -58,6 +58,7 @@ class Cli(click.Group):
             "extract-dat",
             "extract-input",
             "find-radial-surface",
+            "generate-synthetic-sky",
             "generate-tetrahedral-connectivity",
             "generate-xdmf",
             "interpolate-to-mesh",
@@ -177,6 +178,12 @@ class Cli(click.Group):
             )
 
             return find_radial_surface_command
+        elif name == "generate-synthetic-sky":
+            from spectre.IO.StarCatalog.SyntheticCatalog import (
+                generate_synthetic_sky_command,
+            )
+
+            return generate_synthetic_sky_command
         elif name == "generate-tetrahedral-connectivity":
             from spectre.Visualization.GenerateTetrahedralConnectivity import (
                 generate_tetrahedral_connectivity_command,

@@ -746,3 +746,147 @@ immutable through the last copy. Evaluation interpolates four nodes
 in linear g on each log channel, then includes log amplitude and log
 mu before exponentiation. No file opens or mutable shared scratch are
 needed per image. See the photometry credits and data terms above.
+
+## Generate a synthetic point sky offline
+
+The real observation workflow above uses `spectre prepare-star-catalog`.
+For a deterministic test workload use `spectre generate-synthetic-sky`.
+It runs locally without observation files, transport or a previous sky.
+ScreenTiles synthetic mode is a separate workload.
+
+Use a Python-enabled SpECTRE build with the CLI configured. From the
+checkout, set the path to your build and choose an empty working directory.
+
+~~~sh
+export PATH="$PWD/build-debug/bin:$PATH"
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+mkdir synthetic-example && cd synthetic-example
+spectre generate-synthetic-sky --help
+cat > sample.yaml <<'YAML'
+Version: 1
+Preset: v2.1
+Output: sample
+Sample: true
+ChunkSize: 317
+YAML
+spectre generate-synthetic-sky sample.yaml --dry-run
+spectre generate-synthetic-sky sample.yaml --generate
+spectre generate-synthetic-sky sample.yaml --verify-only
+~~~
+
+The sample generates every hundredth physical row directly, starting at
+zero. It has 200,000 rows and 9.6 MB of payload. The full configuration
+below writes 20 million rows and 960 MB of payload. Allow extra space for
+metadata and temporary files. The writer requires a 16 MiB reserve. A
+preview needs an additional 64 MiB of free space and uses about 0.5 GiB
+of memory. Catalogue generation uses NumPy. Only preview rendering needs
+SciPy and Pillow.
+
+~~~sh
+cat > full.yaml <<'YAML'
+Version: 1
+Preset: v2.1
+Output: sky
+Sample: false
+YAML
+spectre generate-synthetic-sky full.yaml --generate
+spectre generate-synthetic-sky full.yaml --verify-only
+spectre generate-synthetic-sky full.yaml --preview images
+~~~
+
+Choose one operation explicitly. Output is relative to the YAML file.
+Preview paths are relative to the working directory. Both require fresh
+destinations. To resume an interrupted generation use the original YAML
+with `--resume`. It checks the plan and completed blocks and refuses a
+sealed destination. To regenerate displays, supply another new preview
+path. No generator runs during verification or preview. The command
+prints JSON on success. Usage errors return 2, integrity or I/O errors
+return 5 and insufficient space returns 6.
+
+Version 1 describes the YAML. The binary schema and recipe have separate
+versions. Use one of these presets.
+
+- `v1` includes an isotropic field, warped disks with eight embedded
+  clusters, a bulge and two clouds.
+- `v2` replaces the last 600,000 isotropic stars by four landmarks.
+  The historical sharp radius step creates a stripe on the shorter arm.
+- `v2.1` keeps the same draws and replaces only that 0.18 degree step by
+  a cubic transition from 0.75 to 0.91 in the arm's uniform variate.
+
+Optional `Seed` is an unsigned 32-bit integer. The reference seed is
+728435921. Other seeds create custom skies. Keep the preset and seed
+with each source ID when comparing skies. Optional `ChunkSize` sets
+the number of generated rows per batch from 1 to 100000. It defaults
+to 100000. Storage and verification use fixed blocks. For byte-level
+comparisons pin the numerical environment, including NumPy and BLAS.
+
+### Reading synthetic blocks
+
+The catalogue is self-contained. Move the entire directory, then update
+Output in the YAML. A full product has `manifest.json` and
+`manifest.complete`. A sample has `sample.json` and `sample.complete`.
+The completion marker contains the SHA-256 of the manifest. The payload
+digest covers the concatenated bytes of 200 relative files from
+`000.bin` through `199.bin`. The writer also keeps `plan.json` and
+per-block `.sha` checkpoints. The authoritative exposure is the top-level
+`exposure` entry. The legacy `config` section preserves original recipe
+parameters, including an unused trial stretch.
+
+~~~python
+from pathlib import Path
+
+from spectre.IO.StarCatalog import SyntheticCatalog, SyntheticSky
+
+recipe = SyntheticCatalog.Recipe("v2.1", sample=False)
+for rows in SyntheticCatalog.stream(Path("sky"), recipe, only=["spiral"]):
+    vectors = SyntheticSky.inertial(rows)
+    xyz = rows["XYZ"]
+~~~
+
+Use the build's `python-spectre` interpreter. Omit `only` for all rows
+or use `disable=["one", "two"]` to exclude the clouds. Exhaust the stream
+to check the full payload digest. The packed little-endian 48-byte fields
+are uint64 id, float64 lon and lat in degrees, uint8 component and pop,
+uint16 T in kelvin, float32 A at 550 nm in magnitudes, float32 intrinsic
+relative Y (L) and three float32 attenuated XYZ values. Population codes
+0 through 4 indicate cool giant, older, intermediate, young and hot.
+Keep IDs as unsigned integers. Some manifest endpoints are decimal strings.
+
+The table lists codes and names from
+`src/IO/StarCatalog/Python/SyntheticSky.py`. The common entry point is
+`generate_synthetic_sky`.
+
+| Code | Filter | Generator |
+|---|---|---|
+| 0 | iso | `generate_isotropic_field` |
+| 1 | thin | `generate_disk(thin=True)` |
+| 2 | thick | `generate_disk(thin=False)` |
+| 3 | bulge | `generate_bulge` |
+| 4 | one | `generate_cloud_one` |
+| 5 | two | `generate_cloud_two` |
+| 6 | spiral | `generate_spiral_galaxy` |
+| 7 | globular | `generate_globular_cluster` |
+| 8 | open-cluster | `generate_open_cluster` |
+| 9 | red-association | `generate_red_association` |
+
+Subtract 2^63 from each ID. For v1 the result is the physical row index.
+For both v2 variants the three successive ranges are [0,2400000),
+[20000000,20600000) and [3000000,20000000). Block 28 mixes globular
+and open-cluster rows. Never derive a file offset from the ID alone.
+
+The fixed right-handed sphere aligns local east and north at synthetic
+(−80°, −33°) to RA 81.28°, Dec −69.78°. The analytic multi-lobe XYZ
+approximation follows Wyman, Sloan and Shirley (2013), *Simple Analytic
+Approximations to the CIE XYZ Color Matching Functions*. No CIE data
+table is distributed. Planck spectra at 380–780 nm in 5 nm increments
+are normalized by intrinsic Y before one combined attenuation at unity
+frequency shift. These relative units carry no measured Gaia bands,
+D1 fits, astrometric validity or calibrated lux.
+
+Use the individual source vectors, unsigned IDs and spectra in a dedicated
+synthetic adapter. Native observation, fitted-response and page readers
+expect different products. A future adapter must define shifted response,
+domain checks and branch identity. The optional `sky.png`, `landmarks.png`,
+`camera-replay.json` and v2-family `spiral.png` are for inspection.
+Sample previews weight light by 100, which preserves the expected scale
+but increases visible shot noise.

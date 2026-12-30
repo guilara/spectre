@@ -2,7 +2,7 @@
 # See LICENSE.txt for details.
 
 if (ENABLE_PYTHON)
-  foreach(module Acquisition Esa Gaia PageStream Prepare)
+  foreach(module Acquisition Esa Gaia PageStream Prepare SyntheticSky)
     spectre_add_python_test(
       "Unit.IO.StarCatalog.${module}"
       "Test_${module}.py"

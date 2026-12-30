@@ -14,6 +14,9 @@ spectre_python_add_module(
   Python/Pages.py
   Python/Photometry.py
   Python/Prepare.py
+  Python/SyntheticCatalog.py
+  Python/SyntheticPreview.py
+  Python/SyntheticSky.py
   )
 
 # Hash2 and precise JSON parsing use recent Boost headers. Keep the
