@@ -103,3 +103,8 @@ if (ENABLE_PYTHON)
   set_tests_properties(Unit.ParallelAlgorithms.RayTracer.InputPublication
     PROPERTIES LABELS "unit;parallel" TIMEOUT 180 PROCESSORS 2)
 endif()
+
+# Explicit private driver only. Never register a physical check with CTest.
+add_spectre_executable(ScreenOwnerCheck EXCLUDE_FROM_ALL ScreenOwnerCheck.cpp)
+target_link_libraries(ScreenOwnerCheck PRIVATE
+  ScreenTileDiagnostics Options Parallel HDF5::HDF5)
