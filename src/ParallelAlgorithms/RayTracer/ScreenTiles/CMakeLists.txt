@@ -33,6 +33,7 @@ spectre_target_headers(ScreenTileProtocol
   DirectBudget.hpp
   AnalyticLaunch.hpp
   LiveFrame.hpp
+  OwnerCapture.hpp
   OwnerMask.hpp
   Radix.hpp
   Retention.hpp

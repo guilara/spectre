@@ -2,10 +2,14 @@
 // See LICENSE.txt for details.
 
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenResults.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/OwnerCapture.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <stdexcept>
 #include <utility>
+
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/Retention.hpp"
 
 namespace screen_tiles {
 namespace {
@@ -100,4 +104,110 @@ std::vector<double> result_fields(
   }
   return fields;
 }
+
+namespace capture {
+namespace {
+void put(std::span<uint8_t>& bytes, uint64_t word) {
+  require(bytes.size() >= 8);
+  for (size_t j = 0; j < 8; ++j)
+    bytes[j] = static_cast<uint8_t>(word >> (8 * j));
+  bytes = bytes.subspan(8);
+}
+void number(std::span<uint8_t>& bytes, double x) {
+  const auto word = std::bit_cast<uint64_t>(x);
+  require(((word >> 52) & 0x7ff) != 0x7ff);
+  put(bytes, word);
+}
+void point(std::span<uint8_t>& bytes,
+           const std::optional<ray_tracing::PhotonPoint>& p) {
+  number(bytes, p ? p->epoch : 0.);
+  for (size_t j = 0; j < 7; ++j)
+    number(bytes, p ? p->state[j] : 0.);
+}
+void copy_launch(const Destination& out, const ray_tracing::EventSample& sample,
+                 size_t key, bool center) {
+  using namespace ray_tracing;
+  out.check(center ? Phase::Centers : Phase::Direct);
+  auto bytes = out.storage;
+  put(bytes, out.frame);
+  put(bytes, key);
+  const auto& r = sample.members.front().result;
+  // This private version covers one analytic member, no emission window
+  // and no restarted tangent. Other policies require a separate contract.
+  if (r.stop == PhotonStop::Source)
+    require(r.event && r.visibility == SourceVisibility::Reached &&
+            r.evidence == SourceEvidence::Crossing);
+  else
+    require(r.visibility == SourceVisibility::Unknown &&
+            r.evidence == SourceEvidence::Incomplete);
+  if (center && (out.mask & retention::Beam)) {
+    const auto reason = sample.reason;
+    const bool valid = reason == DerivativeReason::Valid;
+    require(valid || reason == DerivativeReason::Missing ||
+            reason == DerivativeReason::Boundary ||
+            reason == DerivativeReason::Grazing ||
+            reason == DerivativeReason::ReadoutFailure ||
+            reason == DerivativeReason::IllConditioned);
+    require(valid == sample.sphere_columns.has_value());
+    for (size_t i = 0; i < 2; ++i)
+      for (size_t j = 0; j < 7; ++j)
+        number(bytes, valid ? (*sample.sphere_columns)[i][j] : 0.);
+    put(bytes, uint64_t(valid) | (uint64_t(reason) << 8));
+  }
+  if (out.mask & retention::Endpoints) {
+    point(bytes, r.event);
+    point(bytes, r.safe);
+    put(bytes, uint64_t(r.event.has_value()) |
+                   (uint64_t(r.safe.has_value()) << 1) |
+                   (uint64_t(r.stop) << 8) | (uint64_t(r.visibility) << 16) |
+                   (uint64_t(r.evidence) << 24));
+  }
+  require(bytes.empty());
+}
+}  // namespace
+void Destination::check(Phase phase) const {
+  const auto& h = grant.header;
+  require(credits.producing(grant) &&
+          h.version_phase == (0x100 | uint64_t(phase)) &&
+          h.binding == binding && h.generation == generation &&
+          h.attempt == attempt && h.owner == owner && h.count == 1 &&
+          mask > 0 && mask <= 7);
+  size_t stride = 0;
+  if (phase == Phase::Centers &&
+      (mask & (retention::Beam | retention::Endpoints)))
+    stride = sizeof(Address) + (mask & retention::Beam ? sizeof(Beam) : 0) +
+             (mask & retention::Endpoints ? sizeof(Endpoints) : 0);
+  else if (phase == Phase::Direct && (mask & retention::Endpoints))
+    stride = sizeof(Address) + sizeof(Endpoints);
+  else if (phase == Phase::Priorities && (mask & retention::Refinement))
+    stride = sizeof(PriorityRow);
+  require(stride != 0 && storage.size() == stride);
+}
+void Destination::copy_priority(size_t key, const Score& score) const {
+  check(Phase::Priorities);
+  require(score.influence > 0.);
+  auto bytes = storage;
+  put(bytes, frame);
+  put(bytes, key);
+  const auto digits = priority(score, key);
+  std::fill(std::copy(digits.begin(), digits.end(), bytes.begin()), bytes.end(),
+            0);
+}
+void commit(Record& record, const ray_tracing::EventSample& sample, size_t key,
+            bool center, bool fail, const Destination* destination) {
+  using ray_tracing::PhotonStop;
+  require(record.state == Record::State::Running);
+  const auto terminal = d::direct_reply(key, sample);
+  const auto stop = terminal.value.stop;
+  require(terminal.work.attempts == 1 &&
+          (stop == PhotonStop::Source || stop == PhotonStop::EnergyLimit ||
+           stop == PhotonStop::TimeLimit || stop == PhotonStop::EscapeRadius));
+  auto fields = result_fields(sample, terminal, center);
+  if (fail)
+    throw std::runtime_error("Injected sparse failure before commit");
+  if (destination)
+    copy_launch(*destination, sample, key, center);
+  record.commit(std::move(fields), terminal.work);
+}
+}  // namespace capture
 }  // namespace screen_tiles

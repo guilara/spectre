@@ -17,7 +17,12 @@
 #include <string>
 #include <vector>
 
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/AnalyticLaunch.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Capture.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/Diagnostics/ScreenProbe.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/ImageOutput.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/LiveFrame.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/OwnerCapture.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Radix.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenStorage.hpp"
 #include "WriterFixture.hpp"
@@ -313,7 +318,8 @@ struct Stage {
   Byte *coverage, *writer, *reader, *page;
   std::optional<Credits> credits;
   size_t live = 0, high = 0, blocked = 0;
-  Stage(const Stream& s, const capture::Layout& l, size_t limit, Word binding)
+  Stage(const Stream& s, const capture::Layout& l, size_t limit, Word binding,
+        Word generation = 1)
       : arena(l.bytes(), limit) {
     size_t packet = 64 + chunk * s.stride;
     for (auto& p : queue) {
@@ -329,7 +335,7 @@ struct Stage {
     std::uninitialized_value_construct_n(slots, 2);
     ensure(arena.used == arena.capacity && s.stride == l.stride);
     credits.emplace(std::span<Credits::Slot>(slots, 2), l, limit, s.phase,
-                    binding, 1, 1, chunk);
+                    binding, generation, 1, chunk);
   }
 };
 static_assert(sizeof(Stage) < 1024);
@@ -526,7 +532,11 @@ void stage(Fixture& f, size_t mask, const Path& path, const Path& image_root,
               int(file.writing), current, limit, entries);
   file.handle.close();
 }
-void verify(const Fixture& f, size_t mask, const Path& path, const Path& root) {
+void check_row(const Fixture&, const Byte* row, size_t mask, Phase phase,
+               size_t key) {
+  oracle(row, mask, phase, key);
+}
+void verify(const auto& f, size_t mask, const Path& path, const Path& root) {
   ensure(mask > 0 && mask <= 7);
   ensure(required(f, mask) <= arena_limit);
   auto expected = header(f, mask, verify_image(f, root));
@@ -556,7 +566,7 @@ void verify(const Fixture& f, size_t mask, const Path& path, const Path& root) {
             while (q < 2640 && !wanted(f, s.phase, q))
               ++q;
             ensure(q < 2640);
-            oracle(a.reader + j * s.stride, mask, s.phase, q++);
+            check_row(f, a.reader + j * s.stride, mask, s.phase, q++);
           }
           rows += count;
         }
@@ -578,7 +588,7 @@ void verify(const Fixture& f, size_t mask, const Path& path, const Path& root) {
               int(file.writing), current, limit, entries);
   file.handle.close();
 }
-void publish_private(const Fixture& f, size_t mask, const Path& path,
+void publish_private(const auto& f, size_t mask, const Path& path,
                      const Path& root, const Path& dest) {
   verify(f, mask, path, root);
   fs::create_hard_link(path, dest);
@@ -749,4 +759,647 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.Companion",
               sizeof(Fixture));
   CHECK(H5Fget_obj_count(H5F_OBJ_ALL, H5F_OBJ_FILE) == 0);
 }
+
+namespace owner_case {
+namespace rt = ray_tracing;
+using Reason = rt::DerivativeReason;
+using Stop = rt::PhotonStop;
+using Target = capture::Destination;
+constexpr std::array<Reason, 9> reasons{
+    Reason::Valid,          Reason::Grazing,        Reason::Boundary,
+    Reason::ReadoutFailure, Reason::IllConditioned, Reason::Missing,
+    Reason::Missing,        Reason::Missing,        Reason::Valid};
+
+Config configuration(size_t event, size_t k) {
+  PhysicalFrame f{};
+  f.width = 18;
+  f.height = 11;
+  f.margin = true;
+  f.horizontal = 90.;
+  f.eligible = 2312;
+  f.event.position = {10., 0., 0.};
+  f.event.epoch = double(event);
+  orient(f, {0., 1., 0.}, {0., 0., 1.}, {});
+  Config c{18, 11,  7, f.decision(k), event + 1, 1, 113,
+           0,  512, 0, 536870912,     6,         1, 0};
+  c.direct = DirectBudget::parse("CountV1 Absolute " + std::to_string(k));
+  auto& s = c.snapshot;
+  s.frame = std::make_shared<PhysicalFrame>(f);
+  s.operation = Operation::Synthetic;
+  s.batch = 1;
+  s.compact = true;
+  s.quiet = true;
+  s.image.emplace();
+  s.image->run = "injected-v2";
+  s.image->camera = "margin";
+  s.image->sequence = "owners";
+  s.image->frame = frame + event;
+  s.retention = RetentionPlan::bind(*s.image, s.operation, c.frame, 0);
+  c.validate(2, true);
+  return c;
+}
+
+struct Case : Fixture {
+  Config config;
+  std::array<Priority, 2640> digits{};
+  std::vector<Byte> choices{};
+  Word content = 0;
+  explicit Case(size_t event, size_t count)
+      : Fixture(count), config(configuration(event, count)) {
+    expected.fill(false);
+  }
+  Word id() const { return config.snapshot.image->frame; }
+  Word decision() const { return config.frame; }
+};
+Word token(const Case& f, size_t mask) {
+  return RetentionPlan::bind(*f.config.snapshot.image, Operation::Synthetic,
+                             f.decision(), mask)
+      .binding();
+}
+Seal header(const Case& f, size_t mask, const Proof& proof) {
+  return {manufactured, 2,        f.id(),   f.decision(), mask, 330, 2312,
+          f.k,          proof[0], proof[1], proof[2],     0,    0,   0};
+}
+Proof verify_image(const Case& f, const Path& root) {
+  Hash pixels{};
+  auto actual =
+      image::read(root, [&](const auto&, const auto&, const image::Tile& t) {
+        const auto sum = codec::checksum(t);
+        pixels.append(&sum, 8);
+      });
+  auto wanted_plan = image_plan(f.config, f.choices);
+  ensure(actual.image.choices == f.choices && pixels.value == f.content);
+  for (size_t q = 0; q < 2640; ++q)
+    ensure(bool(actual.image.choices[q / 8] & (1U << (q % 8))) ==
+           f.expected[q]);
+  actual.generation = wanted_plan.generation = 1;
+  actual.attempt = wanted_plan.attempt = 1;
+  const auto identity = codec::identity(actual);
+  ensure(identity == codec::identity(wanted_plan));
+  Word manifest{};
+  File file(root / "frame.h5", false);
+  Data(file.handle.get(), "ManifestChecksum", 1, false, H5T_STD_U64LE)
+      .transfer(false, 0, 1, &manifest, H5T_NATIVE_UINT64);
+  return {identity, pixels.value, manifest};
+}
+
+// The typed inputs are distinguishable by event, member, block and lane.
+// Only initial camera data is used. No ray is evolved.
+rt::EventSample sample(const FramePlan& plan, size_t id) {
+  const auto data = initial_data(*plan.snapshot.frame, id);
+  rt::EventSample s{};
+  std::copy_n(data.begin() + 2, 3, s.screen.direction.begin());
+  for (size_t j = 0; j < 2; ++j)
+    std::copy_n(data.begin() + 5 + 3 * j, 3, s.screen.tangents[j].begin());
+  auto& m = s.members.emplace_back();
+  m.attempts = 1;
+  auto& r = m.result;
+  const auto tag = id % 9;
+  const double x = 1000000. * plan.snapshot.frame->event.epoch + 100. * id;
+  r.stop = tag == 5   ? Stop::EnergyLimit
+           : tag == 6 ? Stop::EscapeRadius
+           : tag == 7 ? Stop::TimeLimit
+                      : Stop::Source;
+  if (r.stop == Stop::Source) {
+    r.visibility = rt::SourceVisibility::Reached;
+    r.evidence = rt::SourceEvidence::Crossing;
+    m.sky = std::array{0., 1., 0.};
+  }
+  if (tag != 6 && tag != 7)
+    r.event.emplace();
+  if (tag != 5 && tag != 7)
+    r.safe.emplace();
+  for (auto* block : {&r.event, &r.safe}) {
+    if (!*block)
+      continue;
+    const double start = x + (block == &r.event ? 20. : 40.);
+    (*block)->epoch = -start;
+    for (size_t j = 0; j < 7; ++j)
+      (*block)->state[j] = start + j + 1;
+  }
+  if (id < plan.population()) {
+    s.reason = reasons[tag];
+    r.grazing = s.reason == Reason::Grazing;
+    m.boundary = s.reason == Reason::Boundary;
+    if (s.reason == Reason::Valid) {
+      s.jacobian.emplace();
+      (*s.jacobian)[0][0] = 1. + id % 3;
+      s.sphere_columns.emplace();
+      for (size_t i = 0; i < 14; ++i)
+        (*s.sphere_columns)[i / 7][i % 7] = x + i + 1;
+    }
+  }
+  return s;
+}
+Priority independent_priority(const Score& score, Word q) {
+  Priority result{};
+  result[0] = score.boundary ? 0 : score.sigma ? 1 : 2;
+  auto encode = [&](size_t offset, Word bits) {
+    for (size_t j = 8; j > 0; --j) {
+      result[offset + j - 1] = static_cast<Byte>(bits);
+      bits >>= 8;
+    }
+  };
+  auto descending = [](double x) {
+    return ~std::bit_cast<Word>(x == 0. ? 0. : x);
+  };
+  encode(1,
+         descending(score.boundary ? score.mixing : score.sigma.value_or(0.)));
+  encode(9, descending(score.influence));
+  encode(17, q);
+  return result;
+}
+void check_row(const Case& f, const Byte* row, size_t mask, Phase phase,
+               size_t key) {
+  ensure(get(row) == f.id() && get(row + 8) == key);
+  row += 16;
+  if (phase == Phase::Priorities) {
+    ensure(std::equal(f.digits[key].begin(), f.digits[key].end(), row));
+    for (size_t i = 25; i < 32; ++i)
+      ensure(!row[i]);
+    return;
+  }
+  const size_t id = key + (phase == Phase::Direct ? 330 : 0);
+  const size_t tag = id % 9;
+  const size_t base = 1000000 * (f.id() - frame) + 100 * id;
+  auto same = [](const Byte* p, double x) {
+    ensure(get(p) == std::bit_cast<Word>(x));
+  };
+  if (phase == Phase::Centers && (mask & 1)) {
+    constexpr std::array<Word, 9> flags{1,   1024, 1280, 1792, 2048,
+                                        768, 768,  768,  1};
+    ensure(get(row + 112) == flags[tag]);
+    for (size_t j = 1; j <= 14; ++j)
+      same(row + 8 * (j - 1), flags[tag] == 1 ? double(base + j) : 0.);
+    row += 120;
+  }
+  if (mask & 4) {
+    constexpr std::array<Word, 9> flags{
+        3, 3, 3, 3, 3, 0x03020101, 0x03020202, 0x03020300, 3};
+    ensure(get(row + 128) == flags[tag]);
+    for (size_t i = 0; i < 2; ++i) {
+      const bool present = flags[tag] & (1UL << i);
+      double first = double(base + 20 * (1 + i));
+      same(row, present ? -first : 0.);
+      for (size_t j = 1; j <= 7; ++j)
+        same(row + 8 * j, present ? first + j : 0.);
+      row += 64;
+    }
+  }
+}
+
+struct Sink {
+  Case& f;
+  size_t mask;
+  Stream stream;
+  Stage stage;
+  Data data;
+  size_t rows = 0, refusals = 0;
+  Sink(Case& input, size_t bits, Stream s, File& file)
+      : f(input),
+        mask(bits),
+        stream(s),
+        stage(s, layout(input, s, bits), arena_limit, token(input, bits),
+              input.config.generation),
+        data(file.handle.get(), s.name, s.rows * s.stride, true) {}
+  void consume(size_t slot) {
+    auto& p = stage.queue.at(slot);
+    ensure(stage.credits->submitted(p.grant));
+    const auto n = stream.stride;
+    std::copy_n(p.copies[3], 64 + n, stage.writer);
+    std::copy_n(stage.writer + 64, n, stage.page + 64);
+    packet_header(stage.page, p.grant, n);
+    ensure(std::equal(stage.page, stage.page + 64, stage.writer));
+    auto key = get(stage.writer + 72);
+    ensure(key < (stream.phase == Phase::Centers ? 330UL : 2640UL) &&
+           wanted(f, stream.phase, key) &&
+           owner(f, stream.phase, key) == p.grant.header.owner &&
+           !stage.coverage[key]);
+    check_row(f, stage.writer + 64, mask, stream.phase, key);
+    stage.coverage[key] = 1;
+    size_t rank = 0;
+    for (size_t q = 0; q < key; ++q)
+      rank += wanted(f, stream.phase, q);
+    data.transfer(true, n * rank, n, stage.writer + 64);
+    data.transfer(false, n * rank, n, stage.reader);
+    ensure(std::equal(stage.reader, stage.reader + n, p.copies[0] + 64));
+    stage.credits->release(p.grant);
+    --stage.live;
+    ++rows;
+  }
+  Target reserve(size_t tile) {
+    auto& c = *stage.credits;
+    auto grant = c.acquire(tile, 1);
+    if (!grant) {
+      ++refusals;
+      ensure(stage.live == 2);
+      consume(1);
+      consume(0);
+      grant = c.acquire(tile, 1);
+    }
+    auto& p = stage.queue.at(grant.value().slot);
+    p.grant = *grant;
+    Target target{c,
+                  *grant,
+                  f.id(),
+                  token(f, mask),
+                  f.config.generation,
+                  1,
+                  mask,
+                  tile,
+                  {p.scratch, stream.stride}};
+    target.check(stream.phase);
+    return target;
+  }
+  void handoff(const Target& out) {
+    auto& p = stage.queue.at(out.grant.slot);
+    auto& copies = p.copies;
+    auto n = stream.stride;
+    std::copy_n(p.scratch, n, copies[0] + 64);
+    packet_header(copies[0], out.grant, n);
+    for (size_t i = 1; i < 4; ++i)
+      std::copy_n(copies[i - 1], 64 + n, copies[i]);
+    stage.credits->submit(out.grant);
+    std::fill_n(p.scratch, n, 0xff);
+    stage.high = std::max(stage.high, ++stage.live);
+  }
+  Word drain() {
+    if (stage.live == 2)
+      consume(1);
+    if (stage.live)
+      consume(0);
+    ensure(rows == stream.rows && !stage.credits->outstanding());
+    Hash hash{};
+    for (size_t j = 0; j < rows; ++j) {
+      data.transfer(false, j * stream.stride, stream.stride, stage.reader);
+      hash.append(stage.reader, stream.stride);
+    }
+    std::printf(
+        "OWNER stage=%zu rows=%zu peak=%zu high=%zu refused=%zu live=%zu\n",
+        size_t(stream.phase), rows, stage.arena.used + 4096, stage.high,
+        refusals, stage.live);
+    return hash.value;
+  }
+};
+
+// Provider callbacks have no context argument. This lease is scoped to one
+// synchronous advance and never enters the tile, a message or the renderer.
+thread_local const Target* current = nullptr;
+thread_local size_t produced = 0;
+thread_local bool fail_before_commit = false;
+void inject(const FramePlan& plan, size_t id, size_t generation, size_t tile,
+            int, Record& record) {
+  const bool center = id < plan.population();
+  if (current) {
+    current->check(center ? Phase::Centers : Phase::Direct);
+    ensure(current->owner == tile && current->generation == generation &&
+           current->frame == plan.snapshot.image->frame);
+  }
+  ++produced;
+  record.begin();
+  try {
+    auto input = sample(plan, id);
+    capture::commit(record, input, center ? id : id - plan.population(), center,
+                    fail_before_commit, current);
+    input.sphere_columns.emplace();
+    input.members.front().result = {};
+    input.reason = Reason::NotSmooth;
+    input.members.clear();
+  } catch (...) {
+    record.state = Record::State::Failed;
+    throw;
+  }
+}
+using Tiles = std::array<TileState, 6>;
+constexpr std::array<size_t, 6> order{5, 0, 3, 1, 4, 2};
+
+void run(Case& f, Tiles& tiles, size_t mask, const Path& dir) {
+  const auto& c = f.config;
+  auto& e = example_provider;
+  const Provider provider{e.selected,      e.center, e.direct, e.check_pixel,
+                          e.after_service, e.probe,  e.finish, inject};
+  const auto root = dir / "image", candidate = dir / "candidate",
+             published = dir / "published";
+  ensure(fs::create_directory(dir));
+  std::optional<File> file;
+  if (mask) {
+    ensure(required(f, mask) <= arena_limit);
+    file.emplace(candidate, true);
+  }
+  const auto schema = streams(mask, f.k);
+  Seal seal{};
+  std::optional<Sink> sink;
+  auto start = [&](size_t index) {
+    const auto& s = schema[index];
+    if (!s.active)
+      return;
+    if (s.rows)
+      sink.emplace(f, mask, s, *file);
+    else {
+      Data empty(file->handle.get(), s.name, 0, true);
+      seal[11 + index] = Hash{}.value;
+    }
+  };
+  auto end = [&](size_t index) {
+    if (sink) {
+      seal[11 + index] = sink->drain();
+      sink.reset();
+    }
+  };
+  produced = 0;
+  auto advance = [&](size_t t, Kind kind) {
+    Message msg{c, c.generation, 0, t, 0, 0, kind};
+    for (size_t steps = 0; steps < 5000; ++steps) {
+      const size_t dest = msg.destination;
+      std::optional<Target> grant;
+      if (sink && (kind == Kind::Centers || kind == Kind::Rays) &&
+          (kind == Kind::Centers || tiles[t].live->mask->count())) {
+        grant.emplace(sink->reserve(t));
+      }
+      struct Clear {
+        ~Clear() { current = nullptr; }
+      } clear{};
+      current = grant ? &*grant : nullptr;
+      const auto before = produced;
+      msg = tiles.at(dest).advance(c, dest, 0, 0, std::move(msg), provider);
+      current = nullptr;
+      if (grant) {
+        ensure(produced == before + 1);
+        sink->handoff(*grant);
+      }
+      if (msg.kind == Kind::Done)
+        return msg;
+      ensure(msg.kind == Kind::Pull || msg.kind == Kind::Reply ||
+             msg.kind == Kind::ContinueBatch);
+    }
+    throw std::runtime_error("Owner did not finish");
+  };
+  for (auto t : order)
+    advance(t, Kind::Prepare);
+  start(0);
+  for (auto t : order)
+    advance(t, Kind::Centers);
+  end(0);
+  ensure(produced == 330);
+  for (auto kind : {Kind::Publish, Kind::Render})
+    for (auto t : order)
+      advance(t, kind);
+  Selection selection(c.frame, c.generation, 2312, f.k);
+  for (size_t round = 0; !selection.complete; ++round) {
+    ensure(round < 26);
+    Histogram sum{selection.round};
+    for (auto t : order)
+      sum = Combine{}(sum, tiles[t].contribute(c, t, selection.round));
+    selection.accept(sum, 6);
+  }
+  size_t positive = 0;
+  start(1);
+  for (auto t : order) {
+    auto& tile = tiles[t];
+    ensure(tile.live->records.empty() &&
+           tile.live->completed_centers == f.owners.owned(t).size());
+    for (auto p : f.owners.owned(t))
+      for (size_t q = 8 * p; q < 8 * p + 8; ++q)
+        f.expected[q] = tile.live->selected(q);
+    auto audit = [&](size_t q, const Score& score) {
+      ensure(f.eligible.at(q) && f.owners.sample_owner(q) == t);
+      ++positive;
+      f.digits[q] = independent_priority(score, q);
+      if (sink) {
+        auto grant = sink->reserve(t);
+        grant.copy_priority(q, score);
+        sink->handoff(grant);
+      }
+    };
+    if (t == 0) {
+      CHECK_THROWS_AS(
+          capture::final_scores(tile, 1, c.generation, std::ref(audit)),
+          std::invalid_argument);
+      CHECK_THROWS_AS(
+          capture::final_scores(tile, t, c.generation + 1, std::ref(audit)),
+          std::invalid_argument);
+    }
+    capture::final_scores(tile, t, c.generation, std::ref(audit));
+  }
+  end(1);
+  ensure(positive == 2312);
+  std::array<size_t, 2312> ranked{};
+  size_t n = 0;
+  for (size_t q = 0; q < 2640; ++q)
+    if (f.eligible[q])
+      ranked.at(n++) = q;
+  std::sort(ranked.begin(), ranked.end(),
+            [&](auto a, auto b) { return f.digits[a] < f.digits[b]; });
+  for (size_t j = 0; j < ranked.size(); ++j)
+    ensure(f.expected[ranked[j]] == (j < f.k));
+  start(2);
+  for (auto t : order)
+    collect_mask(c, advance(t, Kind::Rays), f.choices);
+  end(2);
+  ensure(produced == 330 + f.k);
+  auto plan = image_plan(c, f.choices);
+  image::begin(root, plan);
+  image::PackWriter writer(root, plan, 0);
+  for (auto t : order) {
+    advance(t, Kind::Correct);
+    ensure(!tiles[t].work);
+    writer.submit(c.generation, 1, t, tiles[t].output);
+  }
+  Hash pixels{};
+  for (auto& tile : tiles) {
+    auto sum = codec::checksum(tile.output);
+    pixels.append(&sum, 8);
+    tile.output = {};
+  }
+  f.content = pixels.value;
+  for (auto t : order) {
+    advance(t, Kind::Release);
+    ensure(!tiles[t].live && !tiles[t].work);
+  }
+  const auto receipt = writer.finish();
+  image::publish(root, plan, {receipt});
+  const auto proof = verify_image(f, root);
+  if (mask) {
+    const auto values = header(f, mask, proof);
+    std::copy_n(values.begin(), 11, seal.begin());
+    Data(file->handle.get(), "Seal", seal.size(), true, H5T_STD_U64LE)
+        .transfer(true, 0, seal.size(), seal.data(), H5T_NATIVE_UINT64);
+    file->handle.close();
+    publish_private(f, mask, candidate, root, published);
+    verify(f, mask, published, root);
+  } else
+    ensure(!fs::exists(candidate) && !fs::exists(published));
+  std::printf(
+      "TYPED frame=%lu decision=%lu mask=%zu K=%zu calls=%zu pixels=%lu "
+      "manifest=%lu disk=%zu\n",
+      f.id(), c.frame, mask, f.k, produced, f.content, proof[2],
+      mask ? size_t(fs::file_size(published)) : 0UL);
+}
+
+void negative(Case& f, const Path& dir) {
+  const auto root = dir / "image", dest = dir / "refused";
+  auto path = dir / "published";
+  const auto before = verify_image(f, root);
+  ++f.config.frame;
+  CHECK_THROWS_AS(verify(f, 7, path, root), std::runtime_error);
+  --f.config.frame;
+  ++f.config.snapshot.image->frame;
+  CHECK_THROWS_AS(verify(f, 7, path, root), std::runtime_error);
+  --f.config.snapshot.image->frame;
+  for (auto cause : {"duplicate", "missing", "status", "frame"}) {
+    const auto copy = dir / cause;
+    ensure(fs::copy_file(path, copy));
+    damage(copy, cause);
+    CHECK_THROWS_AS(publish_private(f, 7, copy, root, dest),
+                    std::runtime_error);
+    CHECK_FALSE(fs::exists(dest));
+  }
+  const auto incompatible = dir / "old-version";
+  ensure(fs::copy_file(path, incompatible));
+  {
+    Handle file(H5Fopen(incompatible.c_str(), H5F_ACC_RDWR, H5P_DEFAULT),
+                H5Fclose);
+    Word version = 1;
+    Data(file.get(), "Seal", 14, false, H5T_STD_U64LE)
+        .transfer(true, 1, 1, &version, H5T_NATIVE_UINT64);
+  }
+  CHECK_THROWS_AS(publish_private(f, 7, incompatible, root, dest),
+                  std::runtime_error);
+  CHECK(verify_image(f, root) == before);
+  verify(f, 7, path, root);
+}
+void failures(Case& f) {
+  const auto plan = FramePlan::read(f.config);
+  const OwnerMask::Layout sphere(4, 2, 2);
+  OwnerMask spherical(sphere, 1, {0, 0, 0, 0});
+  CHECK(spherical.center_at(2) == 6);
+  CHECK_THROWS_AS(spherical.center_at(4), std::out_of_range);
+  for (size_t i = 4; i <= 11; ++i) {
+    auto s = sample(plan, 7);
+    s.members[0].result.stop = static_cast<Stop>(i);
+    Record r{};
+    r.begin();
+    CHECK_THROWS_AS(capture::commit(r, s, 7, true, false),
+                    std::invalid_argument);
+    CHECK(r.fields.empty());
+  }
+  auto s = sample(plan, 0);
+  const auto stream = streams(7, f.k)[0];
+  Stage stage(stream, layout(f, stream, 7), arena_limit, token(f, 7));
+  auto& credits = *stage.credits;
+  auto grant = credits.acquire(0, 1).value();
+  Target target{credits,     grant, f.id(),
+                token(f, 7), 1,     1,
+                7,           0,     {stage.queue[0].scratch, 272}};
+  Record r{};
+  r.begin();
+  CHECK_THROWS_AS(capture::commit(r, s, 0, true, true, &target),
+                  std::runtime_error);
+  s.sphere_columns.reset();
+  CHECK_THROWS_AS(capture::commit(r, s, 0, true, false, &target),
+                  std::invalid_argument);
+  s = sample(plan, 0);
+  s.members.front().result.event.reset();
+  CHECK_THROWS_AS(capture::commit(r, s, 0, true, false, &target),
+                  std::invalid_argument);
+  s = sample(plan, 0);
+  s.members[0].attempts = 0;
+  s.reason = Reason::Pole;
+  CHECK_THROWS_AS(capture::commit(r, s, 0, true, false, &target),
+                  std::invalid_argument);
+  CHECK(r.fields.empty());
+  for (auto reason : {Reason::Pole, Reason::NotRequested, Reason::SideFailure,
+                      Reason::Mixed, Reason::NotSmooth, Reason::Ambiguous}) {
+    s = sample(plan, 7);
+    s.reason = reason;
+    CHECK_THROWS_AS(capture::commit(r, s, 7, true, false, &target),
+                    std::invalid_argument);
+  }
+  for (auto evidence : {rt::SourceEvidence::EmptySupport,
+                        rt::SourceEvidence::SearchedSupport}) {
+    s = sample(plan, 7);
+    s.members.front().result.evidence = evidence;
+    s.members.front().result.visibility = rt::SourceVisibility::Excluded;
+    CHECK_THROWS_AS(capture::commit(r, s, 7, true, false, &target),
+                    std::invalid_argument);
+  }
+  s = sample(plan, 0);
+  (*s.sphere_columns)[1][6] = std::numeric_limits<double>::infinity();
+  CHECK_THROWS_AS(capture::commit(r, s, 0, true, false, &target),
+                  std::invalid_argument);
+  s = sample(plan, 0);
+  s.members.front().result.safe->state[4] =
+      std::numeric_limits<double>::quiet_NaN();
+  CHECK_THROWS_AS(capture::commit(r, s, 0, true, false, &target),
+                  std::invalid_argument);
+  s.members.clear();
+  CHECK_THROWS_AS(capture::commit(r, s, 0, true, false, &target),
+                  std::invalid_argument);
+  ++target.grant.header.generation;
+  CHECK_THROWS_AS(target.check(Phase::Centers), std::invalid_argument);
+  target.grant = grant;
+  // Fail inside the actual tile transaction. No cursor advance or second
+  // provider invocation is permitted for the failed authorization.
+  TileState tile{};
+  const auto& c = f.config;
+  auto& e = example_provider;
+  const Provider provider{e.selected,      e.center, e.direct, e.check_pixel,
+                          e.after_service, e.probe,  e.finish, inject};
+  auto attempt = [&](Kind kind) {
+    return tile.advance(c, 0, 0, 0, Message{c, c.generation, 0, 0, 0, 0, kind},
+                        provider);
+  };
+  attempt(Kind::Prepare);
+  current = &target;
+  fail_before_commit = true;
+  produced = 0;
+  CHECK_THROWS_AS(attempt(Kind::Centers), std::runtime_error);
+  current = nullptr;
+  fail_before_commit = false;
+  CHECK(tile.live->cursor == 0);
+  CHECK(tile.live->records.at(0).state == Record::State::Failed);
+  CHECK_THROWS_AS(attempt(Kind::Centers), std::invalid_argument);
+  CHECK(produced == 1);
+  credits.cancel();
+  CHECK_THROWS_AS(target.check(Phase::Centers), std::invalid_argument);
+  CHECK(!credits.outstanding());
+}
+SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.OwnerCapture",
+                  "[Unit][Parallel]") {
+  const auto dir =
+      fs::temp_directory_path() /
+      ("ScreenTiles-owners-" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  REQUIRE(fs::create_directory(dir));
+  Tiles tiles{};
+  std::printf(
+      "TYPED_ABI destination=%zu sink=%zu oracle=%zu tile=%zu record=%zu "
+      "sample=%zu\n",
+      sizeof(Target), sizeof(Sink), sizeof(Case), sizeof(TileState),
+      sizeof(Record), sizeof(rt::EventSample));
+  Case first(0, 231);
+  failures(first);
+  run(first, tiles, 0, dir / "off");
+  for (size_t mask = 1; mask <= 7; ++mask) {
+    Case f(0, 231);
+    Tiles fresh{};
+    auto root = dir / std::to_string(mask);
+    run(f, fresh, mask, root);
+    CHECK(f.choices == first.choices);
+    CHECK(f.content == first.content);
+    if (mask == 7) {
+      negative(f, root);
+      Case next(1, 231);
+      run(next, fresh, 7, dir / "next");
+      CHECK_THROWS_AS(verify(next, 7, root / "published", root / "image"),
+                      std::runtime_error);
+    }
+  }
+  Case empty(0, 0);
+  Tiles fresh{};
+  run(empty, fresh, 7, dir / "zero");
+  CHECK(H5Fget_obj_count(H5F_OBJ_ALL, H5F_OBJ_FILE) == 0);
+}
+}  // namespace owner_case
 }  // namespace

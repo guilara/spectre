@@ -42,6 +42,15 @@ OwnerMask::Bytes OwnerMask::extract(const Layout& layout, size_t owner,
   return result;
 }
 
+size_t OwnerMask::center_at(size_t local) const {
+  if (local >= bytes_.size())
+    throw std::out_of_range("Nonlocal center index");
+  if (layout_.plane())
+    return owned_.at(local);
+  const auto r = layout_.rectangle(owner_);
+  return (r.y + local / r.width) * layout_.width() + r.x + local % r.width;
+}
+
 bool OwnerMask::selected(size_t q) const {
   if (layout_.sample_owner(q) != owner_)
     throw std::invalid_argument("Nonlocal C8 decision");

@@ -4,6 +4,7 @@
 set(LIBRARY_SOURCES
   Test_Admission.cpp
   Test_Capture.cpp
+  # Private codec and typed owner injection share the same reader.
   Test_Companion.cpp
   Test_CompactImage.cpp
   Test_GroupedImage.cpp

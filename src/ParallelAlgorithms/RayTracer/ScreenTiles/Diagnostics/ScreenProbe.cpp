@@ -26,6 +26,7 @@
 #include "ParallelAlgorithms/RayTracer/RaySources/ObserverState.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/AnalyticLaunch.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/LiveFrame.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/OwnerCapture.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenResults.hpp"
 
 namespace screen_tiles {
@@ -169,17 +170,8 @@ void solve(const auto& plan, size_t id, size_t generation, size_t tile, int pe,
           return analytic_launch(*plan.snapshot.frame, kind, key);
       return analytic_launch(plan.observer, plan.spin, kind, key);
     }();
-    const auto terminal = d::direct_reply(key, sample);
-    const auto& a = terminal.value;
-    require(terminal.work.attempts == 1 && monitor.end > monitor.start &&
-            (a.stop == PhotonStop::Source ||
-             a.stop == PhotonStop::EnergyLimit ||
-             a.stop == PhotonStop::TimeLimit ||
-             a.stop == PhotonStop::EscapeRadius));
-    auto fields = result_fields(sample, terminal, tangent);
-    if (fail)
-      throw std::runtime_error("Injected sparse failure before commit");
-    record.commit(std::move(fields), terminal.work);
+    require(monitor.end > monitor.start);
+    capture::commit(record, sample, key, tangent, fail);
     log([&] {
       const double end = clock_seconds();
       std::ostringstream out;

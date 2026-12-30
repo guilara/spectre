@@ -21,6 +21,8 @@ class OwnerMask {
   static Bytes extract(const Layout& layout, size_t owner,
                        std::span<const size_t> global);
   bool selected(size_t q) const;
+  /// Inverse of the local score and decision byte index.
+  size_t center_at(size_t local) const;
   size_t count() const;
   const Bytes& bytes() const { return bytes_; }
   /// Bind the payload to the frame, epoch and logical partition.

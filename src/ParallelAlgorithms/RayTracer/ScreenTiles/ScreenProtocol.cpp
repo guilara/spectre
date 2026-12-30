@@ -32,6 +32,7 @@
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/CompactImage.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/GroupedImage.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/LiveFrame.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/OwnerCapture.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Radix.hpp"
 
 namespace screen_tiles {
@@ -1123,6 +1124,26 @@ Histogram TileState::contribute(const Config& c, size_t tile, const Round& r) {
                   h.decisions, h.fields);
   }
   return h;
+}
+
+void capture::final_scores(
+    const TileState& state, size_t tile, size_t generation,
+    const std::function<void(size_t, const Score&)>& visit) {
+  const auto& w = state.work;
+  check(state.generation == generation && state.next == Kind::Rays &&
+        state.live && state.live->plan.distributed && state.live->mask && w &&
+        w->tile == tile && state.live->pending.empty() &&
+        state.live->records.empty());
+  const auto& mask = *state.live->mask;
+  check(w->scores.size() == 8 * mask.bytes().size());
+  for (size_t i = 0; i < w->scores.size(); ++i) {
+    const auto& score = w->scores[i];
+    if (score.influence == 0.)
+      continue;
+    const auto q = 8 * mask.center_at(i / 8) + i % 8;
+    check(w->layout.sample_owner(q) == tile && score.influence > 0.);
+    visit(q, score);
+  }
 }
 
 Message TileState::advance(const Config& c, size_t tile, int pe, int node,
