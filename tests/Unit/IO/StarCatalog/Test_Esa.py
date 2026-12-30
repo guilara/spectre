@@ -5,6 +5,7 @@
 
 import base64
 import json
+import sqlite3
 import struct
 import unittest
 from unittest.mock import MagicMock, patch
@@ -88,7 +89,9 @@ class Service:
         ]
         if "COUNT" in query:
             return counts(
-                len(rows), rows[0][0] if rows else 0, rows[-1][0] if rows else 0
+                len(rows),
+                rows[0][0] if rows else 0,
+                rows[-1][0] if rows else 0,
             )
         if "SELECT source_id FROM" in query:
             return table(
@@ -116,6 +119,61 @@ class TestEsa(Case):
             lambda: self.now,
             True,
         )
+
+    def test_leaf_pause(self):
+        self.file.write_text(DOC + "Limits: {ReturnedRows: 10000}\n")
+        plan = p.parse(self.file)
+        service = Service()
+        caps = []
+
+        class Bounded:
+            def request(self, q, seconds, *, maxrec):
+                caps.append(maxrec)
+                return service.request(q, seconds)
+
+        with self.assertRaisesRegex(A.Deferred, "Verified one"):
+            e.acquire(plan, Bounded(), pause_after_leaf=True)
+        self.assertFalse(plan.receipt.exists())
+        prior = list(service.calls)
+        state = json.loads((plan.cache / "journal.json").read_bytes())["state"]
+        self.assertIsNone(state["active"])
+        self.assertEqual([11, 2, 2, 2, 2, 2001, 513], caps)
+        self.file.write_text(DOC + "Limits: {ReturnedRows: 9999}\n")
+        with self.assertRaises(g.IntegrityError):
+            e.acquire(p.parse(self.file), Bounded())
+        result = e.acquire(plan, Bounded())
+        self.assertEqual(e.verify(plan), result)
+        self.assertEqual(result["count"], 3)
+        self.assertFalse(set(prior).intersection(service.calls[len(prior) :]))
+        self.assertEqual(len(service.calls), len(set(service.calls)))
+
+    def test_row_reservation(self):
+        self.file.write_text(DOC + "Limits: {ReturnedRows: 11}\n")
+        plan = p.parse(self.file)
+        service = MagicMock()
+        service.request.return_value = metadata()
+        with self.assertRaises(A.ResourceLimit):
+            e.acquire(plan, service)
+        self.assertEqual(service.request.call_count, 1)
+        with self.assertRaises(ValueError):
+            p.execute(plan, True, False, False, False, pause_after_leaf=True)
+
+    def test_limited_transport(self):
+        with patch.object(e.http.client, "HTTPSConnection") as cls:
+            reply = cls.return_value.getresponse.return_value
+            reply.status = 503
+            reply.getheader.return_value = "20"
+            reply.read.return_value = b"unavailable"
+            self.file.write_text(DOC + "Limits: {ReturnedRows: 10000}\n")
+            plan = p.parse(self.file)
+            with self.assertRaises(A.Deferred):
+                e.acquire(plan)
+            self.assertIn(
+                "MAXREC=11", cls.return_value.request.call_args.args[1]
+            )
+            self.assertEqual(
+                (plan.cache / "rejection-1.bin").read_bytes(), b"unavailable"
+            )
 
     def test_extend(self):
         deep = self.plan
@@ -166,7 +224,10 @@ class TestEsa(Case):
 
     def test_backoff(self):
         self.service = MagicMock()
-        self.service.request.side_effect = [A.Failure(429, "9"), A.Failure(503)]
+        self.service.request.side_effect = [
+            A.Failure(429, "9"),
+            A.Failure(503),
+        ]
         with self.assertRaises(A.Deferred):
             self.run_live()
         self.now += 8
@@ -454,6 +515,187 @@ class TestEsa(Case):
         with self.assertRaises(g.IntegrityError):
             self.run_live()
         self.assertEqual(len(self.service.calls), 5)
+
+
+RANK_DOC = (
+    DOCUMENT.replace("GMaxExclusive: 19, Breaks: [18]", "BrightestExterior: 20")
+    + "Provider: ESA\nPilot: {PageRows: 2, MaxRows: 6}\n"
+)
+
+
+class RankService:
+    """Scripted pages independent of the implementation's cursor."""
+
+    def __init__(self, pages):
+        self.pages = iter(pages)
+        self.calls = []
+
+    def request(self, query, seconds):
+        self.calls.append(query)
+        if "TAP_SCHEMA" in query:
+            return metadata()
+        if "ref_epoch" in query:
+            self.rows = next(self.pages)
+            return (
+                table(
+                    [
+                        ("source_id", "long"),
+                        ("phot_g_mean_mag", "float"),
+                        ("ref_epoch", "double"),
+                    ],
+                    b"".join(
+                        struct.pack(">Bqfd", 0, r[0], r[3], 2017.5)
+                        for r in self.rows
+                    ),
+                )
+                .replace(b'datatype="float"', b'datatype="float" unit="mag"')
+                .replace(b'datatype="double"', b'datatype="double" unit="yr"')
+            )
+        return envelope(b"".join(wire(r) for r in self.rows))
+
+
+class TestExterior(Case):
+    def setUp(self):
+        super().setUp()
+        self.file.write_text(RANK_DOC)
+        self.plan = p.parse(self.file)
+
+    def test_union(self):
+        # Equatorial points so the independent spatial test is exact.
+        def star(i, ra, mag):
+            return (FIRST + i, ra, 0.0, mag, 1.0, 0.0, -1.0)
+
+        regions = [
+            [
+                star(7, 3, 8),
+                star(3, 4, 9),
+                star(1, 5, 9),
+                star(4, 6, 9),
+                star(2, 2, -3),
+                star(8, 7, None),
+            ],
+            [],
+            [star(0, 350, 11), star(6, 359, -4)],
+        ]
+        ordered = sorted(
+            (
+                r
+                for region in regions
+                for r in region
+                if 2 < r[1] < 358 and r[3] is not None
+            ),
+            key=lambda r: (r[3], r[0]),
+        )
+        # Exercise the generated cursor against a single union. SQLite
+        # supplies ordering and comparison, not TAP spatial semantics.
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute(
+            "CREATE TABLE stars(source_id INTEGER, ra, dec, phot_g_mean_mag"
+            " REAL, g, bp, rp)"
+        )
+        for region in regions:
+            db.executemany("INSERT INTO stars VALUES(?,?,?,?,?,?,?)", region)
+
+        class UnionService(RankService):
+            def request(self, query, seconds):
+                if "TAP_SCHEMA" not in query:
+                    limit = int(query.split()[2])
+                    predicate = (
+                        "0=CONTAINS(POINT('ICRS',ra,dec),"
+                        "CIRCLE('ICRS',0.0,0.0,2.0))"
+                    )
+                    tail = query.split(" WHERE " + predicate)[1]
+                    found = list(
+                        db.execute(
+                            "SELECT * FROM stars WHERE ra > 2 AND ra < 358"
+                            + tail
+                            + " LIMIT ?",
+                            (limit,),
+                        )
+                    )
+                    if "ref_epoch" in query:
+                        self.pages = iter([found])
+                    else:
+                        self.rows = found
+                return super().request(query, seconds)
+
+        service = UnionService([])
+        result = e.acquire(self.plan, service)
+        self.assertFalse(result["complete"])
+        self.assertEqual([page["count"] for page in result["units"]], [2, 2, 1])
+        self.assertIn("0=CONTAINS", service.calls[1])
+        self.assertIn(
+            f"phot_g_mean_mag = 9 AND source_id > {FIRST+1}", service.calls[3]
+        )
+        self.assertTrue(
+            all(
+                q.endswith("ORDER BY phot_g_mean_mag ASC,source_id ASC")
+                for q in service.calls[1:]
+            )
+        )
+        rows = []
+        for i in range(3):
+            path = self.plan.cache / f"{e.identity(self.plan)}-{i}.bin"
+            rows.extend(g.ROW.iter_unpack(path.read_bytes()))
+        self.assertEqual([r[:7] for r in rows], ordered)
+        self.assertEqual(e.verify(self.plan), result)
+        path.write_bytes(b"x")
+        with self.assertRaises(g.IntegrityError):
+            e.verify(self.plan)
+
+    def test_stop_and_identity(self):
+        self.file.write_text(RANK_DOC.replace("MaxRows: 6", "MaxRows: 3"))
+        plan = p.parse(self.file)
+        rows = [(FIRST + i, 5.0, 0.0, 8.1, 1.0, 2.0, 3.0) for i in range(3)]
+        service = RankService([rows[:2], rows[2:]])
+        result = e.acquire(plan, service)
+        self.assertEqual(result["count"], 3)
+        self.assertEqual(len(service.calls), 5)
+        self.assertIn("SELECT TOP 1 ", service.calls[-1])
+        self.assertIn("8.1000003814697265625", service.calls[-1])
+        with self.assertRaises(g.IntegrityError):
+            e.acquire(self.plan, service)
+        self.assertEqual(len(service.calls), 5)
+        plan.receipt.write_bytes(b"corrupt")
+        with self.assertRaises(g.IntegrityError):
+            e.verify(plan)
+
+    def test_cross_page_duplicate(self):
+        rows = [
+            (FIRST + i, 5.0, 0.0, float(i), 1.0, 2.0, 3.0) for i in range(2)
+        ]
+        service = RankService([rows, [(FIRST, 5.0, 0.0, 4.0, 1.0, 2.0, 3.0)]])
+        with self.assertRaises(g.IntegrityError):
+            e.acquire(self.plan, service)
+        self.assertEqual(len(service.calls), 4)
+        self.assertFalse(self.plan.receipt.exists())
+
+    def test_empty(self):
+        self.assertEqual(e.acquire(self.plan, RankService([[]]))["count"], 0)
+
+    def test_rim(self):
+        with self.assertRaises(g.IntegrityError):
+            e.acquire(self.plan, RankService([[ROWS[1]]]))
+
+    def test_duplicate(self):
+        row = (FIRST, 5.0, 0.0, 1.0, 0.0, 0.0, 0.0)
+        with self.assertRaises(g.IntegrityError):
+            e.acquire(self.plan, RankService([[row, row]]))
+
+    def test_bounds(self):
+        with self.assertRaises(A.Unavailable):
+            e.acquire(self.plan)
+        self.assertFalse(self.plan.cache.exists())
+        for doc in (
+            RANK_DOC.replace("MaxRows: 6", "MaxRows: 7"),
+            RANK_DOC.replace("Exterior: 20", "Exterior: true"),
+            RANK_DOC + "RABreaks: []\n",
+            RANK_DOC.replace("Provider: ESA", ""),
+        ):
+            self.file.write_text(doc)
+            with self.assertRaises(ValueError):
+                p.parse(self.file)
 
 
 if __name__ == "__main__":

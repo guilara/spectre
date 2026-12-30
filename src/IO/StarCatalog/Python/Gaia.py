@@ -151,6 +151,27 @@ def _stream(body, fields_expected=_FIELDS, query_text=None):
             raise IntegrityError("Mixed XML namespaces")
         node.tag = tag
     resources = root.findall("RESOURCE")
+    # ESA appends a DataLink service descriptor for source_id. It has
+    # no rows. Never follow its URL or interpret it as a second result.
+    if len(resources) == 2 and query_text is not None:
+        meta = resources[1]
+        if (
+            meta.get("type") == "meta"
+            and meta.get("utype") == "adhoc:service"
+            and meta.get("name") == "ancillary"
+            and [
+                p.get("value")
+                for p in meta.findall("PARAM")
+                if p.get("name") == "standardID"
+            ]
+            == ["ivo://ivoa.net/std/DataLink#links-1.0"]
+            and all(
+                node.tag in ("DESCRIPTION", "GROUP", "PARAM")
+                for node in meta.iter()
+                if node is not meta
+            )
+        ):
+            resources = resources[:1]
     if len(resources) != 1 or resources[0].get("type") != "results":
         raise IntegrityError("Expected one results resource")
     resource = resources[0]

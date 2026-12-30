@@ -4,16 +4,19 @@
 """Small synchronous ESA acquisitions with independent ID controls."""
 
 import http.client
+import math
 import signal
 import ssl
 import struct
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import replace
+from decimal import Decimal
 from urllib.parse import urlencode
 
 from . import Acquisition as A
 from . import Gaia as G
+from . import PageStream
 from .Acquisition import canonical, digest
 from .Gaia import IntegrityError
 
@@ -60,11 +63,67 @@ _FIELDS = {
 }
 
 
+_ORDER = "phot_g_mean_mag ASC,source_id ASC"
+
+
+def _rank_policy(shell):
+    x, y, radius = shell["cone"]
+    return dict(
+        version="exterior-rehearsal-1",
+        endpoint=_POLICY["endpoint"],
+        predicate=(
+            "0=CONTAINS(POINT('ICRS',ra,dec),"
+            f"CIRCLE('ICRS',{x},{y},{radius}))"
+            " AND phot_g_mean_mag IS NOT NULL"
+        ),
+        order=_ORDER,
+        magnitude="finite catalogue binary32, no flux substitution",
+        schema=shell["schema"],
+        target=shell["exterior"],
+        pilot=shell["pilot"],
+        live=False,
+    )
+
+
+def _rank_query(policy, top, cursor, control=False):
+    fields = [field[0] for field in G.SCHEMA["fields"]]
+    if control:
+        fields = ["source_id", "phot_g_mean_mag", "ref_epoch"]
+    where = policy["predicate"]
+    if cursor is not None:
+        # Exact decimal expansion of the original binary32 value.
+        mag = format(Decimal.from_float(float.fromhex(cursor[0])), "f")
+        where += (
+            f" AND (phot_g_mean_mag > {mag} OR "
+            f"(phot_g_mean_mag = {mag} AND source_id > {cursor[1]}))"
+        )
+    return (
+        f"SELECT TOP {top} {','.join(fields)} FROM {G.SCHEMA['table']}"
+        f" WHERE {where} ORDER BY {_ORDER}"
+    )
+
+
 def identity(plan):
+    if "exterior" in plan.shells[0]:
+        return digest(canonical(_rank_policy(plan.shells[0])))
     return digest(canonical([_POLICY, plan.shells, plan.stripes]))
 
 
 def describe(plan):
+    if "exterior" in plan.shells[0]:
+        policy = _rank_policy(plan.shells[0])
+        page = policy["pilot"]
+        top = (
+            min(page["PageRows"], page["MaxRows"])
+            if page
+            else min(1000, policy["target"])
+        )
+        return dict(
+            **policy,
+            metadata=_SCHEMA,
+            candidate_first_query=_rank_query(policy, top, None),
+            scope="Unqualified template only. No live exterior requests.",
+        )
     return dict(
         **_POLICY,
         key=identity(plan),
@@ -94,13 +153,13 @@ def _alarm(signum, frame):
 class Transport:
     """One direct GET, without proxies, authentication or redirects."""
 
-    def request(self, query, seconds):
+    def request(self, query, seconds, *, maxrec=G.MAXREC):
         args = urlencode(
             dict(
                 REQUEST="doQuery",
                 LANG="ADQL",
                 FORMAT="votable",
-                MAXREC=G.MAXREC,
+                MAXREC=maxrec,
                 QUERY=query,
             )
         )
@@ -120,9 +179,12 @@ class Transport:
                 )
                 reply = connection.getresponse()
                 if reply.status != 200:
-                    raise A.Failure(
+                    error = A.Failure(
                         reply.status, reply.getheader("Retry-After")
                     )
+                    if maxrec != G.MAXREC:
+                        error.body = reply.read(G.MAX_BODY)
+                    raise error
                 length = reply.getheader("Content-Length")
                 encoding = reply.getheader("Transfer-Encoding")
                 if (
@@ -231,10 +293,16 @@ def _values(kind, body, query):
     return result
 
 
+class _IncompatiblePlan(IntegrityError):
+    """Reject a mismatched caller without blocking the original campaign."""
+
+
 class _Session:
     """The durable journal reserves a full envelope until successful EOF."""
 
-    def __init__(self, plan, journal):
+    def __init__(self, plan, journal, pause_after_leaf=False):
+        self.pause_after_leaf = pause_after_leaf
+        self.new_leaf = False
         self.plan = plan
         self.journal = journal
         self.evidence = []
@@ -244,6 +312,12 @@ class _Session:
             family = digest(
                 canonical([_POLICY, plan.shells[0]["cone"], plan.stripes])
             )
+            if "exterior" in plan.shells[0]:
+                family = identity(plan)
+            if "ReturnedRows" in plan.limits:
+                family = digest(
+                    canonical([family, plan.limits["ReturnedRows"]])
+                )
             if not ops:
                 if A._path(plan.cache, "esa.started").exists():
                     raise IntegrityError("Missing ESA accounting")
@@ -261,11 +335,11 @@ class _Session:
             if ops.get("family") != family or A._read(
                 A._path(plan.cache, "esa.started")
             ) != canonical(family):
-                raise IntegrityError("Incompatible ESA cache")
+                raise _IncompatiblePlan("Incompatible ESA cache")
             if ops["blocked"] or state["active"] is not None:
                 raise IntegrityError("Stopped or ambiguous ESA request")
             if ops["shells"] != plan.shells[: len(ops["shells"])]:
-                raise IntegrityError("Only append compatible shells")
+                raise _IncompatiblePlan("Only append compatible shells")
             if (
                 sum(a["charge"] for a in ops["attempts"]) != state["wire"]
                 or state["wire"] != state["decoded"]
@@ -274,7 +348,7 @@ class _Session:
             ops["shells"] = plan.shells
             self.ops = ops
 
-    def dispatch(self, key, query, path):
+    def dispatch(self, key, query, path, kind=None):
         j = self.journal
         ops = self.ops
         now = j.clock()
@@ -289,16 +363,44 @@ class _Session:
             raise A.Deferred(f"Retry at or after {ops['ready']}")
         j.admit()
         attempt = dict(
-            key=key, query=query, time=now, charge=G.MAX_BODY, status="reserved"
+            key=key,
+            query=query,
+            time=now,
+            charge=G.MAX_BODY,
+            status="reserved",
         )
+        options = {}
+        if "ReturnedRows" in self.plan.limits:
+            # Reserve the entire server envelope, including failed requests.
+            limit = {
+                "schema": len(_COLUMNS) + 1,
+                "count": 2,
+                "ids": _MAX_ROWS + 1,
+                "rows": _POLICY["chunk"] + 1,
+            }[kind]
+            if (
+                sum(a["maxrec"] for a in ops["attempts"]) + limit
+                > self.plan.limits["ReturnedRows"]
+            ):
+                raise A.ResourceLimit("Returned row budget exhausted")
+            options["maxrec"] = limit
+            attempt.update(maxrec=limit, kind=kind)
         ops["attempts"].append(attempt)
         j.state["active"] = key
         for metric in ("wire", "decoded"):
             j.state[metric] += G.MAX_BODY
         j.save()
         try:
-            body = j.transport.request(query, min(45, seconds - 1))
+            body = j.transport.request(query, min(45, seconds - 1), **options)
         except A.Failure as error:
+            if hasattr(error, "body"):
+                name = f"rejection-{len(ops['attempts'])}.bin"
+                A._write(A._path(self.plan.cache, name), error.body)
+                attempt.update(
+                    response=name,
+                    bytes=len(error.body),
+                    sha256=digest(error.body),
+                )
             attempt["status"] = error.status
             attempt["retry_after"] = error.retry_after
             if (
@@ -343,13 +445,20 @@ class _Session:
         if self.journal and key not in self.ops["responses"]:
             if path.exists():
                 raise IntegrityError("Unaccounted ESA response")
-            body = self.dispatch(key, query, path)
+            if self.pause_after_leaf and self.new_leaf:
+                raise A.Deferred(
+                    "Verified one new ESA leaf. Resume with the same plan."
+                )
+            body = self.dispatch(key, query, path, kind)
+            self.new_leaf = kind == "rows"
         else:
             body = A._read(path)
         pin = digest(body)
         if self.journal and self.ops["responses"].get(key) != pin:
             raise IntegrityError("Changed response")
         self.evidence.append(dict(key=key, query=query, kind=kind, sha256=pin))
+        if kind in ("rank-control", "rank-data"):
+            return body
         if kind == "rows":
             try:
                 return G.decode(body, shell, start, stop)
@@ -371,10 +480,12 @@ def _leaves(ids, start=0, stop=G.END_ID):
         yield from _leaves(ids[mid:], pivot, stop)
 
 
-def _collect(plan, journal=None):
+def _collect(plan, journal=None, pause_after_leaf=False):
+    if "exterior" in plan.shells[0]:
+        return _rank_prefix(plan, journal)
     if describe(plan)["minimum_requests"] > _REQUESTS:
         raise A.ResourceLimit("Too many ESA controls")
-    session = _Session(plan, journal)
+    session = _Session(plan, journal, pause_after_leaf)
     session.fetch("schema", _SCHEMA)
     partitions = []
     total = 0
@@ -538,7 +649,11 @@ def verify(plan):
     return result
 
 
-def acquire(plan, transport=None, clock=time.time):
+def acquire(plan, transport=None, clock=time.time, *, pause_after_leaf=False):
+    if "exterior" in plan.shells[0] and (
+        transport is None or not plan.shells[0]["pilot"]
+    ):
+        raise A.Unavailable("No qualified live exterior transport")
     if plan.receipt.exists():
         return verify(plan)
     for directory in (plan.cache, plan.output):
@@ -549,9 +664,11 @@ def acquire(plan, transport=None, clock=time.time):
         journal = A.Journal(plan, transport or Transport(), clock)
         journal.admit(transfer=False)
         try:
-            result = _collect(plan, journal)
+            result = _collect(plan, journal, pause_after_leaf)
             if result != _collect(plan):
                 raise IntegrityError("ESA evidence changed before publication")
+        except _IncompatiblePlan:
+            raise
         except IntegrityError:
             ops = journal.state["operations"]
             if "attempts" in ops and not ops.get("blocked"):
@@ -561,3 +678,119 @@ def acquire(plan, transport=None, clock=time.time):
         journal.admit(transfer=False)
         A._write(plan.receipt, canonical(result))
         return verify(plan)
+
+
+def _rank_rows(body, query, shell, keys, seen, cursor):
+    """Preserve wire order. The normal cone decoder sorts by ID."""
+    declared, raw = G._stream(body, query_text=query)
+    pos = 0
+    data = bytearray()
+    for expected_g, expected_id in keys:
+        # Bound the copied slice to one fixed record and two origins.
+        decoded = PageStream._science(
+            raw[pos : pos + G._FIXED.size + 2 * (4 + 128)]
+        )
+        if decoded is None:
+            raise IntegrityError("Missing exterior row")
+        length, row = decoded
+        pos += length
+        sid, ra, dec, mag, *_ = G.ROW.unpack(row)
+        # Apply the base row invariants without the inner-cone filter.
+        G.validate(
+            row,
+            dict(cone=[0, 0, 180], magnitudes=[None, math.inf]),
+            0,
+            G.END_ID,
+        )
+        if (sid, mag) != (expected_id, expected_g) or G.separation(
+            ra, dec, shell["cone"]
+        ) <= shell["cone"][2] + 1e-10:
+            raise IntegrityError("Invalid or ambiguous exterior rank")
+        seen.add(sid)
+        cursor = [mag.hex(), str(sid)]
+        data.extend(row)
+    if pos != len(raw) or declared not in (None, str(len(keys))):
+        raise IntegrityError("Wrong exterior page length")
+    return bytes(data), cursor
+
+
+def _rank_prefix(plan, journal):
+    """Rehearse a small prefix with an injected service, never a bulk sort."""
+    shell = plan.shells[0]
+    policy = _rank_policy(shell)
+    pilot = policy["pilot"]
+    if not pilot or (journal and isinstance(journal.transport, Transport)):
+        raise A.Unavailable("Exterior ranking requires an offline pilot")
+    session = _Session(plan, journal)
+    session.fetch("schema", _SCHEMA)
+    seen = set()
+    cursor = None
+    pages = []
+    while len(seen) < pilot["MaxRows"]:
+        top = min(pilot["PageRows"], pilot["MaxRows"] - len(seen))
+        control = _rank_query(policy, top, cursor, control=True)
+        query = _rank_query(policy, top, cursor)
+        try:
+            fields = [_COLUMNS[i] for i in (0, 3, 9)]
+            declared, raw = G._stream(
+                session.fetch("rank-control", control), fields, control
+            )
+            keys = []
+            page_ids = set()
+            last = (
+                (float.fromhex(cursor[0]), int(cursor[1])) if cursor else None
+            )
+            for mask, sid, mag, epoch in struct.iter_unpack(">Bqfd", raw):
+                if (
+                    mask
+                    or len(keys) >= top
+                    or epoch != 2017.5
+                    or not math.isfinite(mag)
+                    or sid < 0
+                    or sid in seen
+                    or sid in page_ids
+                    or (last is not None and (mag, sid) <= last)
+                ):
+                    raise IntegrityError("Invalid exterior control")
+                last = (mag, sid)
+                keys.append(last)
+                page_ids.add(sid)
+            if declared not in (None, str(len(keys))):
+                raise IntegrityError("Wrong exterior control length")
+            data, cursor = _rank_rows(
+                session.fetch("rank-data", query),
+                query,
+                shell,
+                keys,
+                seen,
+                cursor,
+            )
+        except (G.Overflow, ET.ParseError, struct.error, ValueError) as error:
+            raise IntegrityError("Invalid exterior response") from error
+        page = dict(
+            plan=identity(plan),
+            index=len(pages),
+            cursor=cursor,
+            count=len(keys),
+            sha256=digest(data),
+            responses=session.evidence[-2:],
+        )
+        name = identity(plan) + "-" + str(len(pages))
+        for suffix, payload in ((".bin", data), (".json", canonical(page))):
+            path = A._path(plan.cache, name + suffix)
+            if journal and not path.exists():
+                A._write(path, payload)
+            if A._read(path) != payload:
+                raise IntegrityError("Changed exterior page")
+        pages.append(page)
+        if len(keys) < top:
+            break
+    return dict(
+        plan=identity(plan),
+        policy=policy,
+        responses=session.evidence,
+        units=pages,
+        count=len(seen),
+        scope="Offline exterior pilot only",
+        complete=False,
+    )

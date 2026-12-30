@@ -77,6 +77,33 @@ class TestGaia(Case):
             with self.assertRaises(g.IntegrityError):
                 g.decode(bad, shell, 0, g.END_ID)
 
+    def test_esa_datalink(self):
+        shell = dict(self.plan.shells[0], stripe=[0.0, 360.0])
+        body = envelope(wire(ROWS[0]))
+        meta = (
+            b'<RESOURCE type="meta" name="ancillary"'
+            b' utype="adhoc:service"><PARAM name="standardID"'
+            b' value="ivo://ivoa.net/std/DataLink#links-1.0"/><GROUP><PARAM'
+            b' name="ID" ref="SOURCE_ID"/></GROUP></RESOURCE>'
+        )
+
+        def add(extra):
+            return body.replace(b"</VOTABLE>", extra + b"</VOTABLE>")
+
+        self.assertEqual(
+            g.decode(add(meta), shell, 0, g.END_ID),
+            g.decode(body, shell, 0, g.END_ID),
+        )
+        for bad in [
+            meta.replace(b"meta", b"results"),
+            meta.replace(b"DataLink", b"unknown"),
+            meta.replace(b"<GROUP>", b"<TABLE/><GROUP>"),
+            meta.replace(b"<GROUP>", b"<INFO/><GROUP>"),
+            meta + meta,
+        ]:
+            with self.assertRaises(g.IntegrityError):
+                g.decode(add(bad), shell, 0, g.END_ID)
+
     def test_protocol(self):
         body = envelope(wire(ROWS[0]))
         shell = self.plan.shells[0]

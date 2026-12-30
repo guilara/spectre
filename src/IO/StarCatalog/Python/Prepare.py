@@ -101,7 +101,7 @@ def parse(path):
     config = _mapping(
         yaml.load(data, Loader=_Loader),
         ("Version", "Release", "Field", "Depth", "Output"),
-        ("Cache", "Products", "Limits", "Provider", "RABreaks"),
+        ("Cache", "Products", "Limits", "Provider", "RABreaks", "Pilot"),
     )
     if (
         type(config["Version"]) is not int
@@ -121,19 +121,54 @@ def parse(path):
     r = _number(field["RadiusDeg"])
     if not (0 <= x < 360 and -90 <= y <= 90 and 0 < r <= 180):
         raise ValueError("Invalid ICRS cone")
-    depth = _mapping(config["Depth"], ("GMaxExclusive",), ("Breaks",))
-    breaks = depth.get("Breaks", [])
-    if not isinstance(breaks, list) or len(breaks) > 31:
-        raise ValueError("Expected at most 31 breaks")
-    edges = list(map(_number, [*breaks, depth["GMaxExclusive"]]))
-    if not all(-100 < v < 100 for v in edges) or any(
-        a >= b for a, b in zip(edges, edges[1:])
-    ):
-        raise ValueError("Expected increasing magnitude limits in (-100,100)")
-    shells = [
-        dict(schema=Gaia.SCHEMA, cone=[x, y, r], magnitudes=[a, b])
-        for a, b in zip([None] + edges, edges)
-    ]
+    depth = config["Depth"]
+    if isinstance(depth, dict) and "BrightestExterior" in depth:
+        _mapping(depth, ("BrightestExterior",))
+        target = depth["BrightestExterior"]
+        if (
+            type(target) is not int
+            or not 1 <= target < Gaia.END_ID
+            or config.get("Provider") != "ESA"
+            or "RABreaks" in config
+        ):
+            raise ValueError("Expected a positive global ESA exterior rank")
+        pilot = config.get("Pilot")
+        if "Pilot" in config:
+            _mapping(pilot, ("PageRows", "MaxRows"))
+            page, cap = pilot["PageRows"], pilot["MaxRows"]
+            if (
+                type(page) is not int
+                or type(cap) is not int
+                or not 1 <= page <= 1000
+                or not 1 <= cap <= min(target, 2000, 3 * page)
+            ):
+                raise ValueError("Invalid exterior pilot bounds")
+        shells = [
+            dict(
+                schema=Gaia.SCHEMA,
+                cone=[x, y, r],
+                exterior=target,
+                pilot=pilot,
+            )
+        ]
+    else:
+        if "Pilot" in config:
+            raise ValueError("Pilot requires BrightestExterior")
+        depth = _mapping(config["Depth"], ("GMaxExclusive",), ("Breaks",))
+        breaks = depth.get("Breaks", [])
+        if not isinstance(breaks, list) or len(breaks) > 31:
+            raise ValueError("Expected at most 31 breaks")
+        edges = list(map(_number, [*breaks, depth["GMaxExclusive"]]))
+        if not all(-100 < v < 100 for v in edges) or any(
+            a >= b for a, b in zip(edges, edges[1:])
+        ):
+            raise ValueError(
+                "Expected increasing magnitude limits in (-100,100)"
+            )
+        shells = [
+            dict(schema=Gaia.SCHEMA, cone=[x, y, r], magnitudes=[a, b])
+            for a, b in zip([None] + edges, edges)
+        ]
     products = {
         **_DEFAULT_PRODUCTS,
         **_mapping(
@@ -163,10 +198,22 @@ def parse(path):
             raise ValueError("Invalid D1 shift range")
     limits = {
         **_DEFAULT_LIMITS,
-        **_mapping(config.get("Limits", {}), (), _DEFAULT_LIMITS),
+        **_mapping(
+            config.get("Limits", {}), (), (*_DEFAULT_LIMITS, "ReturnedRows")
+        ),
     }
     for key, value in limits.items():
-        if key in ("Workers", "OutstandingJobs"):
+        if key == "ReturnedRows":
+            if (
+                type(value) is not int
+                or not 0 < value < Gaia.END_ID
+                or config.get("Provider") != "ESA"
+                or "exterior" in shells[0]
+            ):
+                raise ValueError(
+                    "ReturnedRows requires a positive ESA cone budget"
+                )
+        elif key in ("Workers", "OutstandingJobs"):
             if type(value) is not int or value != 1:
                 raise ValueError("Version 1 supports one worker and job")
         elif not 0 < _number(value) <= 1024**2:
@@ -209,6 +256,7 @@ def execute(
     transport=None,
     clock=time.time,
     live=False,
+    pause_after_leaf=False,
 ):
     if live and (
         not acquire_only
@@ -220,6 +268,9 @@ def execute(
         raise ValueError(
             "--live requires Provider ESA and --acquire-only alone"
         )
+    ranked = "exterior" in plan.shells[0]
+    if pause_after_leaf and (not live or ranked):
+        raise ValueError("--pause-after-leaf requires a live ESA cone")
     verify = Esa.verify if plan.stripes else Acquisition.verify
     if dry_run:
         existing = verify(plan) if plan.receipt.exists() else None
@@ -245,8 +296,18 @@ def execute(
         raise Acquisition.Unavailable(
             "Color, foreground and preview unavailable"
         )
+    if ranked and live and transport is None:
+        raise Acquisition.Unavailable(
+            "Exterior TAP ranking is unqualified. Use --dry-run."
+        )
     if plan.stripes and (acquire_only or verify_only):
-        result = Esa.acquire(plan, transport, clock) if live else verify(plan)
+        result = (
+            Esa.acquire(
+                plan, transport, clock, pause_after_leaf=pause_after_leaf
+            )
+            if live
+            else verify(plan)
+        )
         return dict(
             scope=result["scope"],
             deployable=False,
@@ -300,9 +361,21 @@ def execute(
     is_flag=True,
     help="Permit bounded ESA requests for an ESA acquisition.",
 )
+@click.option(
+    "--pause-after-leaf",
+    is_flag=True,
+    help="Defer before the next request after one new verified ESA cone leaf.",
+)
 @click.pass_context
 def prepare_star_catalog_command(
-    ctx, yaml_file, dry_run, acquire_only, offline, verify_only, live
+    ctx,
+    yaml_file,
+    dry_run,
+    acquire_only,
+    offline,
+    verify_only,
+    live,
+    pause_after_leaf,
 ):
     """Plan or verify Gaia base observations. No deployable catalogue."""
     if any(
@@ -325,6 +398,7 @@ def prepare_star_catalog_command(
             verify_only,
             acquire_only,
             live=live,
+            pause_after_leaf=pause_after_leaf,
         )
         click.echo(json.dumps(result, sort_keys=True))
     except (ValueError, OverflowError, yaml.YAMLError) as error:

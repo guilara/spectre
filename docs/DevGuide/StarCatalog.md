@@ -125,6 +125,69 @@ revision or independent per-row photometry digest. Use this evidence
 only for local experiments that accept those limitations. Preserve
 ESA/Gaia/DPAC credits and follow the Gaia release citation requirements.
 
+For an ordinary ESA cone, optional `Limits: {ReturnedRows: 10000}`
+charges the full requested MAXREC for each new call, including metadata,
+controls and failed calls. It uses 11 for schema, 2 for counts, 2001 for
+IDs and 513 for data. Choose a fresh cache and keep this limit unchanged
+on restart. HTTP rejection bodies up to 1 MiB are kept privately in the
+cache in this mode. Existing request, time and byte limits still apply.
+
+Add `--pause-after-leaf` to a live cone command to return exit 4 before
+the next uncached request after one new data leaf passes validation.
+Repeat without that flag to continue. The command rechecks the cached
+wire responses against the journal and controls before advancing.
+A final leaf can finish normally. Only the final manifest seals the
+field. A pause does not extend the campaign deadline.
+
+## Planning an exterior rank
+
+Save this as `pilot.yaml`. To plan the scientific target alone, omit
+`Pilot` and choose separate paths in `proposal.yaml`.
+
+~~~yaml
+Version: 1
+Provider: ESA
+Release: GaiaDR4
+Field: {Frame: ICRS, CenterDeg: [81.28, -69.78], RadiusDeg: 12}
+Depth: {BrightestExterior: 20000000}
+Pilot: {PageRows: 1000, MaxRows: 2000}
+Cache: pilot-cache
+Output: pilot-output
+Limits: {MemoryGiB: 1, DiskGiB: 0.25, TransferGiB: 0.03125}
+~~~
+
+~~~sh
+spectre prepare-star-catalog pilot.yaml --dry-run
+spectre prepare-star-catalog proposal.yaml --dry-run
+~~~
+
+`BrightestExterior` replaces the magnitude depth and excludes the
+entire inclusive Field cone, regardless of its catalogue depth. It
+requires ESA and forbids RA breaks. Rank all eligible exterior sources
+by finite stored binary32 G ascending, then exact integer source ID
+ascending. Exclude missing G, keep missing flux and colour and retain
+both origin flags. No derived magnitudes or regional quotas. The
+existing nine fields do not include astrometric uncertainties.
+
+The printed ADQL is a candidate only. A non-null predicate alone does
+not establish finiteness. The live service, efficient global ordering,
+numeric comparison at page boundaries and archive revision all require
+qualification. The CLI refuses live exterior acquisition. Only an
+injected offline rehearsal can make pilot receipts. PageRows is 1–1000,
+MaxRows is positive and at most the target, 2000 and three pages.
+Use a dedicated cache per plan. The pilot limit never changes the
+scientific target. A short page stops the rehearsal. Matching control
+and science pages cannot rule out shared omissions. The receipt is
+always incomplete for scientific use.
+
+Offline verification replays BINARY2 controls and rows, validates
+epoch, strict order, distinct IDs and the exterior, and compares each
+canonical page and cursor. Rows within 1e-10 degrees outside the rim
+require investigation and stop the rehearsal to avoid silent ownership
+changes. The cursor stores hexadecimal G and a decimal ID string.
+Preserve the receipt digest separately. Never mix rehearsals with
+live data or the deep cone.
+
 ## Offline rank receipts for interoperability tests
 
 The internal Python module `spectre.IO.StarCatalog.Pages` accepts a
