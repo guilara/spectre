@@ -2035,6 +2035,56 @@ IMAGE_PUBLISHED, IMAGE_DRAINED and successful exit. A second publication
 fails even with a new attempt. Preserve the winner and use a fresh root
 for independent reruns. There is no automatic restart.
 
+#### Plan retention and control logging
+
+For a quiet ordinary render add `Logging: Quiet` to `Output`. Keep
+`Diagnostics` absent or empty. The default `Comparison` preserves detailed
+launch and tile records, including REQUEST_SOLVE, COMMIT and IO. Quiet
+keeps validation, frame summaries, failure and publication messages.
+Logging affects execution only. Neither mode changes the physical
+decision, selection proof or Image 1.0 identity.
+
+To inspect a movie schedule, set `Task: Validate` and use this output block.
+
+```yaml
+Output:
+  Directory: images
+  Run: demo
+  Camera: front
+  Sequence: movie
+  Logging: Quiet
+  Diagnostics:
+    - Fields: [Beam, Refinement, Endpoints]
+      Every: {Interval: 60, Offset: 0}
+      Frames: [0, 239]
+```
+
+Every event retains the mandatory image. The additional fields are
+**estimates only**. Render and Synthetic reject nonempty Diagnostics,
+even if no supplied frame matches. A rule needs at least one known
+field and one selector. Use unquoted unsigned decimal integers without
+leading zeros. Every starts at Offset (default zero), then repeats by
+a positive Interval. Frames is a nonempty list of distinct global IDs.
+Either selector matches. Matching rules combine their bits once per
+event. With frames 0 through 239 the example selects 0, 60, 120, 180
+and 239. No endpoint is implicit. Validate the full sequence to find
+unmatched explicit IDs. They are harmless on a shard.
+
+Retention v1 reports a mask (Beam 1, Refinement 2, Endpoints 4) and
+estimated uncompressed bytes alongside each event. Image arrays use
+114 bytes per visible pixel and Choices uses one byte per traced center.
+The hypothetical records assume 120 bytes per center for two tangent
+columns and flags, 25 per eligible key for priority and 136 per center
+or budgeted direct launch for endpoint states and flags. File metadata,
+additional indexes, summaries and future scratch space remain unknown.
+Only the existing renderer memory budget is enforced. The preflight
+uses one worker for Auto. VALIDATED reports runtime planning with the
+actual allocation or explicit PlanningWorkers.
+
+Keep Run, Camera, Sequence, global Frame, instant exposure, corrected
+pass and physics fixed when splitting a timeline. Generation and Attempt
+identify execution tickets. They never enter the schedule.
+
 ### Sequential camera trajectories
 
 See `ScreenSequence.yaml` for a physical parse-only example. For a

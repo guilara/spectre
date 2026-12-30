@@ -484,9 +484,10 @@ struct Workspace {
   Totals stats{};
   std::optional<Stencil> stencil{};
   bool regenerate = false;
+  bool quiet;
   const Stencil& geometry() const { return stencil.value(); }
   void interval(const char* operation, double begin, size_t scratch = 0) const {
-    if (measuring())
+    if (!quiet && measuring())
       std::printf("GEOMETRY,%zu,%s,%.12f,%.12f,%zu,%zu\n", tile, operation,
                   begin, now(), stencil ? stencil->storage() : 0, scratch);
   }
@@ -519,9 +520,12 @@ struct Workspace {
   std::vector<Score> scores{};
   std::vector<Mixture> mixtures{};
   std::vector<Pixel> pixels{};
-  Workspace(const Partition& l, size_t id, const Ids& targets,
+  Workspace(bool silent, const Partition& l, size_t id, const Ids& targets,
             bool primary = false, StencilPolicy policy = StencilPolicy::Retain)
-      : layout(l), tile(id), regenerate(policy == StencilPolicy::Regenerate) {
+      : layout(l),
+        tile(id),
+        regenerate(policy == StencilPolicy::Regenerate),
+        quiet(silent) {
     const double begin = measuring() ? now() : 0.;
     stencil.emplace(layout, targets);
     interval(primary ? "initial" : "boundary", begin);
@@ -579,13 +583,13 @@ struct Workspace {
     request_bytes = msg.bytes();
     stats.bytes[static_cast<size_t>(stream)] += request_bytes;
     issued = now();
-    if (measuring())
+    if (!quiet && measuring())
       std::printf("ISSUED,%.12f,%zu,%zu,%zu\n", issued, tile,
                   msg.ids.size() * 8, msg.ids.capacity() * 8);
     return msg;
   }
   bool receive(const Message& msg, int pe, int node) {
-    if (measuring())
+    if (!quiet && measuring())
       std::printf("ARRIVAL,%.12f,%zu\n", now(), tile);
     const auto& r = current(msg.config);
     const bool sparse = stream == Stream::Direct && msg.config.mode >= 4;
@@ -606,31 +610,33 @@ struct Workspace {
               msg.data.size() == stride(stream) * selected,
           "Unexpected or duplicate screen reply");
     const size_t i = static_cast<size_t>(stream);
+    // Sizing also checks the PUP payload. Keep it independent of logging.
+    const auto reply_bytes = msg.bytes();
     stats.packets[i]++;
-    if (msg.config.mode >= 4)
+    if (!quiet && msg.config.mode >= 4)
       std::printf("RECEIPT,%zu,%zu,%zu,%zu,%zu,%zu,%d,%d,%.12g,%.12g,%zu\n",
                   msg.generation, msg.source, tile, i, msg.ordinal, msg.count,
                   msg.pe, pe, now() - issued, msg.service,
-                  request_bytes + msg.bytes());
+                  request_bytes + reply_bytes);
     stats.service += msg.service;
-    stats.bytes[i] += msg.bytes();
+    stats.bytes[i] += reply_bytes;
     stats.records[i] += msg.count;
     if (msg.idle)
       stats.inactive[i] += msg.count;
     if (pe != msg.pe) {
       ++stats.cross_packets[i];
-      stats.cross_bytes[i] += request_bytes + msg.bytes();
+      stats.cross_bytes[i] += request_bytes + reply_bytes;
     }
     if (pe != msg.pe && msg.count) {
-      if ((msg.config.verify || tile == 0) && stats.remote[i] == 0)
+      if (!quiet && (msg.config.verify || tile == 0) && stats.remote[i] == 0)
         std::printf("REMOTE,%zu,%zu,%zu,%zu,%zu,%zu,%d,%d,%d,%d,%zu,%zu,%d\n",
                     msg.generation, i, msg.source, tile, msg.ordinal,
                     msg.ids.front(), msg.pe, msg.node, pe, node, msg.count,
-                    msg.bytes(), int(msg.idle));
+                    reply_bytes, int(msg.idle));
       stats.remote[i] += msg.count;
     }
     size_t j = 0;
-    if (sparse) {
+    if (sparse && !quiet) {
       // Record the exact subscription result, including negative decisions.
       std::string flags;
       flags.reserve(2 * msg.decisions.size());
@@ -642,7 +648,7 @@ struct Workspace {
       std::printf("SUBSET,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%s\n",
                   msg.generation, msg.source, tile, msg.ordinal, selected,
                   msg.decisions.capacity(), keys.capacity(), values.capacity(),
-                  request_bytes, msg.bytes(), flags.c_str());
+                  request_bytes, reply_bytes, flags.c_str());
     }
     for (size_t k = 0; k < msg.count; ++k) {
       const auto offset = index_of(keys, msg.ids[k]) * stride(stream);
@@ -671,8 +677,9 @@ struct Workspace {
       state.values[2 * i] = m.denominator;
       state.values[2 * i + 1] = m.mixed;
     }
-    sample(state, tile, "published");
-    if (measuring())
+    if (!quiet)
+      sample(state, tile, "published");
+    if (!quiet && measuring())
       std::printf("TEMP,%.12f,%zu,%zu,%zu\n", now(), tile,
                   classes.size() * sizeof(A), classes.capacity() * sizeof(A));
   }
@@ -733,8 +740,9 @@ struct Workspace {
         });
       });
     }
-    sample(state, tile, "forward");
-    if (measuring())
+    if (!quiet)
+      sample(state, tile, "forward");
+    if (!quiet && measuring())
       std::printf("TEMP,%.12f,%zu,%zu,%zu\n", now(), tile,
                   classes.size() * sizeof(A) + support.size() * 8,
                   classes.capacity() * sizeof(A) + support.capacity() * 8);
@@ -744,7 +752,7 @@ struct Workspace {
     Stencil outer(layout, keys);
     interval("outer", begin, outer.storage());
     stats.storage += outer.storage();
-    if (measuring())
+    if (!quiet && measuring())
       std::printf("TEMP,%.12f,%zu,%zu,%zu\n", now(), tile,
                   outer.logical_bytes(), outer.storage());
     const auto owned = layout.owned(tile);
@@ -762,7 +770,7 @@ struct Workspace {
                     owned);
     }
     check(local == pixels.size() && remote == keys.size());
-    if (measuring())
+    if (!quiet && measuring())
       std::printf("TEMP,%.12f,%zu,0,0\n", now(), tile);
   }
   size_t digit = 0;
@@ -828,7 +836,8 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
     light[k] = replacement({keys[j], {}, Status::Completed, answer});
   }
   discard_inputs();
-  sample(state, tile, "refilter");
+  if (!quiet)
+    sample(state, tile, "refilter");
   std::ofstream file;
   const bool comparison = c.verify && !c.snapshot.compact;
   std::optional<compact_image::Shard> shard;
@@ -847,7 +856,7 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
   const bool streaming = live && live->plan.distributed;
   if (c.mode >= 5)
     buffer.reserve(85 * (streaming ? 1 : pixels.size()));
-  if (measuring())
+  if (!quiet && measuring())
     std::printf("TEMP,%.12f,%zu,%zu,%zu\n", now(), tile,
                 (changed.size() + 7) / 8,
                 (changed.capacity() + 7) / 8 + buffer.capacity() * 8 +
@@ -864,7 +873,7 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
   check(pixels.size() == r.width * r.height);
   bool traced = false;
   std::string dirty_pixels;
-  if (live)
+  if (live && !quiet)
     dirty_pixels.reserve(pixels.size());
   for (size_t i = 0; i < pixels.size(); ++i) {
     auto p = geometry().pixels()[i];
@@ -872,7 +881,7 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
     check(x == r.x + i % r.width && y == r.y + i / r.width &&
           layout.owner(p) == tile);
     auto taps = geometry().taps(i);
-    if (layout.plane() && std::getenv("SPECTRE_SCREEN_INCIDENCE")) {
+    if (!quiet && layout.plane() && std::getenv("SPECTRE_SCREEN_INCIDENCE")) {
       for (auto [j, w] : taps)
         std::printf("INCIDENCE,%zu,%zu,%zu,%.17g,%d\n", tile, p, ids[j], w,
                     int(changed[j]));
@@ -882,7 +891,7 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
     for (auto entry : taps)
       if (changed[entry.key]) {
         dirty = true;
-        if (!traced && c.verify &&
+        if (!quiet && !traced && c.verify &&
             layout.sample_owner(ids[entry.key]) != tile) {
           std::printf("CORRECT,%zu,%zu,%zu,%zu,%zu\n", gen, tile, p,
                       ids[entry.key], layout.sample_owner(ids[entry.key]));
@@ -892,7 +901,7 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
     auto pixel = dirty ? geometry().filter(i, light) : pixels[i];
     stats.pixels++;
     stats.dirty += dirty;
-    if (live)
+    if (live && !quiet)
       dirty_pixels.push_back(dirty ? '1' : '0');
     stats.strict += pixel.unknown == 0.;
     check((layout.plane() ||
@@ -989,14 +998,15 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
           check(changed.at(index_of(ids, q)) == bought);
         } else
           check(!bought);
-        std::printf("EXTERIOR,%zu,%zu,%d,%.17g,%.17g,%.17g,%.17g,%d\n", tile, q,
-                    int(s.boundary), s.influence, s.mixing,
-                    s.sigma.value_or(NAN), s.severity.value_or(NAN),
-                    int(bought));
+        if (!quiet)
+          std::printf("EXTERIOR,%zu,%zu,%d,%.17g,%.17g,%.17g,%.17g,%d\n", tile,
+                      q, int(s.boundary), s.influence, s.mixing,
+                      s.sigma.value_or(NAN), s.severity.value_or(NAN),
+                      int(bought));
       }
     }
   }
-  if (live)
+  if (live && !quiet)
     std::printf("DIRTY,%zu,%zu,%s\n", gen, tile, dirty_pixels.c_str());
   if (c.snapshot.region) {
     grouped::stage(c, tile, shard->release(),
@@ -1016,7 +1026,7 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
                 buffer.capacity() * sizeof(double));
   } else if (c.verify)
     file.close();
-  if (measuring())
+  if (!quiet && measuring())
     std::printf("TEMP,%.12f,%zu,0,0\n", now(), tile);
 }
 
@@ -1068,13 +1078,14 @@ Histogram TileState::contribute(const Config& c, size_t tile, const Round& r) {
   if (work->digit == 0)
     retire_centers(*this, tile);
   ++work->digit;
-  if (work->digit == 1 || live->mask)
+  if (!c.snapshot.quiet && (work->digit == 1 || live->mask))
     sample(*this, tile, live->mask ? "validated" : "radix");
   if (live->mask) {
     next = Kind::Rays;
-    std::printf("LOCAL,%zu,%zu,%zu,%zu,%lu,%lu\n", generation, tile,
-                live->mask->bytes().capacity(), live->mask->count(),
-                h.decisions, h.fields);
+    if (!c.snapshot.quiet)
+      std::printf("LOCAL,%zu,%zu,%zu,%zu,%lu,%lu\n", generation, tile,
+                  live->mask->bytes().capacity(), live->mask->count(),
+                  h.decisions, h.fields);
   }
   return h;
 }
@@ -1085,7 +1096,7 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
   const auto l = c.layout();
   check(msg.config == c && msg.destination == tile && tile < l.count(),
         "Wrong screen configuration or destination");
-  if (c.mode >= 5 && msg.kind == Kind::Prepare)
+  if (!c.snapshot.quiet && c.mode >= 5 && msg.kind == Kind::Prepare)
     std::printf("READY,%zu,%d,%.12f\n", tile, pe, now());
   check(
       msg.decisions.empty() || msg.kind == Kind::Install ||
@@ -1128,7 +1139,7 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
       serve(l, *this, msg, provider);
       // Track the producer map separately from the independently owned
       // packet. Local delivery can transfer the same buffers by move.
-      if (measuring() && live)
+      if (!c.snapshot.quiet && measuring() && live)
         std::printf(
             "SERVICE_BYTES,%.12f,%zu,%zu,%zu,%zu,%zu\n", now(), tile,
             msg.destination,
@@ -1233,15 +1244,17 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
                 static_cast<size_t>(next),
                 Kind::ContinueBatch};
       if (c.mode >= 5) {
-        std::ostringstream tid;
-        tid << std::this_thread::get_id();
-        std::printf(
-            "RUN,%zu,%d,%s,%d,%zu,%zu,%.12f,%.12f,%.12g,%.12g,%zu,%zu,%zu,%"
-            "zu\n",
-            tile, pe, tid.str().c_str(), int(next), a.cursor, a.actions,
-            a.started, now(), a.busy, a.longest, a.records.size(),
-            sizeof(Record), a.pending.capacity(),
-            a.mask ? a.mask->bytes().capacity() : size_t{0});
+        if (!c.snapshot.quiet) {
+          std::ostringstream tid;
+          tid << std::this_thread::get_id();
+          std::printf(
+              "RUN,%zu,%d,%s,%d,%zu,%zu,%.12f,%.12f,%.12g,%.12g,%zu,%zu,%zu,%"
+              "zu\n",
+              tile, pe, tid.str().c_str(), int(next), a.cursor, a.actions,
+              a.started, now(), a.busy, a.longest, a.records.size(),
+              sizeof(Record), a.pending.capacity(),
+              a.mask ? a.mask->bytes().capacity() : size_t{0});
+        }
         a.longest = a.busy = 0.;
         a.actions = 0;
       }
@@ -1255,19 +1268,22 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
           done.checksum = a.mask->checksum(c.frame, generation);
         }
       }
-      sample(*this, tile, "batch");
+      if (!c.snapshot.quiet)
+        sample(*this, tile, "batch");
       a.cursor = 0;
       Ids{}.swap(a.pending);
       if (next == Kind::Rays)
         a.replay.reset();
       next = next == Kind::Centers ? Kind::Publish : Kind::Correct;
-      sample(*this, tile, next == Kind::Publish ? "centers" : "ordinary");
+      if (!c.snapshot.quiet)
+        sample(*this, tile, next == Kind::Publish ? "centers" : "ordinary");
       return done;
     }
     if (live && next == Kind::Release) {
       check(msg.kind == next && !work);
       live.reset();
-      sample(*this, tile, "released");
+      if (!c.snapshot.quiet)
+        sample(*this, tile, "released");
       next = Kind::Prepare;
       Message done{
           c, generation, tile,           0,  static_cast<size_t>(Kind::Release),
@@ -1309,16 +1325,16 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
             throw std::invalid_argument("Unknown screen continuation");
           case Stream::Boundary:
             work->publish(*this);
-            if (measuring())
+            if (!c.snapshot.quiet && measuring())
               std::printf("TEMP,%.12f,%zu,0,0\n", now(), tile);
             complete = true;
             next = Kind::Render;
             break;
           case Stream::Forward:
             work->forward(*this);
-            if (measuring())
+            if (!c.snapshot.quiet && measuring())
               std::printf("TEMP,%.12f,%zu,0,0\n", now(), tile);
-            if (c.mode >= 5)
+            if (!c.snapshot.quiet && c.mode >= 5)
               std::printf("FORWARD,%zu,%.12f,%.12f,%.12f\n", tile, work->start,
                           t, now());
             work->discard_inputs();
@@ -1327,18 +1343,20 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
             Ids{}.swap(work->halo);
             break;
           case Stream::Reverse: {
-            sample(*this, tile, "transpose");
+            if (!c.snapshot.quiet)
+              sample(*this, tile, "transpose");
             const double transpose_start = measuring() ? now() : 0.;
             work->transpose();
             work->interval("transpose", transpose_start);
             work->discard_inputs();
-            sample(*this, tile, "baseline");
+            if (!c.snapshot.quiet)
+              sample(*this, tile, "baseline");
             if (live) {
               const auto before_output = now();
               if (!c.snapshot.compact)
                 work->baseline(generation, l.plane() && c.snapshot.operation ==
                                                             Operation::Render);
-              if (c.mode >= 5)
+              if (!c.snapshot.quiet && c.mode >= 5)
                 std::printf(
                     "REVERSE,%zu,%.12f,%.12f,%.12f,%zu,%zu,%zu,%zu,%zu,%zu,%"
                     "zu\n",
@@ -1349,7 +1367,8 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
               work->stats.compute += now() - t;
               std::vector<diffuse::Prediction>{}.swap(work->predictions);
               work->park();
-              sample(*this, tile, "parked");
+              if (!c.snapshot.quiet)
+                sample(*this, tile, "parked");
               if (live->plan.distributed) {
                 next = Kind::Select;
                 return {c,
@@ -1378,7 +1397,7 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
             const double begin = measuring() ? now() : 0.;
             work->finish(c, generation, provider, *this);
             work->interval("finish", begin);
-            if (c.mode >= 5)
+            if (!c.snapshot.quiet && c.mode >= 5)
               std::printf("FILTER,%zu,%.12f,%.12f,%zu,%zu,%zu\n", tile, t,
                           now(), work->stats.storage,
                           work->geometry().storage(), live->served.size());
@@ -1392,7 +1411,8 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
       if (live && next == Kind::Correct) {
         check(work && msg.kind == next && work->stream == Stream::Reverse);
         work->restore();
-        sample(*this, tile, "restored");
+        if (!c.snapshot.quiet)
+          sample(*this, tile, "restored");
         const double subscription_start = measuring() ? now() : 0.;
         Ids subscriptions;
         for (auto q : work->geometry().keys())
@@ -1412,12 +1432,13 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
             if (x < 2 || x + 2 >= r.width || y < 2 || y + 2 >= r.height)
               boundary.push_back(p);
           }
-          work = std::make_shared<Workspace>(l, tile, boundary);
+          work =
+              std::make_shared<Workspace>(c.snapshot.quiet, l, tile, boundary);
           work->prepare(c, generation, Stream::Boundary,
                         cells(work->geometry().keys()));
         } else {
-          work = std::make_shared<Workspace>(l, tile, pix, live != nullptr,
-                                             c.policy);
+          work = std::make_shared<Workspace>(c.snapshot.quiet, l, tile, pix,
+                                             live != nullptr, c.policy);
           auto ids = cells(work->geometry().keys());
           for (auto p : l.owned(tile)) {
             ids.push_back(p);
@@ -1433,7 +1454,7 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
     }
     work->stats.compute += now() - t;
     if (!complete) {
-      if (!work->cursor)
+      if (!c.snapshot.quiet && !work->cursor)
         sample(*this, tile,
                work->stream == Stream::Forward   ? "render"
                : work->stream == Stream::Reverse ? "reverse"
@@ -1455,7 +1476,8 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
     done.totals = work->stats;
     done.totals.elapsed = now() - work->start;
     work.reset();
-    sample(*this, tile, next == Kind::Render ? "strip" : "drained");
+    if (!c.snapshot.quiet)
+      sample(*this, tile, next == Kind::Render ? "strip" : "drained");
   }
   return done;
 }
@@ -1550,7 +1572,7 @@ std::vector<Message> Controller::begin(const Config& c, size_t workers,
   slots.resize(workers, tiles);
   seen.resize(tiles);
   results.resize(tiles);
-  if (measuring())
+  if (!c.snapshot.quiet && measuring())
     std::printf("CONTROL_BYTES,%.12f,%zu,%zu,%zu\n", now(),
                 (owners.capacity() + slots.capacity() + seen.capacity()) *
                         sizeof(size_t) +
@@ -1567,15 +1589,22 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
   const size_t n = owners.size(), id = msg.source,
                pe = static_cast<size_t>(msg.pe);
   check(stage != Kind::Select);
-  if (c.mode >= 5 && msg.kind == Kind::Done)
-    std::printf("ACK,%zu,%d,%zu,%.12f\n", id, int(stage), msg.bytes(), now());
+  if (c.mode >= 5 && msg.kind == Kind::Done) {
+    // Message::pup checks the owner mask even in Quiet mode.
+    const auto bytes = msg.bytes();
+    if (!c.snapshot.quiet)
+      std::printf("ACK,%zu,%d,%zu,%.12f\n", id, int(stage), bytes, now());
+  }
   if (msg.kind == Kind::Scores) {
     check(ranking && msg.config == c && generation == msg.generation &&
           stage == Kind::Render && id < n && owners[id] == pe &&
           slots.at(pe) == id && !seen[id]);
     auto ack = ranking->collect(msg);
-    std::printf("SCORES,%zu,%zu,%zu,%zu,%zu\n", generation, id, msg.ordinal,
-                msg.bytes(), ack.bytes());
+    const auto score_bytes = msg.bytes();
+    const auto ack_bytes = ack.bytes();
+    if (!c.snapshot.quiet)
+      std::printf("SCORES,%zu,%zu,%zu,%zu,%zu\n", generation, id, msg.ordinal,
+                  score_bytes, ack_bytes);
     return {ack};
   }
   check(msg.config == c && msg.ordinal == static_cast<size_t>(stage) &&
@@ -1620,21 +1649,23 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
         check(t.selected == results[id].selected);
       results[id] = t;
     }
-    std::printf("TILE,%zu,%zu,%d,%d,%d,%.9g,%.9g,%zu,%zu,%zu,%lx,%lx,%.9g\n",
-                generation, id, msg.pe, msg.node, int(stage), t.compute,
-                t.elapsed, t.storage, t.request_buffers, t.pixels, t.image,
-                t.geometry, t.service);
-    for (size_t j = 0; j < 4; ++j)
-      if (t.packets[j])
-        std::printf("FLOW,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu\n",
-                    generation, id, j, t.packets[j], t.records[j], t.bytes[j],
-                    t.remote[j], t.inactive[j], t.cross_packets[j],
-                    t.cross_bytes[j]);
+    if (!c.snapshot.quiet) {
+      std::printf("TILE,%zu,%zu,%d,%d,%d,%.9g,%.9g,%zu,%zu,%zu,%lx,%lx,%.9g\n",
+                  generation, id, msg.pe, msg.node, int(stage), t.compute,
+                  t.elapsed, t.storage, t.request_buffers, t.pixels, t.image,
+                  t.geometry, t.service);
+      for (size_t j = 0; j < 4; ++j)
+        if (t.packets[j])
+          std::printf("FLOW,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu\n",
+                      generation, id, j, t.packets[j], t.records[j], t.bytes[j],
+                      t.remote[j], t.inactive[j], t.cross_packets[j],
+                      t.cross_bytes[j]);
+    }
   }
   seen[id] = 1;
   std::vector<Message> out;
   if (++completed == n) {
-    if (c.mode >= 5)
+    if (!c.snapshot.quiet && c.mode >= 5)
       std::printf("END,%d,%.12f\n", int(stage), now());
     for (auto i : slots)
       check(i == n);
@@ -1660,15 +1691,17 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
     }
     if ((ranking || selection) && stage == Kind::Prepare) {
       check(owners == c.placement(slots.size(), excluded));
-      for (size_t i = 0; i < n; ++i)
-        std::printf("PLACEMENT,%zu,%zu,%zu,%zu\n", generation, c.seed, i,
-                    owners[i]);
+      if (!c.snapshot.quiet)
+        for (size_t i = 0; i < n; ++i)
+          std::printf("PLACEMENT,%zu,%zu,%zu,%zu\n", generation, c.seed, i,
+                      owners[i]);
       std::fflush(stdout);
       stage = Kind::Centers;
     } else if (selection && stage == Kind::Render) {
       stage = Kind::Select;
-      std::printf("SELECT_BEGIN,%zu,%.12f,%zu,%zu,%zu\n", generation, now(),
-                  sizeof(Selection), sizeof(Round), sizeof(Histogram));
+      if (!c.snapshot.quiet)
+        std::printf("SELECT_BEGIN,%zu,%.12f,%zu,%zu,%zu\n", generation, now(),
+                    sizeof(Selection), sizeof(Round), sizeof(Histogram));
       return {};
     } else if (ranking && stage == Kind::Render) {
       ranking->freeze(generation);
@@ -1715,10 +1748,11 @@ std::vector<Message> Controller::reduce(const Config& c, const Histogram& sum) {
   check(stage == Kind::Select && selection && generation == c.generation &&
         sum.round.frame == c.frame);
   selection->accept(sum, owners.size());
-  std::printf("ROUND,%zu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%.12f\n", generation,
-              sum.round.digit, sum.contributors, sum.examined,
-              sum.round.matches, selection->round.residual, sum.bins[0],
-              sum.bins[1], sum.selected, now());
+  if (!c.snapshot.quiet)
+    std::printf("ROUND,%zu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%.12f\n", generation,
+                sum.round.digit, sum.contributors, sum.examined,
+                sum.round.matches, selection->round.residual, sum.bins[0],
+                sum.bins[1], sum.selected, now());
   if (!selection->complete)
     return {};
   c.direct.check_request(sum.round.population, sum.selected);
@@ -1726,10 +1760,12 @@ std::vector<Message> Controller::reduce(const Config& c, const Histogram& sum) {
   selected_target = selection->round.target;
   selection.reset();
   stage = Kind::Rays;
-  std::ostringstream key;
-  for (auto byte : sum.round.prefix)
-    key << ',' << static_cast<unsigned int>(byte);
-  std::printf("KEY,%zu%s\n", generation, key.str().c_str());
+  if (!c.snapshot.quiet) {
+    std::ostringstream key;
+    for (auto byte : sum.round.prefix)
+      key << ',' << static_cast<unsigned int>(byte);
+    std::printf("KEY,%zu%s\n", generation, key.str().c_str());
+  }
   std::printf("CUTOFF,%zu,%lu,%lu,%.12f\n", generation, sum.decisions,
               sum.fields, now());
   return schedule(c);
@@ -1763,10 +1799,12 @@ std::vector<Message> Controller::schedule(const Config& c) {
         results[i].geometry = msg_out.checksum =
             local.checksum(c.frame, generation);
         msg_out.decisions = std::move(local).take();
-        std::printf("MASK,%zu,%zu,%zu,%zu,%zu,%zu,%lu\n", generation, i,
-                    msg_out.bytes(), msg_out.decisions.size(),
-                    msg_out.decisions.capacity(), msg_out.count,
-                    msg_out.checksum);
+        const auto mask_bytes = msg_out.bytes();
+        if (!c.snapshot.quiet)
+          std::printf("MASK,%zu,%zu,%zu,%zu,%zu,%zu,%lu\n", generation, i,
+                      mask_bytes, msg_out.decisions.size(),
+                      msg_out.decisions.capacity(), msg_out.count,
+                      msg_out.checksum);
       }
     }
   return out;

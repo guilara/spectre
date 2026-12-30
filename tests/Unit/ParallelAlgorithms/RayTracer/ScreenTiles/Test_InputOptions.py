@@ -138,7 +138,48 @@ def exercise(launcher, exe, reader, directory, root):
         cfg = new["ScreenTiles"]
         camera = cfg["Camera"]
         ref, dest = root / name, root / ("new" + name)
-        run(ref, new)
+        comparison = run(ref, new)
+        muted = copy.deepcopy(new)
+        muted["ScreenTiles"]["Output"]["Logging"] = "Quiet"
+        silent = root / ("quiet" + name)
+        quiet = run(silent, muted)
+        for tag in (
+            "RUN",
+            "RECEIPT",
+            "IMAGE_WAIT",
+            "DIRTY",
+            "EXTERIOR",
+            "SUBSET",
+            "ACK",
+            "TILE",
+        ):
+            check(tag + "," in comparison and tag + "," not in quiet)
+
+        def summaries(text):
+            return [
+                line.rsplit(",", 1)[0]
+                for line in text.splitlines()
+                if line.startswith(("IMAGE_CHECKED,", "CUTOFF,"))
+            ]
+
+        check(len(summaries(quiet)) == 2 * count)
+        check(summaries(quiet) == summaries(comparison))
+        check(
+            quiet.count("IMAGE_PUBLISHED,") == count
+            and "IMAGE_DRAINED" in quiet
+        )
+        check(len(frames(silent)) == count)
+        for i, (a, b) in enumerate(zip(frames(ref), frames(silent))):
+            compare(a, b, first + i)
+        for mode, text in (("Comparison", comparison), ("Quiet", quiet)):
+            print(
+                name,
+                mode,
+                len(text.splitlines()),
+                "lines",
+                len(text.encode()),
+                "bytes",
+            )
         log = run(dest, new, 2)
         check(log.count("ScreenTiles input v2") == 1)
         for field in (
@@ -168,6 +209,17 @@ def exercise(launcher, exe, reader, directory, root):
             compare(b, copy_path, first + i)
 
     middle = frames(dest)[1].relative_to(dest)
+    # Preflight sees no product, but the second writer cannot open its path.
+    failure = root / "quiet-failure"
+    blocked = failure / middle
+    blocked.parent.mkdir(parents=True)
+    blocked.write_bytes(b"blocked")
+    log = run(failure, muted, valid=False)
+    check(f"FRAME_FAILED,{first + 1}" in log)
+    check(log.count("IMAGE_PUBLISHED,") == 1 and "IMAGE_OPEN,9713" not in log)
+    check(blocked.read_bytes() == b"blocked")
+    check(len(frames(failure)) == 1)
+    compare(frames(silent)[0], frames(failure)[0], first)
     for leaf in ("frame.h5", "attempt-1"):
         folder = root / leaf
         blocked = folder / middle / leaf
@@ -187,6 +239,16 @@ def exercise(launcher, exe, reader, directory, root):
     check(not (root / "validate/images").exists())
     check("IMAGE_PLAN" in run(root / "attempt-1", validation))
     check(not frames(root / "attempt-1"))
+
+    settings["Output"]["Diagnostics"] = [
+        dict(Fields=["Beam"], Every=dict(Interval=2, Offset=first)),
+        dict(Fields=["Endpoints"], Frames=[first + 2, 0]),
+    ]
+    plan = run(root / "retention", validation)
+    for i, mask in enumerate([1, 0, 5]):
+        check(f"Retention id={first+i} mask={mask} " in plan)
+    check("unmatchedInInput= 0" in plan)
+    check(not frames(root / "retention"))
 
     camera["Trajectory"]["Events"] = camera["Trajectory"]["Events"][:1]
     camera["Resolution"] = [39, 23]

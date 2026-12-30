@@ -5,13 +5,16 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <iomanip>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -24,8 +27,38 @@
 #include "ParallelAlgorithms/RayTracer/PerspectiveFilter.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ImageOutput.hpp"
 
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/Retention.hpp"
+
+namespace screen_tiles::input {
+struct Decimal {
+  uint64_t value;
+};
+}  // namespace screen_tiles::input
+
+namespace Options {
+template <>
+struct create_from_yaml<screen_tiles::input::Decimal> {
+  template <typename Metavariables>
+  static screen_tiles::input::Decimal create(const Option& option) {
+    const auto& node = option.node();
+    const auto& text = node.Scalar();
+    uint64_t value = 0;
+    const auto* end = text.data() + text.size();
+    const auto result = std::from_chars(text.data(), end, value, 10);
+    if (!node.IsScalar() ||
+        !(node.Tag().empty() || node.Tag() == "?" ||
+          node.Tag() == "tag:yaml.org,2002:int") ||
+        (text.size() > 1 && text.front() == '0') || result.ec != std::errc{} ||
+        result.ptr != end)
+      PARSE_ERROR(option.context(), "Expected an unsigned decimal uint64");
+    return {value};
+  }
+};
+}  // namespace Options
+
 namespace screen_tiles::input {
 namespace {
+static_assert(sizeof(size_t) >= sizeof(uint64_t));
 using namespace Options;
 using tmpl::list;
 
@@ -62,7 +95,7 @@ struct Boundary {
       "Margin adds two cells per edge. Clip uses only visible cells."};
 };
 struct Frame {
-  using type = size_t;
+  using type = Decimal;
   static constexpr Options::String help{
       "Global unsigned index independent of epoch and placement."};
 };
@@ -279,7 +312,7 @@ struct Event {
       list<Frame, Epoch, Position, FourVelocity, Forward, Top, Right>;
   static constexpr Options::String help{
       "Resolved tetrad at one observer event."};
-  size_t frame;
+  Decimal frame;
   double epoch;
   Position::type position;
   FourVelocity::type velocity, forward, top, right;
@@ -288,8 +321,9 @@ struct TimedEvent {
   using options = tmpl::push_back<Event::options, ProperTime>;
   static constexpr Options::String help{"Event with proper time."};
   TimedEvent() = default;
-  TimedEvent(size_t frame, double epoch, Position::type x, FourVelocity::type u,
-             Forward::type view, Top::type up, Right::type right, double time)
+  TimedEvent(Decimal frame, double epoch, Position::type x,
+             FourVelocity::type u, Forward::type view, Top::type up,
+             Right::type right, double time)
       : event{frame, epoch, x, u, view, up, right}, proper(time) {}
   Event event;
   double proper;
@@ -335,11 +369,11 @@ struct Observer {
   static constexpr Options::String help{
       "Aim with Motion or supply all four tetrad legs."};
   Observer() = default;
-  Observer(size_t frame, double epoch, Position::type x, Motion::type motion,
+  Observer(Decimal frame, double epoch, Position::type x, Motion::type motion,
            LookAt::type at, Up::type up)
       : event{frame, epoch, x, {}, {}, {}, {}},
         aim(Aim{std::move(motion), at, up}) {}
-  Observer(size_t frame, double epoch, Position::type x, FourVelocity::type u,
+  Observer(Decimal frame, double epoch, Position::type x, FourVelocity::type u,
            Forward::type view, Top::type up, Right::type right)
       : event{frame, epoch, x, u, view, up, right} {}
   Event event;
@@ -401,15 +435,70 @@ struct Integration {
   EscapeRadius::type escape;
   Numerics::type numerics;
 };
+struct Interval {
+  using type = Decimal;
+  static constexpr Options::String help{"Positive global frame stride."};
+};
+struct Offset {
+  using type = Decimal;
+  static constexpr Options::String help{"First eligible global frame."};
+};
+struct Period {
+  using options = list<Interval, Offset>;
+  static constexpr Options::String help{"Periodic global frame selector."};
+  Decimal interval, offset;
+};
+struct Every {
+  using type = Options::Auto<Period, Options::AutoLabel::None>;
+  static constexpr Options::String help{"Select at and after Offset."};
+};
+struct Frames {
+  using type = Options::Auto<std::vector<Decimal>, Options::AutoLabel::None>;
+  static constexpr Options::String help{"Explicit global frame IDs."};
+};
+struct DiagnosticRule {
+  struct Fields {
+    using type = std::vector<std::string>;
+    static constexpr Options::String help{"Beam, Refinement or Endpoints."};
+  };
+  using options = list<Fields, Every, Frames>;
+  static constexpr Options::String help{"Union of Every and Frames."};
+  Fields::type fields;
+  std::optional<Period> every;
+  std::optional<std::vector<Decimal>> frames;
+
+  retention::Rule rule() const {
+    std::optional<retention::Period> period;
+    if (every)
+      period = {every->interval.value, every->offset.value};
+    std::optional<std::vector<uint64_t>> ids;
+    if (frames) {
+      ids.emplace();
+      for (auto id : *frames)
+        ids->push_back(id.value);
+    }
+    return {fields, period, std::move(ids)};
+  }
+};
+struct Diagnostics {
+  using type = std::vector<DiagnosticRule>;
+  static constexpr Options::String help{"Validation-only retention rules."};
+};
+struct Logging {
+  using type = std::string;
+  static constexpr Options::String help{"Comparison (default) or Quiet."};
+};
 struct Output {
   struct Camera {
     using type = std::string;
     static constexpr Options::String help{"Camera identifier."};
   };
   using type = Output;
-  using options = list<Directory, Run, Camera, Sequence>;
+  using options = list<Directory, Run, Camera, Sequence, Diagnostics, Logging>;
   static constexpr Options::String help{"Verified HDF5 Image 1.0."};
   std::string directory, run, camera, sequence;
+  Diagnostics::type diagnostics;
+  std::string logging;
 };
 struct Parallelization {
   using type = Parallelization;
@@ -434,11 +523,37 @@ void require(bool ok, const std::string& why) {
     throw std::invalid_argument(why);
 }
 
-// Native Options requires every listed leaf. Only supply missing execution
-// settings on a private copy, leaving duplicate and stray keys for Options.
+// None is an internal placeholder only. Check supplied selector shapes
+// before filling absent leaves required by the native Options parser.
+YAML::Node output_defaults(const YAML::Node& node) {
+  require(node.IsMap(), "Output must be a map");
+  auto out = YAML::Clone(node);
+  if (!out["Logging"].IsDefined())
+    out["Logging"] = "Comparison";
+  if (!out["Diagnostics"].IsDefined())
+    out["Diagnostics"] = YAML::Node(YAML::NodeType::Sequence);
+  auto rules = out["Diagnostics"];
+  require(rules.IsSequence(), "Diagnostics must be a list");
+  for (size_t i = 0; i < rules.size(); ++i) {
+    auto rule = rules[i];
+    require(rule.IsMap(), "Diagnostics entries must be maps");
+    if (!rule["Frames"].IsDefined())
+      rule["Frames"] = "None";
+    else
+      require(rule["Frames"].IsSequence(), "Frames must be a list");
+    if (!rule["Every"].IsDefined())
+      rule["Every"] = "None";
+    else {
+      require(rule["Every"].IsMap(), "Every must be a map");
+      if (!rule["Every"]["Offset"].IsDefined())
+        rule["Every"]["Offset"] = 0;
+    }
+  }
+  return out;
+}
 YAML::Node defaults(const Options::Option& option) {
   // Reuse the original YAML nodes so native errors retain source locations.
-  // Rebuild only these two maps. force_insert preserves duplicate keys.
+  // Rebuild only maps with defaults. force_insert preserves duplicate keys.
   YAML::Node copy(YAML::NodeType::Map);
   YAML::Node p(YAML::NodeType::Map);
   bool supplied = false;
@@ -450,6 +565,8 @@ YAML::Node defaults(const Options::Option& option) {
       for (const auto& item : field.second) {
         p.force_insert(item.first, item.second);
       }
+    } else if (field.first.IsScalar() && field.first.Scalar() == "Output") {
+      copy.force_insert(field.first, output_defaults(field.second));
     } else {
       copy.force_insert(field.first, field.second);
     }
@@ -625,6 +742,19 @@ Config resolve(const Parser<Fields>& parser, bool diagnostic, bool bytes) {
               std::to_string(f.keys()));
   const auto k = c.direct.limit(f.keys());
   const auto output = parser.get<Output>();
+  require(output.logging == "Quiet" || output.logging == "Comparison",
+          "Output.Logging must be Quiet or Comparison");
+  s.quiet = output.logging == "Quiet";
+  retention::Policy policy;
+  std::set<uint64_t> unmatched;
+  for (const auto& item : output.diagnostics) {
+    policy.rules.push_back(item.rule());
+    const auto& ids = policy.rules.back().ids();
+    unmatched.insert(ids.begin(), ids.end());
+  }
+  require(policy.rules.empty() || s.operation == Operation::Validate,
+          "Output.Diagnostics is planning only. Use Task: Validate or "
+          "remove Diagnostics to write Image 1.0.");
   const auto* still = std::get_if<Observer>(&camera.source);
   auto timeline = still ? Trajectory(Events::type{still->event})
                         : std::get<Trajectory>(std::move(camera.source));
@@ -678,12 +808,24 @@ Config resolve(const Parser<Fields>& parser, bool diagnostic, bool bytes) {
          << " Directory=" << output.directory << " Run=" << output.run
          << " Camera=" << output.camera << " Sequence=" << output.sequence
          << "\n";
+  report << "Logging=" << output.logging << "\n";
+  const bool planning = s.operation == Operation::Validate;
+  if (planning)
+    report
+        << "Retention v1 mandatory Image 1.0 exposure=instant pass=corrected "
+           "mask Beam=1 Refinement=2 Endpoints=4\n"
+           "Estimated uncompressed bytes: image=114/pixel choices=1/center "
+           "Beam=120/center Refinement=25/eligible Endpoints=136/(center or "
+           "direct). "
+           "HDF5 overhead, summaries and diagnostic RAM unknown. "
+           "Only renderer memory enforced.\n";
+  uint64_t total = 0;
   std::vector<ray_tracing::ObserverState> states;
   std::vector<Snapshot> frames;
   for (size_t i = 0; i < count; ++i) {
     const auto& event = timeline.events[i];
     try {
-      require(!i || event.frame > timeline.events[i - 1].frame,
+      require(!i || event.frame.value > timeline.events[i - 1].frame.value,
               "Frame indices must strictly increase");
       f.event = {event.epoch,   event.position, event.velocity,
                  event.forward, event.top,      event.right};
@@ -693,8 +835,8 @@ Config resolve(const Parser<Fields>& parser, bool diagnostic, bool bytes) {
               "Epoch must strictly increase with finite time bounds");
       if (still && still->aim)
         point(f, *still->aim);
-      ImageOptions id{output.directory, output.run,  output.camera,
-                      output.sequence,  event.frame, parallel.slots};
+      ImageOptions id{output.directory, output.run,        output.camera,
+                      output.sequence,  event.frame.value, parallel.slots};
       if (timeline.origin) {
         id.clock_origin = *timeline.origin;
         id.proper_time = timeline.times[i];
@@ -706,11 +848,25 @@ Config resolve(const Parser<Fields>& parser, bool diagnostic, bool bytes) {
       s.frame = std::make_shared<const PhysicalFrame>(f);
       c.frame = f.decision(k);
       OptionTags::validate_image_options(c);
-      c.validate(s.planning_workers ? s.planning_workers : 1, true);
+      const auto mask = policy.resolve(event.frame.value);
+      unmatched.erase(event.frame.value);
+      const auto cost = retention::estimate(mask, f.width, f.height,
+                                            f.centers(), f.keys(), k);
+      total = retention::add(total, cost.total());
+      const auto workers = s.planning_workers ? s.planning_workers : 1;
+      const auto admitted = c.validate(workers, true);
+      if (planning)
+        report << "Retention id=" << event.frame.value << " mask=" << mask
+               << " image=" << cost.image << " choices=" << cost.choices
+               << " Beam=" << cost.beam << " Refinement=" << cost.refinement
+               << " Endpoints=" << cost.endpoints
+               << " estimated=" << cost.total() << " rendererBytes=" << admitted
+               << " workers=" << workers << "\n";
       states.push_back(f.event);
       frames.push_back(s);
-      report << "Frame=" << event.frame << " generation=" << c.generation + i
-             << " Epoch=" << event.epoch << " ProperTime=";
+      report << "Frame=" << event.frame.value
+             << " generation=" << c.generation + i << " Epoch=" << event.epoch
+             << " ProperTime=";
       if (id.proper_time)
         report << *id.proper_time << " ClockOrigin=" << id.clock_origin;
       else
@@ -730,12 +886,18 @@ Config resolve(const Parser<Fields>& parser, bool diagnostic, bool bytes) {
              << " decision=" << c.frame
              << " path=" << path_for(id, s.attempt, c.verify) << "\n";
     } catch (const std::exception& error) {
-      throw std::invalid_argument("Camera event " + std::to_string(i) +
-                                  " Frame " + std::to_string(event.frame) +
-                                  ": " + error.what());
+      throw std::invalid_argument(
+          "Camera event " + std::to_string(i) + " Frame " +
+          std::to_string(event.frame.value) + ": " + error.what());
     }
   }
   OptionTags::validate_sequence(f, std::move(states));
+  if (planning) {
+    report << "Retention estimatedBytes=" << total << " unmatchedInInput=";
+    for (auto id : unmatched)
+      report << " " << id;
+    report << "\n";
+  }
   s = std::move(frames.front());
   c.frame = s.frame->decision(k);
   for (size_t i = count - 1; i > 0; --i)

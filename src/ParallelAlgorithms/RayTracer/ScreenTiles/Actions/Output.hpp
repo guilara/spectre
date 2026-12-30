@@ -104,7 +104,8 @@ struct WriterNotice {
                 break;
               case Event::Pressure:
                 flow.pressure(r);
-                std::printf("IMAGE_PRESSURE,%zu\n", r.tile);
+                if (!c.snapshot.quiet)
+                  std::printf("IMAGE_PRESSURE,%zu\n", r.tile);
                 break;
               case Event::Ack:
                 if (auto done = flow.ack(r)) {

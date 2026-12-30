@@ -1,13 +1,17 @@
 // Distributed under the MIT License.
 // See LICENSE.txt for details.
 
+#include <cstdint>
+#include <limits>
 #include <string>
+#include <vector>
 #include <yaml-cpp/yaml.h>
 #include "Framework/TestHelpers.hpp"
 #include "Framework/TestingFramework.hpp"
 #include "Informer/InfoFromBuild.hpp"
 #include "Options/ParseOptions.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/OptionTags.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/Retention.hpp"
 
 namespace {
 using namespace screen_tiles;
@@ -59,6 +63,96 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.InputOptions",
   auto with = [&input](const std::string& options) {
     return parse(input + "  Parallelization: {" + options + "}\n");
   };
+  CHECK_FALSE(c.snapshot.quiet);
+  auto output = [&](const std::string& extra) {
+    return change("Sequence: preview", "Sequence: preview, " + extra);
+  };
+  CHECK(output("Logging: Comparison, Diagnostics: []") == c);
+  const auto quiet = output("Logging: Quiet");
+  CHECK(quiet.snapshot.quiet);
+  CHECK(quiet.frame == c.frame);
+  CHECK(serialize_and_deserialize(quiet) == quiet);
+  size_t formatted = 0;
+  quiet.snapshot.comparison_log([&] { ++formatted; });
+  CHECK(formatted == 0);
+  c.snapshot.comparison_log([&] { ++formatted; });
+  CHECK(formatted == 1);
+  CHECK(output("Diagnostics: [{Fields: [Beam], Every: {Interval: 1}, "
+               "Frames: [18446744073709551615]}]") == c);
+  for (const std::string value :
+       {"-1", "-0", "1.5", "18446744073709551616", "0x10", "01", "true", "null",
+        "[]", "{}", "1e3", "'7'", "!!float 1"}) {
+    CAPTURE(value);
+    CHECK_THROWS_WITH(
+        change("9007199254741009", value),
+        Catch::Matchers::ContainsSubstring("While parsing option ScreenTiles"));
+    CHECK_THROWS_WITH(
+        output("Diagnostics: [{Fields: [Beam], Frames: [" + value + "]}]"),
+        Catch::Matchers::ContainsSubstring("While parsing option ScreenTiles"));
+    CHECK_THROWS_WITH(
+        output("Diagnostics: [{Fields: [Beam], Every: {Interval: 2, Offset: " +
+               value + "}}]"),
+        Catch::Matchers::ContainsSubstring("While parsing option ScreenTiles"));
+  }
+  for (const std::string extra :
+       {"Logging: Loud", "Diagnostics: null", "Diagnostics: {}",
+        "Diagnostics: [{Fields: [], Frames: [1]}]",
+        "Diagnostics: [{Fields: [History], Frames: [1]}]",
+        "Diagnostics: [{Fields: [Beam]}]",
+        "Diagnostics: [{Fields: [Beam], Frames: [1,1]}]",
+        "Diagnostics: [{Fields: [Beam], Frames: [], Every: {Interval: 1}}]",
+        "Diagnostics: [{Fields: [Beam], Every: {}}]",
+        "Diagnostics: [{Fields: [Beam], Every: {Interval: 0}}]",
+        "Diagnostics: [{Fields: [Beam], Every: {Interval: -1}}]",
+        "Diagnostics: [{Fields: [Beam], Every: {Interval: 1.2}}]",
+        "Diagnostics: [{Fields: [Beam], Every: {Interval: "
+        "18446744073709551616}}]"}) {
+    CAPTURE(extra);
+    CHECK_THROWS_WITH(output(extra), Catch::Matchers::ContainsSubstring(
+                                         "While parsing option ScreenTiles"));
+  }
+  auto render = input;
+  render.replace(render.find("Validate"), 8, "Render");
+  render.insert(render.find("Sequence:"), "Logging: Quiet, ");
+  CHECK(parse(render).snapshot.quiet);
+  render.insert(render.find("Sequence:"),
+                "Diagnostics: [{Fields: [Beam], Frames: [0]}], ");
+  CHECK_THROWS_WITH(parse(render),
+                    Catch::Matchers::ContainsSubstring("Use Task: Validate"));
+
+  using retention::Period;
+  using retention::Policy;
+  using retention::Rule;
+  const Policy movie{{Rule({"Beam", "Refinement", "Endpoints"}, Period{60, 0},
+                           std::vector<uint64_t>{239, 0})}};
+  std::vector<uint64_t> selected;
+  for (uint64_t id = 0; id < 240; ++id) {
+    CHECK(Policy{}.resolve(id) == 0);
+    if (movie.resolve(id)) {
+      CHECK(movie.resolve(id) == 7);
+      selected.push_back(id);
+    }
+  }
+  CHECK(selected == std::vector<uint64_t>{0, 60, 120, 180, 239});
+  const Policy sparse{{Rule({"Endpoints"}, Period{60, 7}, std::nullopt)}};
+  CHECK(sparse.resolve(7) == 4);
+  CHECK(sparse.resolve(8) == 0);
+  CHECK(sparse.resolve(67) == 4);
+  CHECK(sparse.resolve(150) == 0);
+  constexpr auto max = std::numeric_limits<uint64_t>::max();
+  const Policy edge{{Rule({"Beam"}, Period{2, max - 2}, std::nullopt),
+                     Rule({"Refinement"}, Period{1, 0}, std::nullopt),
+                     Rule({"Endpoints"}, std::nullopt,
+                          std::vector<uint64_t>{max, 9007199254740993UL})}};
+  CHECK(edge.resolve(max - 2) == 3);
+  CHECK(edge.resolve(max - 1) == 2);
+  CHECK(edge.resolve(max) == 7);
+  CHECK(edge.resolve(9007199254740993UL) == 6);
+  CHECK(edge.resolve(9007199254740994UL) == 2);
+  CHECK_THROWS_AS(retention::estimate(0, max, 2, 1, 1, 1), std::overflow_error);
+  CHECK_THROWS_AS(retention::estimate(4, 1, 1, max, 1, 1), std::overflow_error);
+  CHECK_THROWS_AS(retention::estimate(0, 1, 1, max, 1, 1).total(),
+                  std::overflow_error);
   CHECK(with("RendererMemoryLimitMiB: 73").capacity == 73 * 1048576);
   CHECK(with("RendererMemoryLimitBytes: 536870913").capacity == 536870913);
   CHECK(with("RendererMemoryLimitBytes: 2147483648") == c);
@@ -160,6 +254,10 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.InputOptions",
   const auto sequence = parse(YAML::Dump(timed));
   CHECK(sequence.upcoming.size() == 2);
   CHECK(serialize_and_deserialize(sequence) == sequence);
+  timed["ScreenTiles"]["Output"]["Logging"] = "Quiet";
+  const auto muted = parse(YAML::Dump(timed));
+  CHECK(muted.upcoming.at(1).quiet);
+  CHECK(serialize_and_deserialize(muted) == muted);
   auto trajectory = timed["ScreenTiles"]["Camera"]["Trajectory"];
   trajectory["ClockOrigin"] = "";
   CHECK_THROWS_WITH(parse(YAML::Dump(timed)),
@@ -216,6 +314,9 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.InputOptions",
                     Catch::Matchers::ContainsSubstring("Epoch must"));
   events[2]["Epoch"] = 2;
   events[2]["Frame"] = 9007199254741010UL;
+  CHECK_THROWS_WITH(parse(YAML::Dump(model)),
+                    Catch::Matchers::ContainsSubstring("Frame indices"));
+  events[2]["Frame"] = 0;
   CHECK_THROWS_WITH(parse(YAML::Dump(model)),
                     Catch::Matchers::ContainsSubstring("Frame indices"));
   events[2]["Frame"] = 9007199254741011UL;

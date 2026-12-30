@@ -141,7 +141,15 @@ void diagnostics(std::ostream& out, const EventSample& s) {
 }
 void solve(const auto& plan, size_t id, size_t generation, size_t tile, int pe,
            Record& record, bool fail) {
-  std::printf("REQUEST_SOLVE,%zu,%zu,%zu,%d\n", generation, tile, id, pe);
+  const auto log = [&](auto format) {
+    if constexpr (requires { plan.snapshot; })
+      plan.snapshot.comparison_log(format);
+    else
+      format();
+  };
+  log([&] {
+    std::printf("REQUEST_SOLVE,%zu,%zu,%zu,%d\n", generation, tile, id, pe);
+  });
   record.begin();
   const auto population = [&]() {
     if constexpr (requires { plan.population(); })
@@ -172,16 +180,19 @@ void solve(const auto& plan, size_t id, size_t generation, size_t tile, int pe,
     if (fail)
       throw std::runtime_error("Injected sparse failure before commit");
     record.commit(std::move(fields), terminal.work);
-    const double end = clock_seconds();
-    std::ostringstream out;
-    out << std::setprecision(17) << "COMMIT," << generation << ',' << tile
-        << ',' << id << ',' << pe << ',' << getpid() << ','
-        << std::this_thread::get_id() << ',' << Kokkos::is_initialized() << ','
-        << Kokkos::is_finalized() << ',' << start << ',' << monitor.start << ','
-        << monitor.end << ',' << end << ',' << point[0] << ',' << point[1];
-    diagnostics(out, sample);
-    std::printf("%s\n", out.str().c_str());
-    std::printf("IO,%zu,%zu,%.12g\n", generation, id, clock_seconds() - end);
+    log([&] {
+      const double end = clock_seconds();
+      std::ostringstream out;
+      out << std::setprecision(17) << "COMMIT," << generation << ',' << tile
+          << ',' << id << ',' << pe << ',' << getpid() << ','
+          << std::this_thread::get_id() << ',' << Kokkos::is_initialized()
+          << ',' << Kokkos::is_finalized() << ',' << start << ','
+          << monitor.start << ',' << monitor.end << ',' << end << ','
+          << point[0] << ',' << point[1];
+      diagnostics(out, sample);
+      std::printf("%s\n", out.str().c_str());
+      std::printf("IO,%zu,%zu,%.12g\n", generation, id, clock_seconds() - end);
+    });
   } catch (...) {
     record.state = Record::State::Failed;
     std::fprintf(stderr, "FAILED,%zu,%zu,%zu,%.17g,%.17g\n", generation, tile,

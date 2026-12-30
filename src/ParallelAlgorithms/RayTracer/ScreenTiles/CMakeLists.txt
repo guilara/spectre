@@ -33,6 +33,7 @@ spectre_target_headers(ScreenTileProtocol
   LiveFrame.hpp
   OwnerMask.hpp
   Radix.hpp
+  Retention.hpp
   Components.hpp
   OptionTags.hpp
   ScreenProtocol.hpp

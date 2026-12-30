@@ -158,11 +158,12 @@ void ImageFlow::pressure(const writer::Request& r) {
 Message ImageFlow::grant(const writer::Request& r) {
   auto& e = find(r, State::Requested);
   e.state = State::Granted;
-  std::printf("IMAGE_WAIT,%zu,%.9f\n", r.tile,
-              std::chrono::duration<double>(
-                  std::chrono::steady_clock::now().time_since_epoch())
-                      .count() -
-                  e.queued);
+  if (!e.message.config.snapshot.quiet)
+    std::printf("IMAGE_WAIT,%zu,%.9f\n", r.tile,
+                std::chrono::duration<double>(
+                    std::chrono::steady_clock::now().time_since_epoch())
+                        .count() -
+                    e.queued);
   return std::exchange(e.message, Message{});
 }
 std::optional<Message> ImageFlow::join(size_t tile) {

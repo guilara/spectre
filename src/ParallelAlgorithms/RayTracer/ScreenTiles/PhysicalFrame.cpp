@@ -104,11 +104,11 @@ void ImageOptions::pup(PUP::er& p) {
   p | clock_origin;
 }
 bool Snapshot::operator==(const Snapshot& other) const {
-  return image == other.image && region == other.region &&
-         attempt == other.attempt && recover == other.recover &&
-         compact == other.compact && archive_token == other.archive_token &&
-         operation == other.operation && batch == other.batch &&
-         planning_workers == other.planning_workers &&
+  return quiet == other.quiet && image == other.image &&
+         region == other.region && attempt == other.attempt &&
+         recover == other.recover && compact == other.compact &&
+         archive_token == other.archive_token && operation == other.operation &&
+         batch == other.batch && planning_workers == other.planning_workers &&
          (frame == other.frame ||
           (frame && other.frame &&
            frame->decision(0) == other.frame->decision(0)));
@@ -128,7 +128,13 @@ void Snapshot::pup(PUP::er& p) {
   p | batch;
   p | planning_workers;
   p | archive_token;
-  p | compact;
+  // Share the existing compact flag byte. Comparison retains values 0/1.
+  uint8_t flags = uint8_t(compact) | (uint8_t(quiet) << 1);
+  p | flags;
+  if (p.isUnpacking()) {
+    compact = (flags & 1) != 0;
+    quiet = (flags & 2) != 0;
+  }
   p | region;
   p | attempt;
   p | recover;
@@ -220,8 +226,9 @@ void validate_physical(const Config& c) {
     for (double v : data)
       if (!std::isfinite(v))
         throw std::invalid_argument("Invalid launch");
-    std::printf("LAUNCH,%zu,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g\n", id, data[0],
-                data[1], data[11], data[12], data[13], data[14]);
+    if (!c.snapshot.quiet)
+      std::printf("LAUNCH,%zu,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g\n", id,
+                  data[0], data[1], data[11], data[12], data[13], data[14]);
   }
   if (denied.start != -1. || denied.end != 0.)
     throw std::logic_error("Unexpected validation dispatch");
