@@ -34,6 +34,7 @@
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/LiveFrame.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/OwnerCapture.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Radix.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/Retention.hpp"
 
 namespace screen_tiles {
 namespace {
@@ -1126,9 +1127,9 @@ Histogram TileState::contribute(const Config& c, size_t tile, const Round& r) {
   return h;
 }
 
-void capture::final_scores(
-    const TileState& state, size_t tile, size_t generation,
-    const std::function<void(size_t, const Score&)>& visit) {
+namespace {
+const Workspace& frozen_scores(const TileState& state, size_t tile,
+                               size_t generation) {
   const auto& w = state.work;
   check(state.generation == generation && state.next == Kind::Rays &&
         state.live && state.live->plan.distributed && state.live->mask && w &&
@@ -1136,12 +1137,46 @@ void capture::final_scores(
         state.live->records.empty());
   const auto& mask = *state.live->mask;
   check(w->scores.size() == 8 * mask.bytes().size());
-  for (size_t i = 0; i < w->scores.size(); ++i) {
-    const auto& score = w->scores[i];
+  return *w;
+}
+}  // namespace
+
+std::optional<capture::PriorityRow> capture::next_priority(
+    const TileState& state, size_t tile, size_t generation, size_t attempt,
+    uint64_t frame, uint64_t binding, size_t& cursor) {
+  const auto& w = frozen_scores(state, tile, generation);
+  const auto& plan = state.live->plan;
+  const auto& s = plan.snapshot;
+  check(s.frame && s.image && s.operation == Operation::Synthetic &&
+        s.attempt == attempt && s.image->frame == frame &&
+        RetentionPlan::bind(*s.image, s.operation,
+                            s.frame->decision(plan.count),
+                            retention::Refinement)
+                .binding() == binding &&
+        cursor <= w.scores.size());
+  while (cursor < w.scores.size()) {
+    const auto i = cursor++;
+    const auto& score = w.scores[i];
+    if (score.influence == 0.)
+      continue;
+    const auto q = 8 * state.live->mask->center_at(i / 8) + i % 8;
+    check(w.layout.sample_owner(q) == tile && score.influence > 0.);
+    return PriorityRow{{frame, q}, priority(score, q)};
+  }
+  return {};
+}
+
+void capture::final_scores(
+    const TileState& state, size_t tile, size_t generation,
+    const std::function<void(size_t, const Score&)>& visit) {
+  const auto& w = frozen_scores(state, tile, generation);
+  const auto& mask = *state.live->mask;
+  for (size_t i = 0; i < w.scores.size(); ++i) {
+    const auto& score = w.scores[i];
     if (score.influence == 0.)
       continue;
     const auto q = 8 * mask.center_at(i / 8) + i % 8;
-    check(w->layout.sample_owner(q) == tile && score.influence > 0.);
+    check(w.layout.sample_owner(q) == tile && score.influence > 0.);
     visit(q, score);
   }
 }

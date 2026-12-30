@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include "InjectedOwners.hpp"
 #include "ParallelAlgorithms/RayTracer/EventDispatch.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/AnalyticLaunch.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Capture.hpp"
@@ -2151,3 +2152,40 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.OwnerCapture",
 }
 }  // namespace owner_case
 }  // namespace
+
+// Use the same typed center injection as the companion, stopping at the
+// selection barrier. No writer, direct phase, probe or physical provider.
+screen_tiles::Config screen_tiles::test::inject_margin(
+    std::array<TileState, 6>& tiles) {
+  const auto c = owner_case::configuration(0, 231);
+  const auto& e = example_provider;
+  const Provider provider{e.selected,    e.center,          e.direct,
+                          e.check_pixel, e.after_service,   e.probe,
+                          e.finish,      owner_case::inject};
+  owner_case::produced = 0;
+  for (auto kind :
+       {Kind::Prepare, Kind::Centers, Kind::Publish, Kind::Render}) {
+    for (auto tile : owner_case::group_order) {
+      Message msg{c, c.generation, 0, tile, 0, 0, kind};
+      for (size_t step = 0;; ++step) {
+        ensure(step < 5000);
+        const auto dest = msg.destination;
+        msg = tiles.at(dest).advance(c, dest, 0, 0, std::move(msg), provider);
+        if (msg.kind == Kind::Done)
+          break;
+        ensure(msg.kind == Kind::Pull || msg.kind == Kind::Reply ||
+               msg.kind == Kind::ContinueBatch);
+      }
+    }
+  }
+  ensure(owner_case::produced == 330);
+  Selection selection(c.frame, c.generation, c.keys(), 231);
+  for (size_t round = 0; !selection.complete; ++round) {
+    ensure(round < 26);
+    Histogram sum{selection.round};
+    for (auto t : owner_case::group_order)
+      sum = Combine{}(sum, tiles[t].contribute(c, t, selection.round));
+    selection.accept(sum, tiles.size());
+  }
+  return c;
+}

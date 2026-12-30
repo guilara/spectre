@@ -49,8 +49,20 @@ class PriorityLane {
   }
 
   PriorityLane(std::span<uint8_t> coverage, size_t capacity, uint64_t frame,
-               uint64_t binding, uint64_t generation, uint64_t attempt)
-      : coverage_(coverage), frame_(frame), binding_(binding) {
+               uint64_t binding, uint64_t generation, uint64_t attempt,
+               std::span<const uint8_t> owners = {})
+      : coverage_(coverage),
+        owners_(owners),
+        frame_(frame),
+        binding_(binding),
+        expected_(coverage.size()) {
+    // Optional immutable map, disjoint from coverage, alive through drain.
+    // Zero denotes a hole. All other entries encode one plus the owner.
+    if (!owners.empty()) {
+      check(owners.size() == coverage.size());
+      expected_ -= static_cast<size_t>(
+          std::count(owners.begin(), owners.end(), uint8_t{0}));
+    }
     if (capacity < required(coverage.size(), slots))
       throw std::invalid_argument("Insufficient priority capacity");
     begin(generation, attempt);
@@ -85,6 +97,9 @@ class PriorityLane {
     for (size_t i = 0; i < rows.size(); ++i) {
       const auto& row = rows[i];
       check(row.address.frame == frame_ && row.address.key < coverage_.size() &&
+            (owners_.empty() ||
+             (g.header.owner < 255 &&
+              owners_[row.address.key] == g.header.owner + 1)) &&
             coverage_[row.address.key] == 0 && valid(row));
       for (size_t j = 0; j < i; ++j)
         check(rows[j].address.key != row.address.key);
@@ -178,7 +193,7 @@ class PriorityLane {
   size_t outstanding() const { return credits_->outstanding(); }
   size_t covered() const { return covered_; }
   bool success() const {
-    return !cancelled() && !outstanding() && covered_ == coverage_.size();
+    return !cancelled() && !outstanding() && covered_ == expected_;
   }
   unsigned pending(size_t slot) const { return cells_.at(slot).pending; }
   size_t live_bytes() const {
@@ -252,8 +267,9 @@ class PriorityLane {
   }
 
   std::span<uint8_t> coverage_;
+  std::span<const uint8_t> owners_;
   uint64_t frame_, binding_, generation_ = 0, attempt_ = 0;
-  size_t covered_ = 0;
+  size_t expected_, covered_ = 0;
   std::array<Credits::Slot, slots> table_{};
   std::array<Cell, slots> cells_{};
   std::optional<Credits> credits_;

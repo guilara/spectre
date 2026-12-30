@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <span>
 
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Capture.hpp"
@@ -35,6 +36,13 @@ struct Destination {
 /// Public tasks supply no destination.
 void commit(Record& record, const ray_tracing::EventSample& sample, size_t key,
             bool center, bool fail, const Destination* destination = nullptr);
+
+/// Resume a frozen owner in local score order. Cursor counts all C8 slots,
+/// including holes. Return by value so no workspace borrow crosses a pause.
+std::optional<PriorityRow> next_priority(const TileState& state, size_t tile,
+                                         size_t generation, size_t attempt,
+                                         uint64_t frame, uint64_t binding,
+                                         size_t& cursor);
 
 /// Call after global selection succeeds and before starting Rays.
 void final_scores(const TileState& state, size_t tile, size_t generation,
