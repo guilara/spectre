@@ -601,10 +601,14 @@ void check_row(const Fixture&, const Byte* row, size_t mask, Phase phase,
                size_t key) {
   oracle(row, mask, phase, key);
 }
+size_t ceiling(const Fixture&) { return arena_limit; }
+void admit(const auto& f, size_t mask, size_t limit) {
+  ensure(mask > 0 && mask <= 7 && limit <= ceiling(f));
+  ensure(required(f, mask) <= limit);
+}
 void verify(const auto& f, size_t mask, const Path& path, const Path& root,
-            size_t limit_bytes = arena_limit) {
-  ensure(mask > 0 && mask <= 7 && limit_bytes <= arena_limit);
-  ensure(required(f, mask) <= limit_bytes);
+            std::optional<size_t> limit_bytes = std::nullopt) {
+  admit(f, mask, limit_bytes.value_or(ceiling(f)));
   auto expected = header(f, mask, verify_image(f, root));
   File file(path, false);
   Handle group(H5Gopen2(file.handle.get(), "/", H5P_DEFAULT), H5Gclose);
@@ -841,18 +845,22 @@ constexpr std::array<Reason, 9> reasons{
     Reason::ReadoutFailure, Reason::IllConditioned, Reason::Missing,
     Reason::Missing,        Reason::Missing,        Reason::Valid};
 
-Config configuration(size_t event, size_t k) {
+enum class Budget { Original, Comparison };
+constexpr size_t comparison_limit = 45504;
+Config configuration(size_t event, size_t k, size_t width = 18,
+                     size_t height = 11) {
   PhysicalFrame f{};
-  f.width = 18;
-  f.height = 11;
+  f.width = width;
+  f.height = height;
   f.margin = true;
   f.horizontal = 90.;
-  f.eligible = 2312;
+  f.eligible =
+      OwnerMask::Layout(width, height, 7, 90., true).plane()->eligible();
   f.event.position = {10., 0., 0.};
   f.event.epoch = double(event);
   orient(f, {0., 1., 0.}, {0., 0., 1.}, {});
-  Config c{18, 11,  7, f.decision(k), event + 1, 1, 113,
-           0,  512, 0, 536870912,     6,         1, 0};
+  Config c{width, height, 7, f.decision(k), event + 1, 1, 113,
+           0,     512,    0, 536870912,     6,         1, 0};
   c.direct = DirectBudget::parse("CountV1 Absolute " + std::to_string(k));
   auto& s = c.snapshot;
   s.frame = std::make_shared<PhysicalFrame>(f);
@@ -872,15 +880,20 @@ Config configuration(size_t event, size_t k) {
 
 // Test inputs own geometry, eligibility, installed choices and the independent
 // field oracle. The codec never sizes these from a companion.
+void check_coverage(size_t cells) {
+  ensure(capture::aligned(cells) <= arena_limit);
+}
 struct Observation {
+  const Budget budget;
   Config config;
   OwnerMask::Layout owners;
   size_t k, packet;
   std::vector<bool> eligible, expected;
   std::vector<Byte> choices{};
   Word content = 0;
-  explicit Observation(Config c, size_t batch)
-      : config(std::move(c)),
+  explicit Observation(Config c, size_t batch, Budget policy = Budget::Original)
+      : budget(policy),
+        config(std::move(c)),
         owners(config.layout()),
         k(config.direct.limit(config.keys())),
         packet(batch) {
@@ -892,7 +905,7 @@ struct Observation {
            physical.decision(k) == decision() && packet && packet <= chunk);
     const auto keys = retention::multiply(8, cells);
     // Even test eligibility inputs must fit the largest legal coverage domain.
-    ensure(capture::aligned(cells) <= arena_limit);
+    check_coverage(cells);
     const auto pixels = retention::multiply(config.width, config.height);
     ensure(pixels <= cells);
     eligible.resize(keys);
@@ -911,10 +924,16 @@ struct Observation {
   Word decision() const { return config.frame; }
 };
 
+size_t ceiling(const Observation& f) {
+  return f.budget == Budget::Comparison ? comparison_limit : arena_limit;
+}
 struct Case : Observation {
-  std::array<Priority, 2640> digits{};
+  std::vector<Priority> digits;
   explicit Case(size_t event, size_t count)
-      : Observation(configuration(event, count), chunk) {}
+      : Observation(configuration(event, count), chunk),
+        digits(eligible.size()) {}
+  explicit Case(Config c, Budget policy)
+      : Observation(std::move(c), chunk, policy), digits(eligible.size()) {}
   void fields(const Byte*, size_t, Phase, size_t) const override;
 };
 
@@ -1260,7 +1279,7 @@ struct Writer {
          size_t capacity)
       : f(input), mask(bits), limit(capacity), candidate(path) {
     if (mask) {
-      ensure(limit <= arena_limit && required(f, mask) <= limit);
+      admit(f, mask, limit);
       file.emplace(candidate, true);
     }
   }
@@ -1312,7 +1331,7 @@ size_t exact_limit(const Observation& f, size_t mask, const Path& dir) {
   if (!mask)
     return 0;
   const auto bytes = required(f, mask);
-  ensure(bytes <= arena_limit);
+  admit(f, mask, bytes);
   const auto short_path = dir / "short";
   CHECK_THROWS_AS(Writer(f, mask, short_path, bytes - 1), std::runtime_error);
   CHECK_FALSE(fs::exists(short_path));
@@ -1353,12 +1372,25 @@ void inject(const FramePlan& plan, size_t id, size_t generation, size_t tile,
     throw;
   }
 }
-using Tiles = std::array<TileState, 6>;
-constexpr std::array<size_t, 6> order{5, 0, 3, 1, 4, 2};
+using Tiles = std::vector<TileState>;
+constexpr std::array<size_t, 6> group_order{5, 0, 3, 1, 4, 2};
 
 void storage(const char*, const Tiles&, const Case&);
 void run(Case& f, Tiles& tiles, size_t mask, const Path& dir) {
   const auto& c = f.config;
+  if (tiles.empty())
+    tiles.resize(f.owners.count());
+  ensure(tiles.size() == f.owners.count());
+  std::vector<size_t> order;
+  order.reserve(tiles.size());
+  for (size_t base = 0; base < tiles.size(); base += group_order.size())
+    for (auto offset : group_order)
+      if (base + offset < tiles.size())
+        order.push_back(base + offset);
+  if (measuring)
+    std::printf("ORDER bytes=%zu capacity=%zu tiles=%zu\n",
+                order.size() * sizeof(size_t),
+                order.capacity() * sizeof(size_t), tiles.size());
   auto& e = example_provider;
   const Provider provider{e.selected,      e.center, e.direct, e.check_pixel,
                           e.after_service, e.probe,  e.finish, inject};
@@ -1403,18 +1435,18 @@ void run(Case& f, Tiles& tiles, size_t mask, const Path& dir) {
     advance(t, Kind::Centers);
   storage("centers", tiles, f);
   companion.end(0);
-  ensure(produced == 330);
+  ensure(produced == f.owners.cells());
   for (auto kind : {Kind::Publish, Kind::Render})
     for (auto t : order)
       advance(t, kind);
   storage("rendered", tiles, f);
-  Selection selection(c.frame, c.generation, 2312, f.k);
+  Selection selection(c.frame, c.generation, c.keys(), f.k);
   for (size_t round = 0; !selection.complete; ++round) {
     ensure(round < 26);
     Histogram sum{selection.round};
     for (auto t : order)
       sum = Combine{}(sum, tiles[t].contribute(c, t, selection.round));
-    selection.accept(sum, 6);
+    selection.accept(sum, tiles.size());
   }
   size_t positive = 0;
   companion.start(1);
@@ -1448,10 +1480,10 @@ void run(Case& f, Tiles& tiles, size_t mask, const Path& dir) {
   }
   storage("priorities", tiles, f);
   companion.end(1);
-  ensure(positive == 2312);
-  std::array<size_t, 2312> ranked{};
+  ensure(positive == c.keys());
+  std::vector<size_t> ranked(positive);
   size_t n = 0;
-  for (size_t q = 0; q < 2640; ++q)
+  for (size_t q = 0; q < f.eligible.size(); ++q)
     if (f.eligible[q])
       ranked.at(n++) = q;
   std::sort(ranked.begin(), ranked.end(),
@@ -1459,13 +1491,15 @@ void run(Case& f, Tiles& tiles, size_t mask, const Path& dir) {
   for (size_t j = 0; j < ranked.size(); ++j)
     ensure(f.expected[ranked[j]] == (j < f.k));
   if (measuring)
-    std::printf("RANK bytes=%zu keys=%zu\n", sizeof(ranked), n);
+    std::printf("RANK bytes=%zu capacity=%zu keys=%zu\n",
+                ranked.size() * sizeof(size_t),
+                ranked.capacity() * sizeof(size_t), n);
   companion.start(2);
   for (auto t : order)
     collect_mask(c, advance(t, Kind::Rays), f.choices);
   storage("direct", tiles, f);
   companion.end(2);
-  ensure(produced == 330 + f.k);
+  ensure(produced == f.owners.cells() + f.k);
   auto plan = image_plan(c, f.choices);
   image::begin(root, plan);
   if (measuring)
@@ -1495,9 +1529,18 @@ void run(Case& f, Tiles& tiles, size_t mask, const Path& dir) {
   image::publish(root, plan, {receipt});
   storage("image_published", tiles, f);
   const auto proof = companion.finish(root, published);
+  // Match the two ordinary scans made by candidate verification and
+  // published readback, then match the final lookup below.
+  const bool control = f.budget == Budget::Comparison && !mask;
+  if (control) {
+    ensure(verify_image(f, root) == proof);
+    ensure(verify_image(f, root) == proof);
+  }
   memory("verified");
   CHECK(lookup(f, mask, published, root) ==
         (mask ? Status::Verified : Status::Unrequested));
+  if (control)
+    ensure(verify_image(f, root) == proof);
   if (mask) {
     CHECK(lookup(f, mask, dir / "absent", root) == Status::Incomplete);
     CHECK_THROWS_AS(verify(f, mask, published, root, companion.limit - 1),
@@ -1943,6 +1986,50 @@ void forecast(size_t w, size_t h, size_t positive, size_t peak) {
   CHECK((need <= arena_limit) == (w == 18));
 }
 
+// Admission only. Neither an accepted plan nor a refusal starts an owner.
+void preflight(const Path& path, size_t w, size_t h, size_t expected_rows,
+               const std::array<size_t, 3>& expected_bytes) {
+  const auto before = produced;
+  const OwnerMask::Layout grid(w, h, 7, 90., true);
+  const auto k = grid.plane()->eligible() / 10;
+  const auto config = configuration(0, k, w, h);
+  check_coverage(grid.cells());
+  const auto limit =
+      *std::max_element(expected_bytes.begin(), expected_bytes.end());
+  {
+    const Case original(config, Budget::Original);
+    if (limit <= arena_limit)
+      admit(original, 7, arena_limit);
+    else {
+      CHECK_THROWS_AS(Writer(original, 7, path, arena_limit),
+                      std::runtime_error);
+      CHECK_THROWS_AS(Writer(original, 7, path, limit), std::runtime_error);
+    }
+  }
+  const Case f(config, Budget::Comparison);
+  size_t bytes = 0;
+  const auto streams7 = schema(f, 7);
+  for (size_t j = 0; j < streams7.size(); ++j) {
+    const auto& s = streams7[j];
+    const auto model = layout(f, s, 7);
+    CHECK(model.bytes() == expected_bytes[j]);
+    bytes = retention::add(bytes, retention::multiply(s.rows, s.stride));
+  }
+  CHECK(bytes == expected_rows);
+  CHECK(required(f, 7) == limit);
+  admit(f, 7, limit);
+  CHECK_THROWS_AS(Writer(f, 7, path, limit - 1), std::runtime_error);
+  CHECK_THROWS_AS(Writer(f, 7, path, comparison_limit + 1), std::runtime_error);
+  CHECK_FALSE(fs::exists(path));
+  CHECK(produced == before);
+  std::printf(
+      "ADMIT width=%zu C=%zu N=%zu K=%zu rowsB=%zu alignedC=%zu exact=%zu "
+      "old=%s short=refused files=0 produced=0\n",
+      w, grid.cells(), f.config.keys(), k, bytes,
+      capture::aligned(grid.cells()), limit,
+      limit <= arena_limit ? "accepted" : "refused");
+}
+
 void storage(const char* point, const Tiles& tiles, const Case& f) {
   if (!measuring)
     return;
@@ -1964,8 +2051,8 @@ void storage(const char* point, const Tiles& tiles, const Case& f) {
     add(tile.output.causes);
   }
   std::printf("AUX point=%s tiles=%zu choices=%zu/%zu output=%zu/%zu", point,
-              sizeof(tiles), f.choices.size(), f.choices.capacity(), used,
-              capacity);
+              tiles.capacity() * sizeof(TileState), f.choices.size(),
+              f.choices.capacity(), used, capacity);
   for (size_t i = 0; i < totals.size(); ++i)
     std::printf(" cat%zu=%zu/%zu", i, totals[i][0], totals[i][1]);
   std::printf("\n");
@@ -1976,16 +2063,29 @@ void measured(const std::string& mode, const Path& dir) {
   measuring = true;
   memory("baseline");
   {
-    Tiles tiles{};
-    Case f(0, 231);
+    const auto* size = std::getenv("SPECTRE_TEST_OWNER_PAIR");
+    const bool medium = size && std::string(size) == "64x36";
+    ensure(!size || medium || std::string(size) == "18x11");
+    const size_t width = medium ? 64 : 18, height = medium ? 36 : 11;
+    const OwnerMask::Layout grid(width, height, 7, 90., true);
+    const auto n = grid.plane()->eligible();
+    Case f(configuration(0, n / 10, width, height),
+           size ? Budget::Comparison : Budget::Original);
+    Tiles tiles(f.owners.count());
+    const auto need = required(f, 7);
+    admit(f, 7, need);
+    std::printf(
+        "GEOMETRY width=%zu height=%zu C=%zu N=%zu K=%zu ceiling=%zu "
+        "required=%zu digitCount=%zu\n",
+        width, height, grid.cells(), n, f.k, ceiling(f), need, f.digits.size());
     std::printf(
         "ORACLE object=%zu digits=%zu eligibleBits=%zu/%zu "
         "expectedBits=%zu/%zu sample=%zu member=%zu target=%zu writer=%zu "
         "sink=%zu stage=%zu\n",
-        sizeof(f), sizeof(f.digits), f.eligible.size(), f.eligible.capacity(),
-        f.expected.size(), f.expected.capacity(), sizeof(rt::EventSample),
-        sizeof(rt::EventMember), sizeof(Target), sizeof(Writer), sizeof(Sink),
-        sizeof(Stage));
+        sizeof(f), f.digits.capacity() * sizeof(Priority), f.eligible.size(),
+        f.eligible.capacity(), f.expected.size(), f.expected.capacity(),
+        sizeof(rt::EventSample), sizeof(rt::EventMember), sizeof(Target),
+        sizeof(Writer), sizeof(Sink), sizeof(Stage));
     storage("fixture", tiles, f);
     run(f, tiles, mode == "image" ? 0 : 7, dir / mode);
     storage("closed", tiles, f);
@@ -2010,6 +2110,14 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.OwnerCapture",
   forecast(18, 11, 2312, 35648);
   forecast(64, 36, 20839, 45504);
   forecast(256, 144, 304440, 331584);
+  preflight(dir / "small-refused", 18, 11, 235848, {35648, 16448, 26432});
+  preflight(dir / "medium-refused", 64, 36, 2056728, {38016, 35520, 45504});
+  CHECK_THROWS_AS(check_coverage(38480), std::runtime_error);
+  CHECK_THROWS_AS(check_coverage(std::numeric_limits<size_t>::max()),
+                  std::overflow_error);
+  CHECK_THROWS_AS(retention::multiply(std::numeric_limits<size_t>::max(),
+                                      sizeof(capture::CenterRow)),
+                  std::overflow_error);
   Tiles tiles{};
   std::printf(
       "TYPED_ABI destination=%zu sink=%zu oracle=%zu tile=%zu record=%zu "
