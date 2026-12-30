@@ -21,9 +21,12 @@ namespace screen_tiles::capture {
 /// references into its slots. Freeze the selected owners until close().
 /// Domain is the C8 address space including holes, not the eligible count.
 /// The independent plan encodes tile + 1, or zero for an ineligible key.
-template <size_t Domain>
+// The explicit transport backs 4096 control bytes externally (including
+// the owned message allocations). Both variants charge the full reservation.
+template <size_t Domain, bool ExternalControl = false>
 class alignas(64) OwnerPriorities {
   static_assert(Domain > 0 && Domain % 8 == 0);
+  static constexpr size_t external = ExternalControl ? 4096 : 0;
   using Lane = PriorityLane;
   using Packet = Lane::Packet;
   struct alignas(64) PacketCell {
@@ -55,8 +58,9 @@ class alignas(64) OwnerPriorities {
       size_t capacity, uint64_t frame, uint64_t binding, size_t owners,
       std::span<const uint8_t> plan) {
     require(plan.size() == Domain && owners && owners <= 255 &&
-            sizeof(OwnerPriorities) == required(Domain) &&
-            capacity >= sizeof(OwnerPriorities) &&
+            retention::add(sizeof(OwnerPriorities), external) ==
+                required(Domain) &&
+            capacity >= required(Domain) &&
             std::all_of(plan.begin(), plan.end(),
                         [owners](auto x) { return x <= owners; }));
     return std::unique_ptr<OwnerPriorities>(
@@ -143,6 +147,27 @@ class alignas(64) OwnerPriorities {
     }
   }
 
+  // Only the owner accesses the lane. Copy the exact extent into an owned
+  // transfer and validate the echo against the still-live submitted rows.
+  void export_wire(const Grant& g, std::span<uint8_t> out)
+    requires ExternalControl
+  {
+    require(active().submitted(g));
+    const auto wire = body(g);
+    require(out.size() == wire.size());
+    std::copy(wire.begin(), wire.end(), out.begin());
+  }
+  void accept_echo(const Grant& g, std::span<const uint8_t> echo)
+    requires ExternalControl
+  {
+    active().receive(g, echo);
+  }
+  unsigned pending(size_t slot)
+    requires ExternalControl
+  {
+    return active().pending(slot);
+  }
+
   // Local simulation only. A snapshot copy can be inspected by a test
   // oracle without lending a packet or decoded view across handback.
   struct Delivery {
@@ -195,6 +220,6 @@ class alignas(64) OwnerPriorities {
   alignas(64) std::array<uint8_t, Domain> plan_{};
   alignas(64) std::array<uint8_t, Domain> coverage_{};
   [[maybe_unused]] alignas(64) std::array<std::byte, 4608> writer_{};
-  [[maybe_unused]] std::array<std::byte, 4160> control_{};
+  [[maybe_unused]] std::array<std::byte, 4160 - external> control_{};
 };
 }  // namespace screen_tiles::capture

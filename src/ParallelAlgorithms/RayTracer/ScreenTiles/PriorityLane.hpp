@@ -190,6 +190,7 @@ class PriorityLane {
     std::fill(coverage_.begin(), coverage_.end(), 0);
   }
   bool cancelled() const { return credits_->cancelled(); }
+  bool submitted(const Grant& g) const { return credits_->submitted(g); }
   size_t outstanding() const { return credits_->outstanding(); }
   size_t covered() const { return covered_; }
   bool success() const {
