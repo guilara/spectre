@@ -16,6 +16,7 @@
 
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Admission.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Capture.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/PriorityLane.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Radix.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenProtocol.hpp"
 
@@ -280,6 +281,127 @@ void margin(size_t k) {
   }
 }
 
+void priority_transport(std::optional<cap::PriorityLane::Return> held) {
+  using Lane = cap::PriorityLane;
+  using R = Lane::Return;
+  std::array<uint8_t, 7> coverage{};
+  const auto capacity = Lane::required(7, 2);
+  CHECK_THROWS_AS(Lane(coverage, capacity - 1, frame_id, 42, 1, 1),
+                  std::invalid_argument);
+  CHECK_THROWS_AS(Lane::required(std::numeric_limits<size_t>::max(), 2),
+                  std::overflow_error);
+  CHECK_THROWS_AS(Lane::required(7, std::numeric_limits<size_t>::max()),
+                  std::overflow_error);
+  Lane lane(coverage, capacity, frame_id, 42, 1, 1);
+  std::array<cap::PriorityRow, 7> rows{};
+  for (size_t k = 0; k < rows.size(); ++k)
+    rows[k] = {{frame_id, k}, priority(tie, k)};
+  Lane::Packet body{};
+  const auto send = [&](const Grant& g, size_t start) {
+    auto bytes = std::span{body}.first(64 + 48 * g.header.count);
+    lane.submit(g, std::span{rows}.subspan(start, g.header.count), bytes);
+    if (g.header.count == 1) {
+      CHECK_THROWS_AS(lane.receive(g, body), std::invalid_argument);
+      CHECK_THROWS_AS(lane.receive(g, bytes.first(111)), std::invalid_argument);
+    }
+    lane.receive(g, bytes);
+    CHECK(lane.borrow(g).front().address.key == start);
+  };
+  const auto a = lane.reserve(8, 3).value();
+  const auto b = lane.reserve(9, 3).value();
+  CHECK_FALSE(lane.reserve(10, 1));
+  CHECK(lane.live_bytes() == 416);
+  if (!held) {
+    auto first = std::span{rows}.first(3);
+    CHECK_THROWS_AS(lane.submit(a, first, std::span{body}.first(207)),
+                    std::invalid_argument);
+    rows[1].priority[0] = 3;
+    CHECK_THROWS_AS(lane.submit(a, first, body), std::invalid_argument);
+    rows[1].priority = priority(tie, 1);
+    lane.submit(a, first, body);
+    CHECK_THROWS_AS(lane.submit(b, first, body), std::invalid_argument);
+    CHECK_THROWS_AS(lane.receive(a, std::span{body}.first(207)),
+                    std::invalid_argument);
+    CHECK_THROWS_AS(lane.receive(a, std::span{body}.first(112)),
+                    std::invalid_argument);
+    CHECK_THROWS_AS(lane.confirm(a, R::Ack), std::invalid_argument);
+    for (size_t i = 0; i < body.size(); ++i) {
+      auto bad = body;
+      bad[i] ^= 1;
+      if (i >= 64)
+        put(bad.data() + 56, Lane::digest(std::span{bad}.subspan(64)));
+      CHECK_THROWS_AS(lane.receive(a, bad), std::invalid_argument);
+    }
+    for (size_t i = 0; i < 7; ++i) {
+      auto stale = a;
+      std::array<uint64_t*, 7> fields{
+          &stale.header.binding,      &stale.header.generation,
+          &stale.header.attempt,      &stale.header.owner,
+          &stale.header.serial,       &stale.header.count,
+          &stale.header.version_phase};
+      ++*fields[i];
+      CHECK_THROWS_AS(lane.receive(stale, body), std::invalid_argument);
+      CHECK_THROWS_AS(lane.confirm(stale, R::Producer), std::invalid_argument);
+    }
+    auto wrong = a;
+    wrong.slot = b.slot;
+    CHECK_THROWS_AS(lane.receive(wrong, body), std::invalid_argument);
+    CHECK(lane.pending(a.slot) == 63);
+    CHECK(lane.covered() == 0);
+    lane.receive(a, body);
+    CHECK_THROWS_AS(lane.receive(a, body), std::invalid_argument);
+    lane.cancel();
+    CHECK(lane.outstanding() == 1);
+    for (auto r :
+         {R::Ack, R::Done, R::Data, R::Service, R::Control, R::Producer})
+      lane.confirm(a, r);
+    CHECK(lane.outstanding() == 0);
+    CHECK_FALSE(lane.success());
+  } else {
+    send(a, 0);
+    send(b, 3);
+    for (auto r :
+         {R::Done, R::Ack, R::Producer, R::Data, R::Service, R::Control})
+      if (r != held)
+        lane.confirm(a, r);
+    for (auto r : {R::Ack, R::Done, R::Data, R::Control, R::Service})
+      lane.confirm(b, r);
+    CHECK_THROWS_AS(lane.confirm(b, R::Ack), std::invalid_argument);
+    CHECK_FALSE(lane.reserve(10, 1));
+    CHECK_THROWS_AS(lane.begin(2, 1), std::logic_error);
+    lane.confirm(b, R::Producer);
+    const auto c = lane.reserve(10, 1).value();
+    CHECK(c.slot == b.slot);
+    CHECK(lane.live_bytes() == 320);
+    send(c, 6);
+    CHECK_THROWS_AS(lane.receive(c, body), std::invalid_argument);
+    CHECK_THROWS_AS(lane.confirm(b, R::Control), std::invalid_argument);
+    for (auto r :
+         {R::Producer, R::Data, R::Done, R::Ack, R::Service, R::Control})
+      lane.confirm(c, r);
+    CHECK(lane.covered() == 7);
+    CHECK_FALSE(lane.success());
+    CHECK_THROWS_AS(lane.begin(1, 2), std::logic_error);
+    lane.confirm(a, *held);
+    CHECK(lane.success());
+    CHECK_THROWS_AS(lane.confirm(a, *held), std::invalid_argument);
+    CHECK_THROWS_AS(lane.begin(1, 1), std::logic_error);
+    lane.begin(2, 1);
+    const auto fresh = lane.reserve(8, 3).value();
+    send(fresh, 0);
+    CHECK_THROWS_AS(lane.confirm(a, R::Done), std::invalid_argument);
+    lane.confirm(fresh, R::Ack);
+    lane.cancel();
+    CHECK(lane.covered() == 0);
+    CHECK_THROWS_AS(lane.borrow(fresh), std::invalid_argument);
+    CHECK_THROWS_AS(lane.begin(3, 1), std::logic_error);
+    for (auto r : {R::Data, R::Done, R::Producer, R::Control, R::Service})
+      lane.confirm(fresh, r);
+    CHECK_FALSE(lane.success());
+    lane.begin(2, 2);
+    CHECK(lane.live_bytes() == 0);
+  }
+}
 void pressure() {
   const OwnerMask::Layout owners(4, 2, 2);
   const auto model = cap::layout(Phase::Centers, 7, 8, 0, 2, 2, 3, 3);
@@ -435,9 +557,18 @@ void bounds() {
 }
 SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.Capture",
                   "[Unit][Parallel]") {
-  bounds();
-  pressure();
-  margin(0);
-  margin(231);
+  using Return = cap::PriorityLane::Return;
+  SECTION("Transactional priority wire validation") {
+    priority_transport(std::nullopt);
+  }
+  SECTION("Withheld data release") { priority_transport(Return::Data); }
+  SECTION("Withheld derived control") { priority_transport(Return::Control); }
+  SECTION("Withheld service borrow") { priority_transport(Return::Service); }
+  SECTION("Capture bounds and pressure") {
+    bounds();
+    pressure();
+    margin(0);
+    margin(231);
+  }
 }
 }  // namespace

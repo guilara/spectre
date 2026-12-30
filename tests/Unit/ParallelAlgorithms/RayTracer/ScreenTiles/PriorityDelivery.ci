@@ -1,0 +1,16 @@
+// Distributed under the MIT License.
+// See LICENSE.txt for details.
+
+mainmodule PriorityDelivery {
+  message Transfer;
+  mainchare Source {
+    entry Source(CkArgMsg*);
+    entry void returned(Transfer*);
+  };
+  readonly CProxy_Source source;
+  chare Sink {
+    entry Sink(Transfer*);
+    entry void accept(Transfer*);
+  };
+};
+
