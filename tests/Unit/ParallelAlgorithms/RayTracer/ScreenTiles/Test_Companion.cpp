@@ -56,6 +56,53 @@ void ensure(bool condition) {
   if (!condition)
     throw std::runtime_error("Incomplete mock companion");
 }
+
+// Opt-in, process-local readings for the single synthetic owner comparison.
+// HDF5 object IDs are borrowed. Do not close them or change cache settings.
+thread_local bool measuring = false;
+void memory(const char* point, size_t stage = 0) {
+  if (!measuring)
+    return;
+  size_t rss = 0, hwm = 0, pid = 0;
+  auto* status = std::fopen("/proc/self/status", "r");
+  ensure(status != nullptr);
+  char line[256];
+  while (std::fgets(line, sizeof(line), status)) {
+    if (std::sscanf(line, "VmRSS: %zu", &rss) == 1)
+      continue;
+    if (std::sscanf(line, "VmHWM: %zu", &hwm) == 1)
+      continue;
+    if (std::sscanf(line, "Pid: %zu", &pid) == 1)
+      continue;
+  }
+  ensure(std::fclose(status) == 0 && rss && hwm && pid);
+  std::array<hid_t, 8> files{};
+  const auto n =
+      H5Fget_obj_ids(H5F_OBJ_ALL, H5F_OBJ_FILE, files.size(), files.data());
+  const auto datasets = H5Fget_obj_count(H5F_OBJ_ALL, H5F_OBJ_DATASET);
+  const auto handles = H5Fget_obj_count(H5F_OBJ_ALL, H5F_OBJ_ALL);
+  ensure(n >= 0 && size_t(n) < files.size() && datasets >= 0 && handles >= 0);
+  std::printf(
+      "MEM point=%s stage=%zu pid=%zu rssKiB=%zu hwmKiB=%zu files=%ld "
+      "datasets=%ld handles=%ld\n",
+      point, stage, pid, rss, hwm, long(n), long(datasets), long(handles));
+  for (size_t j = 0; j < size_t(n); ++j) {
+    const auto id = files[j];
+    size_t limit = 0, used = 0, slots = 0, bytes = 0;
+    int entries = 0, unused = 0;
+    double w = 0.;
+    std::array<char, 1024> path{};
+    ensure(H5Fget_name(id, path.data(), path.size()) >= 0);
+    ensure(H5Fget_mdc_size(id, &limit, nullptr, &used, &entries) >= 0);
+    Handle props(H5Fget_access_plist(id), H5Pclose);
+    ensure(H5Pget_cache(props.get(), &unused, &slots, &bytes, &w) >= 0);
+    std::printf(
+        "HDF point=%s stage=%zu file=%s metadata=%zu limit=%zu entries=%d "
+        "chunkSlots=%zu chunkLimit=%zu\n",
+        point, stage, path.data(), used, limit, entries, slots, bytes);
+  }
+}
+
 void put(Byte* row, Word value) {
   for (size_t i = 0; i < 8; ++i)
     row[i] = static_cast<Byte>(value >> (8 * i));
@@ -345,6 +392,12 @@ struct Stage {
     auto* slots = reinterpret_cast<Credits::Slot*>(arena.take(256));
     std::uninitialized_value_construct_n(slots, 2);
     ensure(arena.used == arena.capacity && s.stride == l.stride);
+    if (measuring)
+      std::printf(
+          "ARENA phase=%zu scratch=%zu flight=%zu coverage=%zu slots=%zu "
+          "packet=%zu writer=%zu control=%zu allocated=%zu used=%zu\n",
+          size_t(s.phase), l.scratch, l.flight, l.coverage, l.descriptors,
+          l.packet, l.writer, l.control, arena.capacity, arena.used);
     credits.emplace(std::span<Credits::Slot>(slots, 2), l, limit, s.phase,
                     binding, generation, 1, l.chunk);
   }
@@ -586,6 +639,7 @@ void verify(const auto& f, size_t mask, const Path& path, const Path& root,
           }
           rows += count;
         }
+        memory("readback", size_t(s.phase));
         for (; q < keys; ++q)
           ensure(!wanted(f, s.phase, q));
       }
@@ -603,6 +657,7 @@ void verify(const auto& f, size_t mask, const Path& path, const Path& root,
   std::printf("CACHE writing=%d current=%zu limit=%zu entries=%d\n",
               int(file.writing), current, limit, entries);
   file.handle.close();
+  memory("reader_close");
 }
 void publish_private(const auto& f, size_t mask, const Path& path,
                      const Path& root, const Path& dest) {
@@ -925,10 +980,18 @@ Proof verify_image(const Observation& f, const Path& root) {
   Hash pixels{};
   auto actual =
       image::read(root, [&](const auto&, const auto&, const image::Tile& t) {
+        if (pixels.value == Hash{}.value)
+          memory("image_scan");
         const auto sum = codec::checksum(t);
         pixels.append(&sum, 8);
       });
   auto wanted_plan = image_plan(f.config, f.choices);
+  if (measuring)
+    std::printf("VERIFY_COPY choices=%zu/%zu wanted=%zu/%zu\n",
+                actual.image.choices.size(), actual.image.choices.capacity(),
+                wanted_plan.image.choices.size(),
+                wanted_plan.image.choices.capacity());
+  memory("image_checked");
   ensure(actual.image.choices == f.choices && pixels.value == f.content &&
          actual.generation == wanted_plan.generation &&
          actual.attempt == wanted_plan.attempt &&
@@ -1082,6 +1145,10 @@ struct Sink {
       count += wanted(f, s.phase, q);
     }
     ensure(count == s.rows);
+    if (measuring)
+      std::printf("INDEX phase=%zu keys=%zu rowCount=%zu prefixBytes=%zu\n",
+                  size_t(s.phase), keys, count, 8 * (1 + (keys - 1) / block));
+    memory("stage_open", size_t(s.phase));
   }
   void consume(size_t slot) {
     auto& p = stage.queue.at(slot);
@@ -1145,6 +1212,8 @@ struct Sink {
     stage.credits->submit(out.grant);
     std::fill_n(p.scratch, n, 0xff);
     stage.high = std::max(stage.high, ++stage.live);
+    if (measuring && !rows && stage.live == 2)
+      memory("credits_full", size_t(stream.phase));
   }
   Word drain() {
     if (stage.live == 2)
@@ -1160,8 +1229,15 @@ struct Sink {
       const auto bytes = count * stream.stride;
       data.transfer(false, j * stream.stride, bytes, stage.reader);
       hash.append(stage.reader, bytes);
+      if (measuring && !j)
+        std::printf(
+            "WINDOW phase=%zu row=%zu read=%zu payloadInFlight=%zu "
+            "records=%zu\n",
+            size_t(stream.phase), stream.stride, bytes,
+            stage.high * 4 * (64 + stream.stride), rows);
       j += count;
     }
+    memory("drain", size_t(stream.phase));
     std::printf(
         "OWNER stage=%zu rows=%zu chunk=%zu tail=%zu peak=%zu high=%zu "
         "refused=%zu live=%zu\n",
@@ -1220,7 +1296,9 @@ struct Writer {
       std::copy_n(values.begin(), 11, seal.begin());
       Data(file->handle.get(), "Seal", seal.size(), true, H5T_STD_U64LE)
           .transfer(true, 0, seal.size(), seal.data(), H5T_NATIVE_UINT64);
+      memory("sealed");
       file->handle.close();
+      memory("writer_close");
       publish_private(f, mask, candidate, root, published);
       verify(f, mask, published, root, limit);
     } else
@@ -1261,6 +1339,9 @@ void inject(const FramePlan& plan, size_t id, size_t generation, size_t tile,
   record.begin();
   try {
     auto input = sample(plan, id);
+    if (measuring && produced == 1)
+      std::printf("PROVIDER members=%zu/%zu\n", input.members.size(),
+                  input.members.capacity());
     capture::commit(record, input, center ? id : id - plan.population(), center,
                     fail_before_commit, current);
     input.sphere_columns.emplace();
@@ -1275,6 +1356,7 @@ void inject(const FramePlan& plan, size_t id, size_t generation, size_t tile,
 using Tiles = std::array<TileState, 6>;
 constexpr std::array<size_t, 6> order{5, 0, 3, 1, 4, 2};
 
+void storage(const char*, const Tiles&, const Case&);
 void run(Case& f, Tiles& tiles, size_t mask, const Path& dir) {
   const auto& c = f.config;
   auto& e = example_provider;
@@ -1315,14 +1397,17 @@ void run(Case& f, Tiles& tiles, size_t mask, const Path& dir) {
   };
   for (auto t : order)
     advance(t, Kind::Prepare);
+  storage("prepared", tiles, f);
   companion.start(0);
   for (auto t : order)
     advance(t, Kind::Centers);
+  storage("centers", tiles, f);
   companion.end(0);
   ensure(produced == 330);
   for (auto kind : {Kind::Publish, Kind::Render})
     for (auto t : order)
       advance(t, kind);
+  storage("rendered", tiles, f);
   Selection selection(c.frame, c.generation, 2312, f.k);
   for (size_t round = 0; !selection.complete; ++round) {
     ensure(round < 26);
@@ -1361,6 +1446,7 @@ void run(Case& f, Tiles& tiles, size_t mask, const Path& dir) {
     }
     capture::final_scores(tile, t, c.generation, std::ref(audit));
   }
+  storage("priorities", tiles, f);
   companion.end(1);
   ensure(positive == 2312);
   std::array<size_t, 2312> ranked{};
@@ -1372,19 +1458,28 @@ void run(Case& f, Tiles& tiles, size_t mask, const Path& dir) {
             [&](auto a, auto b) { return f.digits[a] < f.digits[b]; });
   for (size_t j = 0; j < ranked.size(); ++j)
     ensure(f.expected[ranked[j]] == (j < f.k));
+  if (measuring)
+    std::printf("RANK bytes=%zu keys=%zu\n", sizeof(ranked), n);
   companion.start(2);
   for (auto t : order)
     collect_mask(c, advance(t, Kind::Rays), f.choices);
+  storage("direct", tiles, f);
   companion.end(2);
   ensure(produced == 330 + f.k);
   auto plan = image_plan(c, f.choices);
   image::begin(root, plan);
+  if (measuring)
+    std::printf("PLAN_COPY choices=%zu/%zu owners=%zu/%zu\n",
+                plan.image.choices.size(), plan.image.choices.capacity(),
+                plan.owners.size() * sizeof(Word),
+                plan.owners.capacity() * sizeof(Word));
   image::PackWriter writer(root, plan, 0);
   for (auto t : order) {
     advance(t, Kind::Correct);
     ensure(!tiles[t].work);
     writer.submit(c.generation, 1, t, tiles[t].output);
   }
+  storage("corrected", tiles, f);
   Hash pixels{};
   for (auto& tile : tiles) {
     auto sum = codec::checksum(tile.output);
@@ -1398,7 +1493,9 @@ void run(Case& f, Tiles& tiles, size_t mask, const Path& dir) {
   }
   const auto receipt = writer.finish();
   image::publish(root, plan, {receipt});
+  storage("image_published", tiles, f);
   const auto proof = companion.finish(root, published);
+  memory("verified");
   CHECK(lookup(f, mask, published, root) ==
         (mask ? Status::Verified : Status::Unrequested));
   if (mask) {
@@ -1826,6 +1923,78 @@ void archive(const Path& input, const Path& dir) {
               size_t(fs::file_size(dir / "published")));
 }
 
+// Compare the exact geometry and capture layouts before constructing any
+// larger owner fixture. This is arithmetic only, with no companion allocation.
+void forecast(size_t w, size_t h, size_t positive, size_t peak) {
+  const OwnerMask::Layout grid(w, h, 7, 90., true);
+  const auto cells = grid.cells(), n = grid.plane()->eligible(), k = n / 10;
+  CHECK(n == positive);
+  size_t need = 0;
+  for (auto phase : {Phase::Centers, Phase::Priorities, Phase::Direct}) {
+    const auto model = capture::layout(phase, 7, cells, k, 2, 2, chunk, chunk);
+    need = std::max(need, model.bytes());
+    std::printf(
+        "PLAN w=%zu h=%zu tiles=%zu C=%zu N=%zu K=%zu phase=%zu coverage=%zu "
+        "bytes=%zu limit=%zu\n",
+        w, h, grid.count(), cells, n, k, size_t(phase), model.coverage,
+        model.bytes(), arena_limit);
+  }
+  CHECK(need == peak);
+  CHECK((need <= arena_limit) == (w == 18));
+}
+
+void storage(const char* point, const Tiles& tiles, const Case& f) {
+  if (!measuring)
+    return;
+  decltype(tiles.front().storage()) totals{};
+  size_t used = 0, capacity = 0;
+  const auto add = [&](const auto& v) {
+    used += v.size() * sizeof(*v.data());
+    capacity += v.capacity() * sizeof(*v.data());
+  };
+  for (const auto& tile : tiles) {
+    const auto item = tile.storage();
+    for (size_t i = 0; i < item.size(); ++i)
+      for (size_t j = 0; j < 2; ++j)
+        totals[i][j] += item[i][j];
+    add(tile.output.means);
+    add(tile.output.omega);
+    add(tile.output.unknown);
+    add(tile.output.assessment);
+    add(tile.output.causes);
+  }
+  std::printf("AUX point=%s tiles=%zu choices=%zu/%zu output=%zu/%zu", point,
+              sizeof(tiles), f.choices.size(), f.choices.capacity(), used,
+              capacity);
+  for (size_t i = 0; i < totals.size(); ++i)
+    std::printf(" cat%zu=%zu/%zu", i, totals[i][0], totals[i][1]);
+  std::printf("\n");
+  memory(point);
+}
+void measured(const std::string& mode, const Path& dir) {
+  ensure(mode == "image" || mode == "companion");
+  measuring = true;
+  memory("baseline");
+  {
+    Tiles tiles{};
+    Case f(0, 231);
+    std::printf(
+        "ORACLE object=%zu digits=%zu eligibleBits=%zu/%zu "
+        "expectedBits=%zu/%zu sample=%zu member=%zu target=%zu writer=%zu "
+        "sink=%zu stage=%zu\n",
+        sizeof(f), sizeof(f.digits), f.eligible.size(), f.eligible.capacity(),
+        f.expected.size(), f.expected.capacity(), sizeof(rt::EventSample),
+        sizeof(rt::EventMember), sizeof(Target), sizeof(Writer), sizeof(Sink),
+        sizeof(Stage));
+    storage("fixture", tiles, f);
+    run(f, tiles, mode == "image" ? 0 : 7, dir / mode);
+    storage("closed", tiles, f);
+  }
+  memory("teardown");
+  measuring = false;
+  CHECK(H5Fget_obj_count(H5F_OBJ_ALL, H5F_OBJ_FILE) == 0);
+}
+
 SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.OwnerCapture",
                   "[Unit][Parallel]") {
   const auto dir =
@@ -1834,6 +2003,13 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.OwnerCapture",
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
   REQUIRE(fs::create_directory(dir));
+  if (const auto* mode = std::getenv("SPECTRE_TEST_OWNER_MEMORY")) {
+    measured(mode, dir);
+    return;
+  }
+  forecast(18, 11, 2312, 35648);
+  forecast(64, 36, 20839, 45504);
+  forecast(256, 144, 304440, 331584);
   Tiles tiles{};
   std::printf(
       "TYPED_ABI destination=%zu sink=%zu oracle=%zu tile=%zu record=%zu "
