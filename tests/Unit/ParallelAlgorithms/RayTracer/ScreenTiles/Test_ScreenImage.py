@@ -5,11 +5,11 @@
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 import h5py
 import numpy as np
+from ScreenTestLog import artifact, capture, workspace
 
 BASE = 2**53 + 17
 
@@ -179,9 +179,11 @@ def verify(
 
 
 def run(exe, mode, path, status=0):
-    result = subprocess.run([exe, mode, path], capture_output=True)
+    result = capture([exe, mode, path])
     if result.returncode != status:
-        raise ValueError(result.stderr)
+        raise ValueError(
+            f"{mode} {path} returned {result.returncode}, expected {status}"
+        )
 
 
 def test(exe, root):
@@ -195,9 +197,11 @@ def test(exe, root):
     for directory in (paths / "saved", old):
         run(exe, "verify", directory / "frame.h5")
         verify(directory, 7, 1, 7, camera=b"front")
-    subprocess.run(
-        [exe, "compare", old / "frame.h5", paths / "saved/frame.h5"],
-        check=True,
+    check(
+        capture(
+            [exe, "compare", old / "frame.h5", paths / "saved/frame.h5"]
+        ).returncode
+        == 0
     )
     (old / "attempt-7/pack-0.h5").unlink()
     run(exe, "verify", old / "frame.h5", 2)
@@ -215,7 +219,15 @@ def test(exe, root):
     race = root / "race"
     run(exe, "read", root / "not-published", 2)
     race.mkdir()
-    children = [subprocess.Popen([exe, "race", race, str(i)]) for i in (1, 2)]
+    children = []
+    for i in (1, 2):
+        command = [exe, "race", race, str(i)]
+        with artifact(command) as stream:
+            children.append(
+                subprocess.Popen(
+                    command, stdout=stream, stderr=subprocess.STDOUT
+                )
+            )
     check(sorted(p.wait() for p in children) == [0, 2])
     run(exe, "read", race)
     with h5py.File(race / "frame.h5") as f:
@@ -301,5 +313,6 @@ def test(exe, root):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as tmp:
+    with workspace() as tmp:
         test(sys.argv[1], Path(tmp))
+        print("Verified image publication, races and corruption rejection")

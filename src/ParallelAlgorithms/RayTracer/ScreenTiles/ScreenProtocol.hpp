@@ -163,7 +163,8 @@ struct Controller {
   std::vector<Message> reduce(const Config& c, const Histogram& sum);
   void pup(PUP::er& p);
   std::vector<Message> begin(const Config& c, size_t workers, size_t tiles,
-                             const Ids& reserved = {});
+                             const Ids& reserved = {},
+                             bool report_startup = true);
   std::vector<Message> accept(const Config& c, const Message& done,
                               FrameSink& finish);
 

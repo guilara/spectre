@@ -531,7 +531,7 @@ struct Workspace {
   }
   void park() {
     check(stencil.has_value() && stream == Stream::Reverse && !plan);
-    const double begin = measuring() ? now() : 0.;
+    const double begin = !quiet && measuring() ? now() : 0.;
     if (regenerate)
       stencil.reset();
     interval("park", begin);
@@ -539,7 +539,7 @@ struct Workspace {
   void restore() {
     check(regenerate == !stencil.has_value());
     if (regenerate) {
-      const double begin = measuring() ? now() : 0.;
+      const double begin = !quiet && measuring() ? now() : 0.;
       const auto targets = layout.pixels(tile);
       stencil.emplace(layout, targets);
       interval("rebuild", begin, targets.capacity() * sizeof(size_t));
@@ -564,7 +564,7 @@ struct Workspace {
         tile(id),
         regenerate(policy == StencilPolicy::Regenerate),
         quiet(silent) {
-    const double begin = measuring() ? now() : 0.;
+    const double begin = !quiet && measuring() ? now() : 0.;
     stencil.emplace(layout, targets);
     interval(primary ? "initial" : "boundary", begin);
   }
@@ -579,14 +579,15 @@ struct Workspace {
                        0, tile, 0},
                  keys, c.chunk);
 
-    stats.storage =
-        std::max(stats.storage,
-                 geometry().storage() + keys.capacity() * 8 +
-                     values.capacity() * 8 + scores.capacity() * sizeof(Score) +
-                     predictions.capacity() * sizeof(diffuse::Prediction) +
-                     light.capacity() * sizeof(Light) +
-                     mixtures.capacity() * sizeof(Mixture) +
-                     pixels.capacity() * sizeof(Pixel) + halo.capacity() * 8);
+    if (!quiet)
+      stats.storage = std::max(
+          stats.storage,
+          geometry().storage() + keys.capacity() * 8 + values.capacity() * 8 +
+              scores.capacity() * sizeof(Score) +
+              predictions.capacity() * sizeof(diffuse::Prediction) +
+              light.capacity() * sizeof(Light) +
+              mixtures.capacity() * sizeof(Mixture) +
+              pixels.capacity() * sizeof(Pixel) + halo.capacity() * 8);
   }
   // Called only on the last reply, after receive has copied its payload.
   void close_pass() {
@@ -620,7 +621,7 @@ struct Workspace {
     stats.request_buffers += !msg.ids.empty();
     request_bytes = msg.bytes();
     stats.bytes[static_cast<size_t>(stream)] += request_bytes;
-    issued = now();
+    issued = quiet ? 0. : now();
     if (!quiet && measuring())
       std::printf("ISSUED,%.12f,%zu,%zu,%zu\n", issued, tile,
                   msg.ids.size() * 8, msg.ids.capacity() * 8);
@@ -786,10 +787,11 @@ struct Workspace {
                   classes.capacity() * sizeof(A) + support.capacity() * 8);
   }
   void transpose() {
-    const double begin = measuring() ? now() : 0.;
+    const double begin = !quiet && measuring() ? now() : 0.;
     Stencil outer(layout, keys);
     interval("outer", begin, outer.storage());
-    stats.storage += outer.storage();
+    if (!quiet)
+      stats.storage += outer.storage();
     if (!quiet && measuring())
       std::printf("TEMP,%.12f,%zu,%zu,%zu\n", now(), tile,
                   outer.logical_bytes(), outer.storage());
@@ -1014,11 +1016,12 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
       }
     }
     if (streaming && !buffer.empty()) {
-      const auto before = now();
+      const auto before = quiet ? 0. : now();
       file.write(reinterpret_cast<const char*>(buffer.data()),
                  static_cast<std::streamsize>(buffer.size() * sizeof(double)));
       buffer.clear();
-      output_time += now() - before;
+      if (!quiet)
+        output_time += now() - before;
     }
   }
   if (layout.plane()) {
@@ -1054,14 +1057,16 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
   } else if (shard)
     shard->close();
   else if (c.mode >= 5) {
-    const auto before = now();
+    const auto before = quiet ? 0. : now();
     file.write(reinterpret_cast<const char*>(buffer.data()),
                static_cast<std::streamsize>(buffer.size() * sizeof(double)));
     file.close();
-    if (streaming)
-      std::printf("ROW_IO,%zu,%.12g\n", tile, output_time);
-    std::printf("WRITE,%zu,%.12f,%.12f,%zu\n", tile, before, now(),
-                buffer.capacity() * sizeof(double));
+    if (!quiet) {
+      if (streaming)
+        std::printf("ROW_IO,%zu,%.12g\n", tile, output_time);
+      std::printf("WRITE,%zu,%.12f,%.12f,%zu\n", tile, before, now(),
+                  buffer.capacity() * sizeof(double));
+    }
   } else if (c.verify)
     file.close();
   if (!quiet && measuring())
@@ -1184,7 +1189,7 @@ void capture::final_scores(
 
 Message TileState::advance(const Config& c, size_t tile, int pe, int node,
                            Message msg, const Provider& provider) {
-  double t = now();
+  const double t = c.snapshot.quiet ? 0. : now();
   const auto l = c.layout();
   check(msg.config == c && msg.destination == tile && tile < l.count(),
         "Wrong screen configuration or destination");
@@ -1239,7 +1244,7 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
             msg.ids.size() * 8 + msg.data.size() * 8 + msg.decisions.size(),
             msg.ids.capacity() * 8 + msg.data.capacity() * 8 +
                 msg.decisions.capacity());
-      msg.service = now() - t;
+      msg.service = c.snapshot.quiet ? 0. : now() - t;
       provider.after_service(msg);
       msg.pe = pe;
       msg.node = node;
@@ -1295,7 +1300,7 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
         check(msg.kind == Kind::ContinueBatch && msg.source == tile &&
               a.cursor && msg.ordinal == a.cursor &&
               msg.count == static_cast<size_t>(next));
-      if (!a.cursor)
+      if (!c.snapshot.quiet && !a.cursor)
         a.started = t;
       const size_t limit = std::min(a.pending.size(), a.cursor + a.plan.batch);
       while (a.cursor < limit) {
@@ -1339,10 +1344,12 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
         ++a.cursor;
       }
       if (c.mode >= 5) {
-        double duration = now() - t;
-        a.busy += duration;
-        a.longest = std::max(a.longest, duration);
         ++a.actions;
+        if (!c.snapshot.quiet) {
+          const double duration = now() - t;
+          a.busy += duration;
+          a.longest = std::max(a.longest, duration);
+        }
       }
       if (a.cursor < a.pending.size())
         return {c,
@@ -1459,14 +1466,15 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
           case Stream::Reverse: {
             if (!c.snapshot.quiet)
               sample(*this, tile, "transpose");
-            const double transpose_start = measuring() ? now() : 0.;
+            const double transpose_start =
+                !c.snapshot.quiet && measuring() ? now() : 0.;
             work->transpose();
             work->interval("transpose", transpose_start);
             work->discard_inputs();
             if (!c.snapshot.quiet)
               sample(*this, tile, "baseline");
             if (live) {
-              const auto before_output = now();
+              const auto before_output = c.snapshot.quiet ? 0. : now();
               if (!c.snapshot.compact)
                 work->baseline(generation, l.plane() && c.snapshot.operation ==
                                                             Operation::Render);
@@ -1478,7 +1486,8 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
                     work->geometry().storage(), work->halo.capacity(),
                     work->scores.capacity(), work->predictions.capacity(),
                     work->values.capacity(), work->keys.capacity());
-              work->stats.compute += now() - t;
+              if (!c.snapshot.quiet)
+                work->stats.compute += now() - t;
               std::vector<diffuse::Prediction>{}.swap(work->predictions);
               work->park();
               if (!c.snapshot.quiet)
@@ -1508,7 +1517,7 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
             break;
           }
           case Stream::Direct: {
-            const double begin = measuring() ? now() : 0.;
+            const double begin = !c.snapshot.quiet && measuring() ? now() : 0.;
             work->finish(c, generation, provider, *this);
             work->interval("finish", begin);
             if (!c.snapshot.quiet && c.mode >= 5)
@@ -1527,7 +1536,8 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
         work->restore();
         if (!c.snapshot.quiet)
           sample(*this, tile, "restored");
-        const double subscription_start = measuring() ? now() : 0.;
+        const double subscription_start =
+            !c.snapshot.quiet && measuring() ? now() : 0.;
         Ids subscriptions;
         for (auto q : work->geometry().keys())
           if (l.sample_owner(q) != tile || live->selected(q))
@@ -1566,7 +1576,8 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
         work->start = t;
       }
     }
-    work->stats.compute += now() - t;
+    if (!c.snapshot.quiet)
+      work->stats.compute += now() - t;
     if (!complete) {
       if (!c.snapshot.quiet && !work->cursor)
         sample(*this, tile,
@@ -1588,7 +1599,8 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
     done.stream = work->stream;
     check(!work->plan, "Pending screen receipt");
     done.totals = work->stats;
-    done.totals.elapsed = now() - work->start;
+    if (!c.snapshot.quiet)
+      done.totals.elapsed = now() - work->start;
     work.reset();
     if (!c.snapshot.quiet)
       sample(*this, tile, next == Kind::Render ? "strip" : "drained");
@@ -1596,7 +1608,8 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
   return done;
 }
 std::vector<Message> Controller::begin(const Config& c, size_t workers,
-                                       size_t tiles, const Ids& reserved) {
+                                       size_t tiles, const Ids& reserved,
+                                       bool report_startup) {
   check(c.upcoming.empty(), "Transfer pending events before begin");
   c.check_binding();
   if (c.snapshot.frame) {
@@ -1604,10 +1617,11 @@ std::vector<Message> Controller::begin(const Config& c, size_t workers,
     const auto& f = *s.frame;
     const auto actual =
         c.validate(workers, true, reserved.size(), pending.capacity());
-    std::printf("PHYSICAL,1,%lu,%lu,%lu,%zu,%zu,%zu\n", f.trajectory(),
-                f.sampling(), c.frame, f.centers(), c.direct.limit(c.keys()),
-                actual);
-    if (f.horizontal != 0.) {
+    if (report_startup)
+      std::printf("PHYSICAL,1,%lu,%lu,%lu,%zu,%zu,%zu\n", f.trajectory(),
+                  f.sampling(), c.frame, f.centers(), c.direct.limit(c.keys()),
+                  actual);
+    if (report_startup && f.horizontal != 0.) {
       std::printf("PERSPECTIVE,%s,%.17g,%s\n",
                   s.operation == Operation::Render      ? "Render"
                   : s.operation == Operation::Synthetic ? "Synthetic"
@@ -1682,7 +1696,7 @@ std::vector<Message> Controller::begin(const Config& c, size_t workers,
   const auto plan = c.mode >= 4 ? FramePlan::read(c) : FramePlan{};
   auto budget = c.validate(workers, plan.distributed, reserved.size(),
                            pending.capacity());
-  if (c.mode >= 4) {
+  if (report_startup && c.mode >= 4) {
     std::printf("BUDGET,C8-r0-v%zu,%s,%zu,%zu,%zu,%zu,%s\n",
                 c.layout().cells() > (1UL << 24) ? 2UL : 1UL,
                 c.direct.kind == DirectBudget::Kind::Legacy     ? "Legacy"
@@ -1696,13 +1710,15 @@ std::vector<Message> Controller::begin(const Config& c, size_t workers,
                                    : "Legacy");
   }
   excluded = reserved;
-  std::printf("STENCIL,%s,%zu\n",
-              c.policy == StencilPolicy::Retain ? "Retain" : "Regenerate",
-              workers - excluded.size());
-  std::printf("START,%zu,%zu,%zu,%zu,%zu,%zu\n", c.width, c.height, c.side,
-              workers, tiles, budget);
-  if (c.mode >= 5)
-    std::printf("BEGIN,%.12f\n", now());
+  if (report_startup) {
+    std::printf("STENCIL,%s,%zu\n",
+                c.policy == StencilPolicy::Retain ? "Retain" : "Regenerate",
+                workers - excluded.size());
+    std::printf("START,%zu,%zu,%zu,%zu,%zu,%zu\n", c.width, c.height, c.side,
+                workers, tiles, budget);
+    if (!c.snapshot.quiet && c.mode >= 5)
+      std::printf("BEGIN,%.12f\n", now());
+  }
   if (plan.distributed)
     selection = std::make_shared<Selection>(c.frame, c.generation, c.keys(),
                                             plan.count, plan.expected);
@@ -1860,7 +1876,7 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
       ranking->freeze(generation);
       std::vector<Score>{}.swap(ranking->scores);
       Ids{}.swap(ranking->received);
-      if (c.mode >= 5)
+      if (!c.snapshot.quiet && c.mode >= 5)
         std::printf("SORTED,%.12f\n", now());
       stage = Kind::Install;
     } else if (stage == Kind::Install) {

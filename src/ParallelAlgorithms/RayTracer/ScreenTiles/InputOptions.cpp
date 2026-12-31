@@ -485,7 +485,7 @@ struct Diagnostics {
 };
 struct Logging {
   using type = std::string;
-  static constexpr Options::String help{"Comparison (default) or Quiet."};
+  static constexpr Options::String help{"Quiet (default) or Comparison."};
 };
 struct Output {
   struct Camera {
@@ -528,7 +528,7 @@ YAML::Node output_defaults(const YAML::Node& node) {
   require(node.IsMap(), "Output must be a map");
   auto out = YAML::Clone(node);
   if (!out["Logging"].IsDefined())
-    out["Logging"] = "Comparison";
+    out["Logging"] = "Quiet";
   if (!out["Diagnostics"].IsDefined())
     out["Diagnostics"] = YAML::Node(YAML::NodeType::Sequence);
   auto rules = out["Diagnostics"];
@@ -688,7 +688,8 @@ void point(PhysicalFrame& f, const Aim& aim) {
   orient(f, aim.target, aim.up, velocity);
 }
 
-Config resolve(const Parser<Fields>& parser, bool diagnostic, bool bytes) {
+Config resolve(const Parser<Fields>& parser, bool diagnostic, bool bytes,
+               bool emit) {
   Config c{};
   c.mode = 6;
   c.frames = 1;
@@ -722,7 +723,10 @@ Config resolve(const Parser<Fields>& parser, bool diagnostic, bool bytes) {
   const auto output = parser.get<Output>();
   require(output.logging == "Quiet" || output.logging == "Comparison",
           "Output.Logging must be Quiet or Comparison");
-  s.quiet = output.logging == "Quiet";
+  // Standalone parsers still validate every representative launch.
+  // Apply the requested execution setting to each outgoing snapshot.
+  const bool quiet = output.logging == "Quiet";
+  s.quiet = !emit || quiet;
   retention::Policy policy;
   std::set<uint64_t> unmatched;
   for (const auto& item : output.diagnostics) {
@@ -858,6 +862,7 @@ Config resolve(const Parser<Fields>& parser, bool diagnostic, bool bytes) {
                << " workers=" << workers << "\n";
       states.push_back(f.event);
       frames.push_back(s);
+      frames.back().quiet = quiet;
       report << "Frame=" << event.frame.value
              << " generation=" << c.generation + i << " Epoch=" << event.epoch
              << " ProperTime=";
@@ -865,17 +870,19 @@ Config resolve(const Parser<Fields>& parser, bool diagnostic, bool bytes) {
         report << *id.proper_time << " ClockOrigin=" << id.clock_origin;
       else
         report << "absent";
-      auto show = [&report](const char* name, const auto& a) {
-        report << " " << name << "=[";
-        for (size_t j = 0; j < a.size(); ++j)
-          report << (j ? "," : "") << a[j];
-        report << "]";
-      };
-      show("Position", f.event.position);
-      show("FourVelocity", f.event.four_velocity);
-      show("Forward", f.event.forward);
-      show("Top", f.event.up);
-      show("Right", f.event.right);
+      if (emit && !s.quiet) {
+        auto show = [&report](const char* name, const auto& a) {
+          report << " " << name << "=[";
+          for (size_t j = 0; j < a.size(); ++j)
+            report << (j ? "," : "") << a[j];
+          report << "]";
+        };
+        show("Position", f.event.position);
+        show("FourVelocity", f.event.four_velocity);
+        show("Forward", f.event.forward);
+        show("Top", f.event.up);
+        show("Right", f.event.right);
+      }
       report << " trajectory=" << f.trajectory() << " sampling=" << f.sampling()
              << " decision=" << c.frame << " path="
              << image::manifest_path(id.directory, image_identity(id)).string()
@@ -889,22 +896,26 @@ Config resolve(const Parser<Fields>& parser, bool diagnostic, bool bytes) {
   OptionTags::validate_sequence(f, std::move(states));
   if (planning) {
     report << "Retention estimatedBytes=" << total << " unmatchedInInput=";
-    for (auto id : unmatched)
-      report << " " << id;
+    if (s.quiet && unmatched.size() > 8)
+      report << unmatched.size() << " entries, first " << *unmatched.begin();
+    else
+      for (auto id : unmatched)
+        report << " " << id;
     report << "\n";
   }
   s = std::move(frames.front());
   c.frame = s.frame->decision(k);
   for (size_t i = count - 1; i > 0; --i)
     c.upcoming.push_back(std::move(frames[i]));
-  std::printf("%s", report.str().c_str());
+  if (emit)
+    std::printf("%s", report.str().c_str());
   return c;
 }
 }  // namespace
 }  // namespace screen_tiles::input
 
 namespace screen_tiles::OptionTags {
-Config parse_input(const Options::Option& option) {
+Config parse_input(const Options::Option& option, bool report) {
   try {
     Options::Parser<input::Fields> p(
         "ScreenTiles physical observation or explicit synthetic diagnostic.");
@@ -912,7 +923,8 @@ Config parse_input(const Options::Option& option) {
     const auto settings = option.node()["Parallelization"];
     return input::resolve(p, option.node()["Diagnostic"].IsDefined(),
                           settings.IsDefined() &&
-                              settings["RendererMemoryLimitBytes"].IsDefined());
+                              settings["RendererMemoryLimitBytes"].IsDefined(),
+                          report);
   } catch (const Options::detail::propagate_context&) {
     throw;
   } catch (const std::exception& e) {

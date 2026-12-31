@@ -329,7 +329,7 @@ Receipt verify(const Config& c, size_t tile, int pe,
                  std::chrono::steady_clock::now().time_since_epoch())
           .count();
     };
-    const double start = now();
+    const double start = c.snapshot.quiet ? 0. : now();
     const Region region(c, r, identity);
     const auto path = dir(c) + region.file;
     const auto b = region.assemble(c);
@@ -346,17 +346,19 @@ Receipt verify(const Config& c, size_t tile, int pe,
       fs::create_hard_link(old, path);
     else
       write_at(path, b);
-    const double written = now();
+    const double written = c.snapshot.quiet ? 0. : now();
     const auto actual = load(path, b.size());
     require(actual == b);
     const auto digest = region.inspect(c, actual);
     const auto proof = region.proof(c.snapshot.attempt, digest);
     for (size_t j = 0; j < 4; ++j)
       results.push_back(get(proof, j));
-    std::printf("GROUP_TIMING,%zu,%.12f,%.12f,%.12f,%zu\n", r, start, written,
-                now(), b.capacity() + actual.capacity());
-    std::printf("GROUP_VERIFIED,%zu,%zu,%d,%zu,%d\n", r, tile, pe, b.size(),
-                int(reuse));
+    if (!c.snapshot.quiet) {
+      std::printf("GROUP_TIMING,%zu,%.12f,%.12f,%.12f,%zu\n", r, start, written,
+                  now(), b.capacity() + actual.capacity());
+      std::printf("GROUP_VERIFIED,%zu,%zu,%d,%zu,%d\n", r, tile, pe, b.size(),
+                  int(reuse));
+    }
   }
   return results;
 }

@@ -43,7 +43,10 @@ static_assert(std::is_same_v<Singleton::simple_tags_from_options,
 auto parse(const std::string& input) {
   using Leaves = Settings::option_tags;
   Options::Parser<Leaves> parser("Screen tile test");
-  parser.parse(input);
+  // These fragments have no top-level suggested-value report.
+  Options::Context context{};
+  context.top_level = false;
+  parser.parse(Options::Option{YAML::Load(input), context});
   const auto options = parser.apply<Leaves>([](auto... values) {
     return tuples::tagged_tuple_from_typelist<Leaves>{values...};
   });
@@ -64,6 +67,12 @@ SPECTRE_TEST_CASE("Unit.Executables.ScreenTilesTags", "[Unit][Parallel]") {
                                       1,   7,   0,  1073741824, 3, 0, 1};
   const auto& c = tuples::get<Settings>(tags);
   CHECK(c == expected);
+  CHECK(c.snapshot.quiet);
+  CHECK(tuples::get<Settings>(parse(input + "  Logging: Quiet\n")) == c);
+  const auto detail = parse(input + "  Logging: Comparison\n");
+  CHECK_FALSE(tuples::get<Settings>(detail).snapshot.quiet);
+  CHECK_THROWS_WITH(parse(input + "  Logging: Loud\n"),
+                    Catch::Matchers::ContainsSubstring("Quiet or Comparison"));
   const auto capped = parse(input + "  DirectBudget: CountV1 Fraction 1 10\n");
   const auto& config = tuples::get<Settings>(capped);
   CHECK(config.direct.limit(262144) == 26214);

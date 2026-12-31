@@ -6,6 +6,7 @@
 #include <cstddef>
 
 #include <string>
+#include <type_traits>
 #include <vector>
 #include "Options/ParseOptions.hpp"
 #include "Options/String.hpp"
@@ -14,7 +15,7 @@
 
 namespace screen_tiles::OptionTags {
 Config parse_physical(const Options::Option& option);
-Config parse_input(const Options::Option& option);
+Config parse_input(const Options::Option& option, bool report);
 void validate_clock(double time, const std::string& origin);
 void validate_image_options(const Config& config);
 void validate_sequence(const PhysicalFrame& frame,
@@ -30,7 +31,9 @@ struct ScreenTiles {
       "RendererMemoryLimitMiB covers managed renderer storage across this "
       "process, not RSS or a per-PE limit. See ScreenExpert.yaml. "
       "Use Camera.Trajectory for sequences. PhysicalFrame is reserved for "
-      "Replay and non-HDF5 studies. Flat controls are diagnostic only."};
+      "Replay and non-HDF5 studies. Flat controls are diagnostic only. "
+      "Output.Logging (legacy Logging) defaults to Quiet. Use Comparison "
+      "for detailed traces."};
 };
 struct Width {
   using type = size_t;
@@ -130,18 +133,33 @@ struct create_from_yaml<screen_tiles::Config> {
     // a private copy, retaining duplicate and unknown key diagnostics.
     using namespace screen_tiles;
     auto node = YAML::Clone(option.node());
+    // Both legacy schemas lack the modern Output map.
+    bool quiet = true;
+    if (node.IsMap() && node["Logging"].IsDefined() &&
+        (node["PhysicalFrame"].IsDefined() || node["Mode"].IsDefined())) {
+      const auto logging =
+          Option{node["Logging"], option.context()}.parse_as<std::string>();
+      if (logging != "Quiet" && logging != "Comparison")
+        PARSE_ERROR(option.context(), "Logging must be Quiet or Comparison");
+      quiet = logging == "Quiet";
+      node.remove("Logging");
+    }
     if (node.IsMap() && node["PhysicalFrame"].IsDefined()) {
       if (node.size() != 1)
         PARSE_ERROR(option.context(), "PhysicalFrame excludes legacy settings");
-      return screen_tiles::OptionTags::parse_physical(
+      auto config = screen_tiles::OptionTags::parse_physical(
           Option{node["PhysicalFrame"], option.context()});
+      config.snapshot.quiet = quiet;
+      return config;
     }
     if (node.IsMap() &&
         (node["Task"].IsDefined() || node["Diagnostic"].IsDefined() ||
          node["Camera"].IsDefined() || node["Integration"].IsDefined() ||
          node["Refinement"].IsDefined() || node["Background"].IsDefined() ||
          node["Output"].IsDefined() || node["Parallelization"].IsDefined())) {
-      return screen_tiles::OptionTags::parse_input(option);
+      // Standalone parser calls have no executable startup to report.
+      return screen_tiles::OptionTags::parse_input(
+          option, !std::is_same_v<Metavariables, NoSuchType>);
     }
     if (node.IsMap() && !node["StencilPolicy"].IsDefined())
       node["StencilPolicy"] = "Retain";
@@ -156,13 +174,15 @@ struct create_from_yaml<screen_tiles::Config> {
                   "StencilPolicy must be Retain or Regenerate");
     const auto direct = screen_tiles::DirectBudget::parse(
         parser.get<screen_tiles::OptionTags::DirectBudget>());
-    return parser.apply<screen_tiles::OptionTags::Required>(
+    auto config = parser.apply<screen_tiles::OptionTags::Required>(
         [&value, direct](auto... args) {
           return Config{args...,
                         value == "Retain" ? StencilPolicy::Retain
                                           : StencilPolicy::Regenerate,
                         direct};
         });
+    config.snapshot.quiet = quiet;
+    return config;
   }
 };
 }  // namespace Options

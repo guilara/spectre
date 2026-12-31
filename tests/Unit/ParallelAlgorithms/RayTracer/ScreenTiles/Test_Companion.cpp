@@ -1,6 +1,8 @@
 // Distributed under the MIT License.
 // See LICENSE.txt for details.
 
+#include "TestTrace.hpp"
+
 #include "Framework/TestingFramework.hpp"
 
 #include <algorithm>
@@ -506,7 +508,8 @@ Word write_stream(File& file, const Fixture& f, const Stream& s, size_t mask,
           s.phase == Phase::Centers) {
         verify_image(f, image_root);
         ensure(c.outstanding() == 2);
-        std::printf("IMAGE_PROGRESS grants=2\n");
+        if (screen_tiles::test_trace() || measuring)
+          std::printf("IMAGE_PROGRESS grants=2\n");
       }
       if (fault == Fault::Lost || fault == Fault::Cancel) {
         c.cancel();
@@ -515,8 +518,9 @@ Word write_stream(File& file, const Fixture& f, const Stream& s, size_t mask,
         if (fault == Fault::Lost) {
           for (size_t tick = 0; tick < 32; ++tick)
             ensure(c.outstanding() == 1);
-          std::printf("LOSS ticks=32 pinned=1 bytes=%zu incomplete\n",
-                      model.bytes());
+          if (screen_tiles::test_trace() || measuring)
+            std::printf("LOSS ticks=32 pinned=1 bytes=%zu incomplete\n",
+                        model.bytes());
           throw std::runtime_error("Quarantined at simulated process exit");
         }
         c.release(a.queue[0].grant);
@@ -545,11 +549,12 @@ Word write_stream(File& file, const Fixture& f, const Stream& s, size_t mask,
   ensure(!c.outstanding() && !a.live && rows == s.rows);
   for (size_t q = 0; q < (s.phase == Phase::Centers ? 330UL : 2640UL); ++q)
     ensure(a.coverage[q] == wanted(f, s.phase, q));
-  std::printf(
-      "STAGE mask=%zu phase=%zu rows=%zu heap=%zu control=4096 peak=%zu "
-      "high=%zu blocked=%zu live=%zu\n",
-      mask, static_cast<size_t>(s.phase), rows, a.arena.used,
-      a.arena.used + 4096, a.high, a.blocked, a.live);
+  if (screen_tiles::test_trace() || measuring)
+    std::printf(
+        "STAGE mask=%zu phase=%zu rows=%zu heap=%zu control=4096 peak=%zu "
+        "high=%zu blocked=%zu live=%zu\n",
+        mask, static_cast<size_t>(s.phase), rows, a.arena.used,
+        a.arena.used + 4096, a.high, a.blocked, a.live);
   return digest.value;
 }
 
@@ -594,8 +599,9 @@ void stage(Fixture& f, size_t mask, const Path& path, const Path& image_root,
   int entries = 0;
   ensure(H5Fget_mdc_size(file.handle.get(), &limit, nullptr, &current,
                          &entries) >= 0);
-  std::printf("CACHE writing=%d current=%zu limit=%zu entries=%d\n",
-              int(file.writing), current, limit, entries);
+  if (screen_tiles::test_trace() || measuring)
+    std::printf("CACHE writing=%d current=%zu limit=%zu entries=%d\n",
+                int(file.writing), current, limit, entries);
   file.handle.close();
 }
 void check_row(const Fixture&, const Byte* row, size_t mask, Phase phase,
@@ -659,8 +665,9 @@ void verify(const auto& f, size_t mask, const Path& path, const Path& root,
   int entries = 0;
   ensure(H5Fget_mdc_size(file.handle.get(), &limit, nullptr, &current,
                          &entries) >= 0);
-  std::printf("CACHE writing=%d current=%zu limit=%zu entries=%d\n",
-              int(file.writing), current, limit, entries);
+  if (screen_tiles::test_trace() || measuring)
+    std::printf("CACHE writing=%d current=%zu limit=%zu entries=%d\n",
+                int(file.writing), current, limit, entries);
   file.handle.close();
   memory("reader_close");
 }
@@ -726,14 +733,17 @@ void check_failures(Fixture& f, const Path& dir, const Path& root) {
     CHECK_THROWS_AS(publish_private(f, 7, path, root, refused),
                     std::runtime_error);
     CHECK_FALSE(fs::exists(refused));
-    std::printf("REFUSED %s\n", cause);
+    if (screen_tiles::test_trace() || measuring)
+      std::printf("REFUSED %s\n", cause);
   }
   for (auto fault : {Fault::Owner, Fault::Interrupt, Fault::Cancel}) {
     auto path = dir / ("fault-" + std::to_string(static_cast<int>(fault)));
     CHECK_THROWS_AS(stage(f, 7, path, root, fault), std::runtime_error);
     CHECK(lookup(f, 7, refused, root) == Status::Incomplete);
-    std::printf("FAULT %d incomplete\n", static_cast<int>(fault));
+    if (screen_tiles::test_trace() || measuring)
+      std::printf("FAULT %d incomplete\n", static_cast<int>(fault));
   }
+  std::printf("Rejected 7 corruptions (including duplicate) and 3 faults\n");
   const auto broken = dir / "broken";
   ensure(fs::create_directory(broken));
   {
@@ -759,7 +769,8 @@ void check_failures(Fixture& f, const Path& dir, const Path& root) {
   CHECK(lookup(f, 7, winner, root) == Status::Verified);
   CHECK(lookup(f, 7, winner, wrong) == Status::Incomplete);
   CHECK(lookup(f, 7, dir / "published-7", root) == Status::Verified);
-  std::printf("RACE winners=1 prior=verified wrong=incomplete\n");
+  if (screen_tiles::test_trace() || measuring)
+    std::printf("RACE winners=1 prior=verified wrong=incomplete\n");
 }
 
 SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.Companion",
@@ -787,10 +798,12 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.Companion",
     publish_private(f, mask, path, root, dest);
     CHECK(lookup(f, mask, dest, root) == Status::Verified);
     auto proof = verify_image(f, root);
-    std::printf(
-        "PUBLISHED mask=%zu size=%zu observation=%lu pixels=%lu manifest=%lu\n",
-        mask, static_cast<size_t>(fs::file_size(dest)), proof[0], proof[1],
-        proof[2]);
+    if (screen_tiles::test_trace() || measuring)
+      std::printf(
+          "PUBLISHED mask=%zu size=%zu observation=%lu pixels=%lu "
+          "manifest=%lu\n",
+          mask, static_cast<size_t>(fs::file_size(dest)), proof[0], proof[1],
+          proof[2]);
   }
   auto unselected = f.plan();
   ++unselected.image.frame;
@@ -831,8 +844,9 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.Companion",
   REQUIRE(quarantine.has_value());
   CHECK(quarantine->credits->outstanding() == 1);
   CHECK_FALSE(fs::exists(dir / "refused.h5"));
-  std::printf("CONTROLS stage=%zu fixture=%zu\n", sizeof(Stage),
-              sizeof(Fixture));
+  if (screen_tiles::test_trace() || measuring)
+    std::printf("CONTROLS stage=%zu fixture=%zu\n", sizeof(Stage),
+                sizeof(Fixture));
   CHECK(H5Fget_obj_count(H5F_OBJ_ALL, H5F_OBJ_FILE) == 0);
 }
 
@@ -1258,11 +1272,12 @@ struct Sink {
       j += count;
     }
     memory("drain", size_t(stream.phase));
-    std::printf(
-        "OWNER stage=%zu rows=%zu chunk=%zu tail=%zu peak=%zu high=%zu "
-        "refused=%zu live=%zu\n",
-        size_t(stream.phase), rows, f.packet, rows % f.packet,
-        stage.arena.used + 4096, stage.high, refusals, stage.live);
+    if (screen_tiles::test_trace() || measuring)
+      std::printf(
+          "OWNER stage=%zu rows=%zu chunk=%zu tail=%zu peak=%zu high=%zu "
+          "refused=%zu live=%zu\n",
+          size_t(stream.phase), rows, f.packet, rows % f.packet,
+          stage.arena.used + 4096, stage.high, refusals, stage.live);
     return hash.value;
   }
 };
@@ -1336,9 +1351,11 @@ size_t exact_limit(const Observation& f, size_t mask, const Path& dir) {
   const auto short_path = dir / "short";
   CHECK_THROWS_AS(Writer(f, mask, short_path, bytes - 1), std::runtime_error);
   CHECK_FALSE(fs::exists(short_path));
-  std::printf(
-      "CAPACITY frame=%lu C=%zu N=%zu K=%zu mask=%zu peak=%zu short=refused\n",
-      f.id(), f.owners.cells(), f.config.keys(), f.k, mask, bytes);
+  if (screen_tiles::test_trace() || measuring)
+    std::printf(
+        "CAPACITY frame=%lu C=%zu N=%zu K=%zu mask=%zu peak=%zu "
+        "short=refused\n",
+        f.id(), f.owners.cells(), f.config.keys(), f.k, mask, bytes);
   return bytes;
 }
 
@@ -1547,11 +1564,12 @@ void run(Case& f, Tiles& tiles, size_t mask, const Path& dir) {
     CHECK_THROWS_AS(verify(f, mask, published, root, companion.limit - 1),
                     std::runtime_error);
   }
-  std::printf(
-      "TYPED frame=%lu decision=%lu mask=%zu K=%zu calls=%zu pixels=%lu "
-      "manifest=%lu disk=%zu\n",
-      f.id(), c.frame, mask, f.k, produced, f.content, proof[2],
-      mask ? size_t(fs::file_size(published)) : 0UL);
+  if (screen_tiles::test_trace() || measuring)
+    std::printf(
+        "TYPED frame=%lu decision=%lu mask=%zu K=%zu calls=%zu pixels=%lu "
+        "manifest=%lu disk=%zu\n",
+        f.id(), c.frame, mask, f.k, produced, f.content, proof[2],
+        mask ? size_t(fs::file_size(published)) : 0UL);
 }
 
 void negative(Case& f, const Path& dir) {
@@ -1977,11 +1995,12 @@ void forecast(size_t w, size_t h, size_t positive, size_t peak) {
   for (auto phase : {Phase::Centers, Phase::Priorities, Phase::Direct}) {
     const auto model = capture::layout(phase, 7, cells, k, 2, 2, chunk, chunk);
     need = std::max(need, model.bytes());
-    std::printf(
-        "PLAN w=%zu h=%zu tiles=%zu C=%zu N=%zu K=%zu phase=%zu coverage=%zu "
-        "bytes=%zu limit=%zu\n",
-        w, h, grid.count(), cells, n, k, size_t(phase), model.coverage,
-        model.bytes(), arena_limit);
+    if (screen_tiles::test_trace() || measuring)
+      std::printf(
+          "PLAN w=%zu h=%zu tiles=%zu C=%zu N=%zu K=%zu phase=%zu coverage=%zu "
+          "bytes=%zu limit=%zu\n",
+          w, h, grid.count(), cells, n, k, size_t(phase), model.coverage,
+          model.bytes(), arena_limit);
   }
   CHECK(need == peak);
   CHECK((need <= arena_limit) == (w == 18));
@@ -2023,12 +2042,13 @@ void preflight(const Path& path, size_t w, size_t h, size_t expected_rows,
   CHECK_THROWS_AS(Writer(f, 7, path, comparison_limit + 1), std::runtime_error);
   CHECK_FALSE(fs::exists(path));
   CHECK(produced == before);
-  std::printf(
-      "ADMIT width=%zu C=%zu N=%zu K=%zu rowsB=%zu alignedC=%zu exact=%zu "
-      "old=%s short=refused files=0 produced=0\n",
-      w, grid.cells(), f.config.keys(), k, bytes,
-      capture::aligned(grid.cells()), limit,
-      limit <= arena_limit ? "accepted" : "refused");
+  if (screen_tiles::test_trace() || measuring)
+    std::printf(
+        "ADMIT width=%zu C=%zu N=%zu K=%zu rowsB=%zu alignedC=%zu exact=%zu "
+        "old=%s short=refused files=0 produced=0\n",
+        w, grid.cells(), f.config.keys(), k, bytes,
+        capture::aligned(grid.cells()), limit,
+        limit <= arena_limit ? "accepted" : "refused");
 }
 
 void storage(const char* point, const Tiles& tiles, const Case& f) {
@@ -2120,11 +2140,12 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.OwnerCapture",
                                       sizeof(capture::CenterRow)),
                   std::overflow_error);
   Tiles tiles{};
-  std::printf(
-      "TYPED_ABI destination=%zu sink=%zu oracle=%zu tile=%zu record=%zu "
-      "sample=%zu\n",
-      sizeof(Target), sizeof(Sink), sizeof(Case), sizeof(TileState),
-      sizeof(Record), sizeof(rt::EventSample));
+  if (screen_tiles::test_trace() || measuring)
+    std::printf(
+        "TYPED_ABI destination=%zu sink=%zu oracle=%zu tile=%zu record=%zu "
+        "sample=%zu\n",
+        sizeof(Target), sizeof(Sink), sizeof(Case), sizeof(TileState),
+        sizeof(Record), sizeof(rt::EventSample));
   if (const char* path = std::getenv("SPECTRE_TEST_COMPANION_ARCHIVE"))
     archive(path, dir / "clip");
   Case first(0, 231);

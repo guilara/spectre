@@ -12,6 +12,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 
+TRACE = "SPECTRE_TEST_SCREEN_TRACE" in os.environ
 FRAME = 9007199254741009
 DECISION = 7472744181132831228
 MASK = (1 << 64) - 1
@@ -49,7 +50,8 @@ def expected(lines, selected):
     def block(label, n):
         tag, data = line()
         check(tag == label and len(data) == n)
-        print(tag, *map(real, data))
+        if TRACE:
+            print(tag, *map(real, data))
         return words(data)
 
     def sample(center):
@@ -61,12 +63,14 @@ def expected(lines, selected):
             (reason, stop, vis, evidence, attempts)
             == (int(not center), 0, 0, 0, 1)
         )
-        print("center" if center else "direct", data)
+        if TRACE:
+            print("center" if center else "direct", data)
         pair = b""
         flags = stop << 8 | vis << 16 | evidence << 24
         for i, name in enumerate(("event", "safe")):
             tag, values = line()
-            print(name, tag, *map(real, values))
+            if TRACE:
+                print(name, tag, *map(real, values))
             if tag == "absent":
                 check(i == 1 and not values)
                 pair += bytes(64)
@@ -80,7 +84,8 @@ def expected(lines, selected):
             row += words([1 | reason << 8])
         else:
             check(line() == ("unavailable", []))
-            print("direct Beam unavailable")
+            if TRACE:
+                print("direct Beam unavailable")
         tag, fields = line()
         check(tag == "compact" and fields[0] == (0 if center else key + 1))
         check(len(fields) == (22 if center else 6))
@@ -97,7 +102,8 @@ def expected(lines, selected):
         a = mix if boundary else stretch if sigma else 0
         a = a if real(a) else 0
         digits[q] = struct.pack(">BQQQ7x", cls, MASK ^ a, MASK ^ influence, q)
-        print("priority", q, chosen, digits[q].hex())
+        if TRACE:
+            print("priority", q, chosen, digits[q].hex())
     check(min(digits, key=digits.get) == selected)
     priorities = b"".join(words([FRAME, q]) + digits[q] for q in range(8))
     direct = sample(False)
@@ -196,7 +202,7 @@ def main():
     verify("candidate")
     os.link("candidate", "published")
     verify("published")
-    print("verified", *seal)
+    print("Verified the companion seal and all three streams")
 
 
 if __name__ == "__main__":

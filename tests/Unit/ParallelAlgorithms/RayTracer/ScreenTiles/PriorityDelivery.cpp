@@ -2,6 +2,8 @@
 // See LICENSE.txt for details.
 
 // Opt-in, single-node transport regression. Never register as a CTest launch.
+#include "TestTrace.hpp"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -54,15 +56,18 @@ void require(bool ok,
 void trace(const char* action, Ticket t = {}) {
   const auto& g = t.grant;
   require(++events <= 96 && live <= 2);
-  std::printf(
-      "EV %u %d %s %u %u %lu %zu %lu %lu %lu %lu %lu %zu %zu %u %u %zu %u %zu "
-      "%zu %d\n",
-      events, CkMyPe(), action, t.id, unsigned(t.step), g.header.serial, g.slot,
-      g.header.owner, g.header.binding, g.header.generation, g.header.attempt,
-      g.header.count, lane.outstanding(), lane.live_bytes(), lane.pending(0),
-      lane.pending(1), lane.covered(), live, live * charge, t.length,
-      int(lane.cancelled()));
-  std::fflush(stdout);
+  if (screen_tiles::test_trace())
+    std::printf(
+        "EV %u %d %s %u %u %lu %zu %lu %lu %lu %lu %lu %zu %zu %u %u %zu %u "
+        "%zu "
+        "%zu %d\n",
+        events, CkMyPe(), action, t.id, unsigned(t.step), g.header.serial,
+        g.slot, g.header.owner, g.header.binding, g.header.generation,
+        g.header.attempt, g.header.count, lane.outstanding(), lane.live_bytes(),
+        lane.pending(0), lane.pending(1), lane.covered(), live, live * charge,
+        t.length, int(lane.cancelled()));
+  if (screen_tiles::test_trace())
+    std::fflush(stdout);
 }
 void confirm(Ticket t, R r, const char* action) {
   lane.confirm(t.grant, r);

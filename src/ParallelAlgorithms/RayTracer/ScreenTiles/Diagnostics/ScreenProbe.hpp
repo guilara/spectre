@@ -20,5 +20,5 @@ Message advance_probe(TileState& state, const Config& c, size_t tile, int pe,
                       int node, Message msg);
 void finish_probe(const Config& c, size_t generation,
                   const std::vector<Totals>& results, double elapsed);
-void serial_probe(size_t frame);
+void serial_probe(size_t frame, bool quiet = true);
 }  // namespace screen_tiles

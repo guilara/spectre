@@ -45,6 +45,7 @@ double clock_seconds() {
 }
 size_t parent(size_t id) { return id < cells ? id : (id - cells) / 8; }
 struct Plan {
+  bool quiet = true;
   ObserverState observer{};
   double spin{};
   size_t batch{};
@@ -145,13 +146,13 @@ void solve(const auto& plan, size_t id, size_t generation, size_t tile, int pe,
   const auto log = [&](auto format) {
     if constexpr (requires { plan.snapshot; })
       plan.snapshot.comparison_log(format);
-    else
+    else if (!plan.quiet)
       format();
   };
+  record.begin();
   log([&] {
     std::printf("REQUEST_SOLVE,%zu,%zu,%zu,%d\n", generation, tile, id, pe);
   });
-  record.begin();
   const auto population = [&]() {
     if constexpr (requires { plan.population(); })
       return plan.population();
@@ -161,7 +162,8 @@ void solve(const auto& plan, size_t id, size_t generation, size_t tile, int pe,
   const bool tangent = id < population;
   EventDispatch monitor(tangent);
   try {
-    const double start = clock_seconds();
+    double start = 0.;
+    log([&] { start = clock_seconds(); });
     const auto kind = tangent ? d::Kind::Center : d::Kind::Direct;
     const size_t key = tangent ? id : id - population;
     const auto [point, sample] = [&]() {
@@ -231,8 +233,9 @@ void solve_member(const FramePlan& plan, size_t id, size_t generation,
   }
   solve(plan, id, generation, tile, pe, record, false);
 }
-void serial_probe(size_t frame) {
-  const Plan p(frame);
+void serial_probe(size_t frame, bool quiet) {
+  Plan p(frame);
+  p.quiet = quiet;
   for (size_t i = 0; i < p.ids.size(); ++i) {
     Record r{};
     solve(p, p.ids.at(i), 1, 0, -1, r, false);
@@ -321,6 +324,7 @@ struct Probe {
   Probe(const Config& c, size_t tile, size_t generation,
         const std::string& text)
       : plan(c.frame, text) {
+    plan.quiet = c.snapshot.quiet;
     const d::Partition layout(c.width, c.height, c.side);
     Groups groups;
     for (size_t i = 0; i < plan.ids.size(); ++i) {
@@ -331,8 +335,10 @@ struct Probe {
         auto& r = store[id];
         for (const auto& target : targets)
           r.remaining.insert(target.first);
-        std::printf("REQUEST,%zu,%zu,%zu,%zu\n", generation, tile, id,
-                    targets.size());
+        if (!c.snapshot.quiet) {
+          std::printf("REQUEST,%zu,%zu,%zu,%zu\n", generation, tile, id,
+                      targets.size());
+        }
       }
       if (targets.contains(tile)) {
         uses[id] = std::move(targets.at(tile));
@@ -388,7 +394,7 @@ Message advance_probe(TileState& state, const Config& c, size_t tile, int pe,
             (p.started && msg.kind == Kind::ContinueBatch &&
              msg.source == tile && msg.ordinal == p.position));
     p.started = true;
-    const double start = clock_seconds();
+    const double start = c.snapshot.quiet ? 0. : clock_seconds();
     size_t first = p.position;
     while (p.position < p.positions.size() &&
            p.position - first < p.plan.batch) {
@@ -397,8 +403,10 @@ Message advance_probe(TileState& state, const Config& c, size_t tile, int pe,
             p.store.at(p.plan.ids.at(pos)), c.fault == 1);
       ++p.position;
     }
-    std::printf("BATCH,%zu,%zu,%d,%zu,%.12g\n", g, tile, pe, p.position - first,
-                clock_seconds() - start);
+    if (!c.snapshot.quiet) {
+      std::printf("BATCH,%zu,%zu,%d,%zu,%.12g\n", g, tile, pe,
+                  p.position - first, clock_seconds() - start);
+    }
     if (p.position < p.positions.size())
       return {c, g, tile, tile, p.position, 0, Kind::ContinueBatch};
     state.next = Kind::Render;
@@ -408,8 +416,10 @@ Message advance_probe(TileState& state, const Config& c, size_t tile, int pe,
     require(msg.kind == Kind::Release);
     for (auto& [id, r] : p.store) {
       require(r.remaining.empty() && r.state == Record::State::Complete);
-      std::printf("RELEASE,%zu,%zu,%zu,%zu\n", g, tile, id,
-                  r.fields.capacity() * sizeof(double));
+      if (!c.snapshot.quiet) {
+        std::printf("RELEASE,%zu,%zu,%zu,%zu\n", g, tile, id,
+                    r.fields.capacity() * sizeof(double));
+      }
     }
     state.probe.reset();
     state.next = Kind::Prepare;
@@ -424,42 +434,51 @@ Message advance_probe(TileState& state, const Config& c, size_t tile, int pe,
     const size_t stride = validate_reply(expected, msg);
     const d::Partition layout(c.width, c.height, c.side);
     const auto bytes = msg.bytes();
-    std::printf("PACKET,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%.17g\n", g, tile,
-                msg.source, msg.count, stride, expected.bytes(), bytes,
-                clock_seconds() - p.totals.elapsed);
+    if (!c.snapshot.quiet) {
+      std::printf("PACKET,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%.17g\n", g, tile,
+                  msg.source, msg.count, stride, expected.bytes(), bytes,
+                  clock_seconds() - p.totals.elapsed);
+    }
     for (size_t i = 0; i < msg.count; ++i) {
       size_t id = msg.ids[i];
       const auto& uses = p.uses.at(id);
       consume(p.partial, layout, uses, id, msg.data.data() + i * stride);
-      std::ostringstream out;
-      out << std::setprecision(17) << "USE," << g << ',' << msg.source << ','
-          << tile << ',' << id << ',' << msg.pe << ',' << pe << ',' << msg.idle
-          << ',' << uses.size() << ',' << uses.front().pixel << ','
-          << uses.front().key;
-      for (size_t j = 0; j < stride; ++j)
-        out << ',' << msg.data[i * stride + j];
-      std::printf("%s\n", out.str().c_str());
+      if (!c.snapshot.quiet) {
+        std::ostringstream out;
+        out << std::setprecision(17) << "USE," << g << ',' << msg.source << ','
+            << tile << ',' << id << ',' << msg.pe << ',' << pe << ','
+            << msg.idle << ',' << uses.size() << ',' << uses.front().pixel
+            << ',' << uses.front().key;
+        for (size_t j = 0; j < stride; ++j)
+          out << ',' << msg.data[i * stride + j];
+        std::printf("%s\n", out.str().c_str());
+      }
       ++p.totals.pixels;
     }
     ++p.received;
   }
   if (p.received < p.pulls.size()) {
-    p.totals.elapsed = clock_seconds();
+    if (!c.snapshot.quiet)
+      p.totals.elapsed = clock_seconds();
     return p.pulls[p.received];
   }
   require(p.totals.pixels == p.uses.size());
-  size_t replacements = 0, direct = 0;
-  double moment = 0.;
-  for (const auto& [key, x] : p.partial) {
-    const auto& actual = x.direct ? *x.direct : x.predicted.value();
-    replacements += x.direct && x.predicted;
-    direct += x.direct.has_value();
-    if (actual.assessment == SourceAssessment::Crossing &&
-        std::isfinite(actual.sky[0]))
-      moment += actual.sky[0];
+  for (const auto& entry : p.partial)
+    require(entry.second.direct || entry.second.predicted);
+  if (!c.snapshot.quiet) {
+    size_t replacements = 0, direct = 0;
+    double moment = 0.;
+    for (const auto& [key, x] : p.partial) {
+      const auto& actual = x.direct ? *x.direct : x.predicted.value();
+      replacements += x.direct && x.predicted;
+      direct += x.direct.has_value();
+      if (actual.assessment == SourceAssessment::Crossing &&
+          std::isfinite(actual.sky[0]))
+        moment += actual.sky[0];
+    }
+    std::printf("PARTIAL,%zu,%zu,%zu,%zu,%zu,%.17g\n", g, tile,
+                p.partial.size(), direct, replacements, moment);
   }
-  std::printf("PARTIAL,%zu,%zu,%zu,%zu,%zu,%.17g\n", g, tile, p.partial.size(),
-              direct, replacements, moment);
   done.totals.keys = p.store.size();
   done.totals.pixels = p.uses.size();
   p.rendering = false;

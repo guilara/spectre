@@ -4,6 +4,7 @@
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenStorage.hpp"
 
 #include <algorithm>
+#include <stdexcept>
 #include <utility>
 
 namespace screen_tiles::image {
@@ -76,6 +77,11 @@ void publish(const std::filesystem::path& root, Plan plan,
     table[r.node] = r;
   }
   const auto pending = detail::directory(root, plan) / "pending.h5";
+  // Report a known collision once, before HDF5 dumps its error stack.
+  // File still uses H5F_ACC_EXCL to reject a concurrent creator.
+  if (std::filesystem::exists(std::filesystem::symlink_status(pending)))
+    throw std::runtime_error("Pending manifest already exists at " +
+                             pending.string());
   detail::File file(pending, true);
   detail::manifest(file, plan, table);
   file.handle.close();

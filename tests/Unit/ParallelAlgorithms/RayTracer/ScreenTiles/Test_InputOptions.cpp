@@ -13,7 +13,9 @@
 #include "Framework/TestingFramework.hpp"
 #include "Informer/InfoFromBuild.hpp"
 #include "Options/ParseOptions.hpp"
+#include "ParallelAlgorithms/RayTracer/EventDispatch.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Admission.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/Diagnostics/ScreenProbe.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/LiveFrame.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/OptionTags.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Retention.hpp"
@@ -22,7 +24,10 @@ namespace {
 using namespace screen_tiles;
 Config parse(const std::string& text) {
   Options::Parser<tmpl::list<screen_tiles::OptionTags::ScreenTiles>> p{"Test"};
-  p.parse(text);
+  // These fragments have no top-level suggested-value report.
+  Options::Context context{};
+  context.top_level = false;
+  p.parse(Options::Option{YAML::Load(text), context});
   return p.get<screen_tiles::OptionTags::ScreenTiles>();
 }
 }  // namespace
@@ -74,19 +79,20 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.InputOptions",
   auto with = [&input](const std::string& options) {
     return parse(input + "  Parallelization: {" + options + "}\n");
   };
-  CHECK_FALSE(c.snapshot.quiet);
+  CHECK(c.snapshot.quiet);
   auto output = [&](const std::string& extra) {
     return change("Sequence: preview", "Sequence: preview, " + extra);
   };
-  CHECK(output("Logging: Comparison, Diagnostics: []") == c);
+  const auto comparison = output("Logging: Comparison, Diagnostics: []");
+  CHECK_FALSE(comparison.snapshot.quiet);
   const auto quiet = output("Logging: Quiet");
-  CHECK(quiet.snapshot.quiet);
+  CHECK(quiet == c);
   CHECK(quiet.frame == c.frame);
   CHECK(serialize_and_deserialize(quiet) == quiet);
   size_t formatted = 0;
   quiet.snapshot.comparison_log([&] { ++formatted; });
   CHECK(formatted == 0);
-  c.snapshot.comparison_log([&] { ++formatted; });
+  comparison.snapshot.comparison_log([&] { ++formatted; });
   CHECK(formatted == 1);
   const auto with_beam = output(
       "Diagnostics: [{Fields: [Beam], Every: {Interval: 1}, "
@@ -345,15 +351,57 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.InputOptions",
     node.remove("ResourceInfo");
     return node;
   };
-  CHECK(parse(YAML::Dump(deck("Still"))) == parse(YAML::Dump(deck("Expert"))));
+  const auto still = parse(YAML::Dump(deck("Still")));
+  CHECK(still.snapshot.quiet);
+  CHECK(still == parse(YAML::Dump(deck("Expert"))));
   auto timed = deck("Sequence");
   const auto sequence = parse(YAML::Dump(timed));
   CHECK(sequence.upcoming.size() == 2);
+  CHECK(sequence.snapshot.quiet);
+  CHECK(sequence.upcoming.front().quiet);
   CHECK(serialize_and_deserialize(sequence) == sequence);
   timed["ScreenTiles"]["Output"]["Logging"] = "Quiet";
   const auto muted = parse(YAML::Dump(timed));
+  CHECK(muted == sequence);
   CHECK(muted.upcoming.at(1).quiet);
+  timed["ScreenTiles"]["Output"]["Logging"] = "Comparison";
+  const auto verbose = serialize_and_deserialize(parse(YAML::Dump(timed)));
+  CHECK_FALSE(verbose.snapshot.quiet);
+  CHECK_FALSE(verbose.upcoming.at(0).quiet);
+  CHECK_FALSE(verbose.upcoming.at(1).quiet);
   CHECK(serialize_and_deserialize(muted) == muted);
+
+  // Inject a completed primary. A repeat must fail before any launch
+  // or request trace, including on the last event in Comparison.
+  auto check_plan = [](Config config, bool silent) {
+    for (;;) {
+      const auto plan = FramePlan::read(config);
+      REQUIRE(plan.snapshot.operation == Operation::Render);
+      size_t calls = 0;
+      plan.snapshot.comparison_log([&] { ++calls; });
+      CHECK(calls == size_t(!silent));
+      Record primary{};
+      primary.begin();
+      primary.commit(std::vector<double>(21), {3, 1, 0});
+      ray_tracing::EventDispatch denied(false);
+      denied.start = -1.;
+      CHECK_THROWS_AS(solve_member(plan, 0, config.generation, 0, 0, primary),
+                      std::invalid_argument);
+      CHECK(denied.start == -1.);
+      CHECK(primary.state == Record::State::Complete);
+      CHECK(primary.work.attempts == 1);
+      if (config.upcoming.empty())
+        break;
+      config.snapshot = config.upcoming.back();
+      config.upcoming.pop_back();
+      ++config.generation;
+      config.frame =
+          config.snapshot.frame->decision(config.direct.limit(config.keys()));
+    }
+  };
+  check_plan(still, true);
+  check_plan(sequence, true);
+  check_plan(verbose, false);
   auto trajectory = timed["ScreenTiles"]["Camera"]["Trajectory"];
   trajectory["ClockOrigin"] = "";
   CHECK_THROWS_WITH(parse(YAML::Dump(timed)),
@@ -416,20 +464,25 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.InputOptions",
   timeline.pending.push_back(margin.snapshot);
   const auto backing = timeline.pending.capacity() * sizeof(Snapshot);
   first_frame.capacity = ordinary + backing;
-  CHECK_THROWS_AS(timeline.begin(first_frame, 1, 1), std::invalid_argument);
+  CHECK_THROWS_AS(timeline.begin(first_frame, 1, 1, {}, false),
+                  std::invalid_argument);
   CHECK(timeline.owners.empty());
   first_frame.capacity = all + backing - 1;
-  CHECK_THROWS_AS(timeline.begin(first_frame, 1, 1), std::invalid_argument);
+  CHECK_THROWS_AS(timeline.begin(first_frame, 1, 1, {}, false),
+                  std::invalid_argument);
   CHECK(timeline.owners.empty());
   first_frame.capacity = all + backing;
-  CHECK(timeline.begin(first_frame, 1, 1).empty());
+  CHECK(timeline.begin(first_frame, 1, 1, {}, false).empty());
   timeline.pending.front().image->camera = "wrong";
-  CHECK_THROWS_AS(timeline.begin(first_frame, 1, 1), std::invalid_argument);
+  CHECK_THROWS_AS(timeline.begin(first_frame, 1, 1, {}, false),
+                  std::invalid_argument);
   margin.capacity = all;
-  CHECK(Controller{}.begin(margin, 1, 1).empty());
-  CHECK_THROWS_AS(Controller{}.begin(margin, 2, 1), std::invalid_argument);
+  CHECK(Controller{}.begin(margin, 1, 1, {}, false).empty());
+  CHECK_THROWS_AS(Controller{}.begin(margin, 2, 1, {}, false),
+                  std::invalid_argument);
   --margin.capacity;
-  CHECK_THROWS_AS(Controller{}.begin(margin, 1, 1), std::invalid_argument);
+  CHECK_THROWS_AS(Controller{}.begin(margin, 1, 1, {}, false),
+                  std::invalid_argument);
   margin.capacity = c.capacity;
   margin.snapshot.image->slots = 64;
   margin.validate(65, true, 0, 0, &lane);

@@ -4,28 +4,26 @@
 
 import copy
 import os
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 import h5py
 import numpy as np
 import yaml
+from ScreenTestLog import capture, workspace
 from Test_ScreenImage import check, fnv
 
 
 def launch(command, root, valid=True):
-    result = subprocess.run(
+    result = capture(
         command,
         cwd=root,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
         timeout=50,
     )
     if (result.returncode == 0) != valid:
-        raise ValueError(result.stdout[-4000:])
+        raise ValueError(
+            f"{root} returned {result.returncode}, expected success={valid}"
+        )
     return result.stdout
 
 
@@ -269,13 +267,17 @@ def trajectory(directory, root, run):
 
 def exercise(launcher, exe, reader, directory, root):
     document = fixture(directory)
+    # Check individual grants only on this private synthetic fixture.
+    document["ScreenTiles"]["Output"]["Logging"] = "Comparison"
     max_pes = int(os.environ.get("SPECTRE_TEST_MAX_PES", "4"))
     check(max_pes >= 2)
 
     def run(folder, pes, options, parse=False, valid=True):
         folder.mkdir(exist_ok=True)
         cfg = options["ScreenTiles"]
-        if "PhysicalFrame" in cfg:
+        if "Mode" in cfg:
+            check(cfg["Mode"] == 1)
+        elif "PhysicalFrame" in cfg:
             check(cfg["PhysicalFrame"]["Execution"]["Action"] == "Synthetic")
         else:
             check(
@@ -304,6 +306,22 @@ def exercise(launcher, exe, reader, directory, root):
 
     run(root, 1, document, True)
     trajectory(directory, root, run)
+    for name in (
+        "ScreenCompact",
+        "ScreenGrouped",
+        "ScreenPerspective",
+        "ScreenTiles",
+    ):
+        legacy = load(directory, f"Diagnostics/{name}.yaml")
+        for mode in (None, "Quiet", "Comparison"):
+            if mode:
+                legacy["ScreenTiles"]["Logging"] = mode
+            log = run(root / f"{name}-{mode}", 1, legacy)
+            check("VALID," in log)
+            for tag in ("TILE,", "FLOW,"):
+                check((tag in log) == (mode == "Comparison"))
+            if name == "ScreenGrouped":
+                check(("GROUP_VERIFIED," in log) == (mode == "Comparison"))
 
     def changed(group, **kwargs):
         result = copy.deepcopy(document)
@@ -430,5 +448,5 @@ def exercise(launcher, exe, reader, directory, root):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as d:
+    with workspace() as d:
         exercise(*sys.argv[1:], Path(d))

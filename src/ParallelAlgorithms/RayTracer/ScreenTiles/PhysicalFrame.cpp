@@ -160,11 +160,16 @@ bool Snapshot::operator==(const Snapshot& other) const {
            frame->decision(0) == other.frame->decision(0)));
 }
 void Snapshot::pup(PUP::er& p) {
-  bool present = bool(frame);
+  // Preserve the physical tag and carry verbosity even without a frame.
+  uint8_t present = frame ? 1 : (quiet ? 0 : 2);
   p | present;
-  if (!present) {
-    if (p.isUnpacking())
+  if (present > 2)
+    throw std::invalid_argument("Invalid snapshot tag");
+  if (present != 1) {
+    if (p.isUnpacking()) {
       *this = Snapshot{};
+      quiet = present == 0;
+    }
     return;
   }
   PhysicalFrame value{};

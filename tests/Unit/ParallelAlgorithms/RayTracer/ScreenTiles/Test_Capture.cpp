@@ -1,6 +1,8 @@
 // Distributed under the MIT License.
 // See LICENSE.txt for details.
 
+#include "TestTrace.hpp"
+
 #include "Framework/TestingFramework.hpp"
 
 #include <algorithm>
@@ -25,6 +27,13 @@
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/PriorityLane.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Radix.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenProtocol.hpp"
+
+namespace {
+bool trace_summary() {
+  return screen_tiles::test_trace() ||
+         std::getenv("SPECTRE_TEST_PRIORITY_TRACE") != nullptr;
+}
+}  // namespace
 
 namespace screen_tiles::capture {
 // Test-only fault injection. No alternate production source of membership.
@@ -216,8 +225,9 @@ struct DiscoveryTest {
       plan[0] = 255;
       CHECK(Old::create(sizeof(Old), 1, 2, N, plan) != nullptr);
     }
-    std::printf("WIDE owner=%zu count=%zu roster=%zu arena=%zu\n", N - 1, N,
-                sizeof(typename A::Owner), sizeof(A));
+    if (trace_summary())
+      std::printf("WIDE owner=%zu count=%zu roster=%zu arena=%zu\n", N - 1, N,
+                  sizeof(typename A::Owner), sizeof(A));
   }
 };
 }  // namespace screen_tiles::capture
@@ -466,9 +476,11 @@ void owner_stream() {
     const auto bytes = Arena::required(2640, 6);
     REQUIRE(bytes == sizeof(Arena) + Arena::external);
     CHECK(bytes == 14336);
-    std::printf("BUDGET charged=%zu external=%zu layout=%zu optionalRow=%zu\n",
-                bytes, Arena::external, sizeof(OwnerMask::Layout),
-                sizeof(std::optional<cap::PriorityRow>));
+    if (trace_summary())
+      std::printf(
+          "BUDGET charged=%zu external=%zu layout=%zu optionalRow=%zu\n", bytes,
+          Arena::external, sizeof(OwnerMask::Layout),
+          sizeof(std::optional<cap::PriorityRow>));
     CHECK_THROWS_AS(Arena::create(bytes - 1, c), std::invalid_argument);
     CHECK_THROWS_AS(Arena::required(2640, std::numeric_limits<size_t>::max()),
                     std::overflow_error);
@@ -654,11 +666,12 @@ void owner_stream() {
     if (trace && selected[q])
       std::printf("DIRECT %zu\n", q);
   }
-  std::printf(
-      "OWNER bytes=%zu lane=%zu working=%zu batches=%zu tails=%zu keys=%zu "
-      "selected=231\n",
-      sizeof(Arena), sizeof(Lane), Arena::working_bytes(), batches, tails,
-      ranked.size());
+  if (trace_summary())
+    std::printf(
+        "OWNER bytes=%zu lane=%zu working=%zu batches=%zu tails=%zu keys=%zu "
+        "selected=231\n",
+        sizeof(Arena), sizeof(Lane), Arena::working_bytes(), batches, tails,
+        ranked.size());
   arena->close();
   if constexpr (Discover) {
     const auto& v = arena->visits();
@@ -673,13 +686,15 @@ void owner_stream() {
       CHECK(arena->owner(i).terminal);
       CHECK(arena->owner(i).issued == expected[i]);
     }
-    std::printf(
-        "DISCOVERY candidates=%zu positive=%zu census=%zu local=%zu "
-        "checked=%zu audit=%zu denied=%zu roster=%zu delivery=%zu "
-        "packet=%zu grant=%zu align=%zu\n",
-        v.candidates, v.positive, v.census, v.local, v.checked, v.audit, denied,
-        sizeof(typename Arena::Owner), sizeof(typename Arena::Delivery),
-        sizeof(Lane::Packet), sizeof(Grant), alignof(Arena));
+    if (trace_summary())
+      std::printf(
+          "DISCOVERY candidates=%zu positive=%zu census=%zu local=%zu "
+          "checked=%zu audit=%zu denied=%zu roster=%zu delivery=%zu "
+          "packet=%zu grant=%zu align=%zu\n",
+          v.candidates, v.positive, v.census, v.local, v.checked, v.audit,
+          denied, sizeof(typename Arena::Owner),
+          sizeof(typename Arena::Delivery), sizeof(Lane::Packet), sizeof(Grant),
+          alignof(Arena));
   }
   arena->with_scratch(Phase::Centers, [&](auto scratch) {
     CHECK(scratch.size() == 144);
@@ -792,12 +807,13 @@ void margin(size_t k) {
                                                  : n));
     CHECK(sink.high == 2);
     CHECK(max_count > min_count);
-    std::printf(
-        "CAPTURE stage=%zu K=%zu rows=%zu slab=%zu control=%zu high=%zu "
-        "partial=%zu "
-        "owners=%zu..%zu drained=%zu\n",
-        static_cast<size_t>(phase), k, sink.rows, sink.used - Sink::control,
-        Sink::control, sink.high, partial, min_count, max_count, sink.live);
+    if (trace_summary())
+      std::printf(
+          "CAPTURE stage=%zu K=%zu rows=%zu slab=%zu control=%zu high=%zu "
+          "partial=%zu "
+          "owners=%zu..%zu drained=%zu\n",
+          static_cast<size_t>(phase), k, sink.rows, sink.used - Sink::control,
+          Sink::control, sink.high, partial, min_count, max_count, sink.live);
   }
 }
 
@@ -996,9 +1012,10 @@ void pressure() {
   sink.send(last, right);
   sink.consume(last);
   CHECK(sink.complete());
-  std::printf(
-      "PRESSURE blocked=100 cancelled=2 retryRows=%zu outstanding=%zu\n",
-      sink.rows, sink.live);
+  if (trace_summary())
+    std::printf(
+        "PRESSURE blocked=100 cancelled=2 retryRows=%zu outstanding=%zu\n",
+        sink.rows, sink.live);
   CHECK(retry.outstanding() == 0);
 }
 
@@ -1016,9 +1033,10 @@ void bounds() {
                 offsetof(cap::Header, checksum) == 56);
   static_assert(alignof(Credits::Slot) == 64 &&
                 offsetof(Credits::Slot, state) == 72);
-  std::printf("CONTROLS sink=%zu credits=%zu slot=%zu grant=%zu layout=%zu\n",
-              sizeof(Sink), sizeof(Credits), sizeof(Credits::Slot),
-              sizeof(Grant), sizeof(cap::Layout));
+  if (trace_summary())
+    std::printf("CONTROLS sink=%zu credits=%zu slot=%zu grant=%zu layout=%zu\n",
+                sizeof(Sink), sizeof(Credits), sizeof(Credits::Slot),
+                sizeof(Grant), sizeof(cap::Layout));
   const auto max = std::numeric_limits<size_t>::max();
   CHECK_THROWS_AS(cap::aligned(max), std::overflow_error);
   CHECK_THROWS_AS(cap::layout(Phase::Direct, 7, max, 1, 1, 1, 1, 1),
@@ -1068,10 +1086,11 @@ void bounds() {
       CHECK(p.lane.credits == (mask ? writers : 0));
       CHECK(p.admit(p.required()) == p.required());
       CHECK_THROWS_AS(p.admit(p.required() - 1), std::invalid_argument);
-      std::printf(
-          "LARGE workers=70 writers=%zu mask=%zu arena=%zu plans=%zu "
-          "peak=%zu\n",
-          writers, mask, p.lane.arena, p.lane.plans, p.required());
+      if (trace_summary())
+        std::printf(
+            "LARGE workers=70 writers=%zu mask=%zu arena=%zu plans=%zu "
+            "peak=%zu\n",
+            writers, mask, p.lane.arena, p.lane.plans, p.required());
     }
 }
 SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.Capture",

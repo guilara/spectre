@@ -138,7 +138,7 @@ void check_frame(Config c, bool distributed = false) {
                       e.after_service, e.probe,  e.finish, incomplete};
   Controller ctrl{};
   std::array<TileState, 8> tiles{};
-  auto queue = ctrl.begin(c, 2, 8);
+  auto queue = ctrl.begin(c, 2, 8, {}, false);
   size_t chunks = 0;
   bool delayed = false, progress = false;
   size_t batched = 0;
@@ -361,6 +361,10 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.LiveFrame",
     hash = (hash ^ b) * 1099511628211ULL;
   c.frame = hash >> 1;
   auto plan = FramePlan::parse(c, input);
+  CHECK(plan.snapshot.quiet);
+  auto verbose = c;
+  verbose.snapshot.quiet = false;
+  CHECK_FALSE(FramePlan::parse(verbose, input).snapshot.quiet);
   auto denied_config = c;
   denied_config.direct = DirectBudget::parse("CountV1 Absolute 7");
   CHECK_THROWS_WITH(FramePlan::parse(denied_config, input),

@@ -2,6 +2,8 @@
 // See LICENSE.txt for details.
 
 // Private alternative main for PriorityDelivery.ci, linked with Test_Companion.
+#include "TestTrace.hpp"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -195,11 +197,13 @@ int target(const Ticket& t) {
 void event(const char* name, const Ticket& t) {
   auto& h = t.g.header;
   need(++bus.events <= 40000 && bus.live <= 2);
-  std::printf(
-      "E %u %d %u %s %u %d %lu %lu %lu %lu %lu %lu %lu %lu %zu %zu %u\n",
-      bus.events, pe(), ++bus.seq[pe()], name, t.id, int(t.step), t.g.slot,
-      h.version_phase, h.binding, h.generation, h.attempt, h.owner, h.serial,
-      h.count, t.cursor, t.length, bus.live);
+  ++bus.seq[pe()];
+  if (screen_tiles::test_trace())
+    std::printf(
+        "E %u %d %u %s %u %d %lu %lu %lu %lu %lu %lu %lu %lu %zu %zu %u\n",
+        bus.events, pe(), bus.seq[pe()], name, t.id, int(t.step), t.g.slot,
+        h.version_phase, h.binding, h.generation, h.attempt, h.owner, h.serial,
+        h.count, t.cursor, t.length, bus.live);
 }
 Transfer* make(Step step, Grant g = {}, size_t cursor = 0,
                std::span<const uint8_t> body = {}) {
@@ -209,7 +213,8 @@ Transfer* make(Step step, Grant g = {}, size_t cursor = 0,
   ++bus.live;
   m->t = {g, step, ++bus.id, cursor, body.size()};
   std::copy(body.begin(), body.end(), m->bytes.begin());
-  std::printf("NEW %u %p\n", bus.id, static_cast<void*>(m));
+  if (screen_tiles::test_trace())
+    std::printf("NEW %u %p\n", bus.id, static_cast<void*>(m));
   event("alloc", m->t);
   return m;
 }
@@ -220,7 +225,8 @@ void destroy(Transfer* m) {
   need(CmiGetReference(e) == 1 && CmiSize(e) == 384 &&
        e->getTotalsize() == 384);
 #endif
-  std::printf("FINAL %u %p\n", t.id, static_cast<void*>(m));
+  if (screen_tiles::test_trace())
+    std::printf("FINAL %u %p\n", t.id, static_cast<void*>(m));
   event("sole", t);
   delete m;
   --bus.live;
@@ -265,17 +271,19 @@ void assign() {
          !x.probe);
     auto& p = endpoints[static_cast<size_t>(pe())].owners[i / 2];
     need(!std::exchange(p.assigned, true));
-    size_t bytes = 0;
-    auto storage = x.storage();
-    for (auto v : storage)
-      bytes += v[1];
-    const auto& mask = *x.live->mask;
-    std::printf("OWN %d %zu %zu %zu %zu %zu\n", pe(), i, bytes, storage[12][1],
-                storage[5][1], mask.bytes().size());
-    for (size_t j = 0; j < mask.bytes().size(); ++j) {
-      for (size_t k = 0; k < 8; ++k) {
-        const auto q = 8 * mask.center_at(j) + k;
-        std::printf("BIT %zu %zu %d\n", i, q, int(x.live->selected(q)));
+    if (screen_tiles::test_trace()) {
+      size_t bytes = 0;
+      auto storage = x.storage();
+      for (auto v : storage)
+        bytes += v[1];
+      const auto& mask = *x.live->mask;
+      std::printf("OWN %d %zu %zu %zu %zu %zu\n", pe(), i, bytes,
+                  storage[12][1], storage[5][1], mask.bytes().size());
+      for (size_t j = 0; j < mask.bytes().size(); ++j) {
+        for (size_t k = 0; k < 8; ++k) {
+          const auto q = 8 * mask.center_at(j) + k;
+          std::printf("BIT %zu %zu %d\n", i, q, int(x.live->selected(q)));
+        }
       }
     }
   }
@@ -313,8 +321,9 @@ void state(const char* name, const Ticket& t) {
   auto& a = *central.a;
   event(name, t);
   need(a.live_bytes() <= 416);
-  std::printf("STATE %u %zu %zu %u %u\n", bus.events, a.live_bytes(),
-              a.covered(), Access::pending(a, 0), Access::pending(a, 1));
+  if (screen_tiles::test_trace())
+    std::printf("STATE %u %zu %zu %u %u\n", bus.events, a.live_bytes(),
+                a.covered(), Access::pending(a, 0), Access::pending(a, 1));
 }
 void confirm(const Ticket& t, R r, const char* name) {
   central.a->confirm(t.g, r);
@@ -371,17 +380,21 @@ Transfer* handle(Transfer* m) {
   wrong.step = t.step == Step::Echo ? Step::Proof : Step::Echo;
   reject([&] { route(wrong, pe()); });
 #endif
-  std::printf("ARRIVE %u %p\n", t.id, static_cast<void*>(m));
+  if (screen_tiles::test_trace())
+    std::printf("ARRIVE %u %p\n", t.id, static_cast<void*>(m));
   event("recv", t);
-  std::printf("DEPTH %u %u\n", t.id,
-              endpoints[static_cast<size_t>(pe())].depth);
+  if (screen_tiles::test_trace())
+    std::printf("DEPTH %u %u\n", t.id,
+                endpoints[static_cast<size_t>(pe())].depth);
   Lane::Packet copy{};
   if (t.length) {
     std::copy_n(m->bytes.begin(), t.length, copy.begin());
-    std::printf("WIRE %u ", t.id);
-    for (size_t j = 0; j < t.length; ++j)
-      std::printf("%02x", unsigned(copy[j]));
-    std::printf("\n");
+    if (screen_tiles::test_trace()) {
+      std::printf("WIRE %u ", t.id);
+      for (size_t j = 0; j < t.length; ++j)
+        std::printf("%02x", unsigned(copy[j]));
+      std::printf("\n");
+    }
   }
   auto body = std::span{copy}.first(t.length);
   if (t.length)
@@ -535,9 +548,10 @@ Transfer* start() {
               sizeof(Authority), sizeof(Channel), sizeof(Transfer),
               sizeof(TileState), fixed);
   auto layout = c.layout();
-  for (size_t q = 0; q < 2640; ++q)
-    std::printf("MEMBER %zu %zu %d\n", q, layout.sample_owner(q),
-                int(a.eligible(q)));
+  if (screen_tiles::test_trace())
+    for (size_t q = 0; q < 2640; ++q)
+      std::printf("MEMBER %zu %zu %d\n", q, layout.sample_owner(q),
+                  int(a.eligible(q)));
   assign();
   return make(Step::Init);
 }
@@ -570,7 +584,9 @@ int main() {
     m = local_call(m);
   }
   need(endpoints[0].peak >= 3 && endpoints[1].peak >= 2);
-  std::fprintf(stderr, "nested %u %u\n", endpoints[0].peak, endpoints[1].peak);
+  if (screen_tiles::test_trace())
+    std::fprintf(stderr, "nested %u %u\n", endpoints[0].peak,
+                 endpoints[1].peak);
 }
 #else
 namespace {

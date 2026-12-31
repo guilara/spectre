@@ -2,23 +2,19 @@
 # See LICENSE.txt for details.
 """Exercise the isolated nonmigrating writer and verify both cameras."""
 
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
+from ScreenTestLog import capture, workspace
 from Test_ScreenImage import BASE, check, run, verify
 
 
 def exercise(launcher, driver, reader, root, pes, mode):
-    log = subprocess.run(
+    log = capture(
         [launcher, "++local", f"+p{pes}", driver, root, mode],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        trace=True,
         timeout=30,
-        text=True,
     )
-    print(log.stdout, flush=True)
     check(log.returncode == 0 and f"TOPOLOGY {pes} 1 " in log.stdout)
     check(f"DRAIN {mode} " in log.stdout)
     if mode in ("single", "multi"):
@@ -67,7 +63,7 @@ def exercise(launcher, driver, reader, root, pes, mode):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as d:
+    with workspace() as d:
         for pes, mode in [
             (1, "ok"),
             (2, "ok"),
@@ -84,3 +80,4 @@ if __name__ == "__main__":
             (2, "publish"),
         ]:
             exercise(*sys.argv[1:], Path(d) / f"{pes}-{mode}", pes, mode)
+        print("Verified writer service across 13 cases")

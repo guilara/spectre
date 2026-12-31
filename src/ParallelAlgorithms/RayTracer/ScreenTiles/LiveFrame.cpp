@@ -51,6 +51,7 @@ FramePlan FramePlan::parse(const Config& c, const std::string& text) {
     hash = update(hash, b);
   require(hash >> 1 == c.frame);
   FramePlan result{};
+  result.snapshot.quiet = c.snapshot.quiet;
   result.budget = c.direct;
   auto& o = result.observer;
   std::istringstream in(text);
@@ -235,7 +236,9 @@ void FrameRanking::freeze(size_t generation) {
   for (auto n : received)
     require(n == 8 * plan.side * plan.side);
   require(mask.empty());
-  const auto stamp = []() {
+  const auto stamp = [this]() {
+    if (plan.snapshot.quiet)
+      return 0.;
     return std::chrono::duration<double>(
                std::chrono::steady_clock::now().time_since_epoch())
         .count();
@@ -272,7 +275,8 @@ void FrameRanking::freeze(size_t generation) {
   out.write(reinterpret_cast<const char*>(order.data()),
             static_cast<std::streamsize>(order.size() * sizeof(size_t)));
   out.close();
-  std::printf("LEGACY,%zu,%.12f,%.12f,%.12f,%.12f,%.12f\n", generation, start,
-              sorting, sorted, writing, stamp());
+  if (!plan.snapshot.quiet)
+    std::printf("LEGACY,%zu,%.12f,%.12f,%.12f,%.12f,%.12f\n", generation, start,
+                sorting, sorted, writing, stamp());
 }
 }  // namespace screen_tiles

@@ -2075,10 +2075,21 @@ Only `frame.h5` selects the winning attempt. Never choose by directory order.
 
 #### Plan retention and control logging
 
-For a quiet ordinary render add `Logging: Quiet` to `Output`. Keep
-`Diagnostics` absent or empty. The default `Comparison` preserves detailed
-launch and tile records, including REQUEST_SOLVE, COMMIT and IO. Quiet
-keeps validation, frame summaries, failure and publication messages.
+Omit `ScreenTiles.Output.Logging` for routine runs. The default `Quiet`
+keeps validation, frame summaries, publication paths, failures and drain
+messages. The independent `Diagnostics` option controls retention.
+
+For a trace study, set `Logging: Comparison` under `ScreenTiles.Output`
+on a dedicated copy before pinning it. Use the same setting on every
+control, interrupted and restarted leg. Comparison includes per-solve
+REQUEST_SOLVE, COMMIT and IO records and tile and transport traces.
+Keep the full log private and require all expected evidence.
+
+Legacy inputs put `Logging: Comparison` directly under `ScreenTiles`,
+beside `Mode` or `PhysicalFrame`. The legacy `Execution.Output` selects
+a storage format independently. Older binaries can default to verbose
+output and may reject the legacy logging key. Rebuild before using it.
+
 Logging affects execution only. Neither mode changes the physical
 decision, selection proof or Image 1.0 identity.
 
@@ -2090,7 +2101,6 @@ Output:
   Run: demo
   Camera: front
   Sequence: movie
-  Logging: Quiet
   Diagnostics:
     - Fields: [Beam, Refinement, Endpoints]
       Every: {Interval: 60, Offset: 0}

@@ -67,7 +67,7 @@ struct Snapshot {
   Operation operation = Operation::Validate;
   size_t batch = 1, planning_workers = 0, archive_token = 0;
   bool compact = false;
-  bool quiet = false;
+  bool quiet = true;
   template <typename Format>
   void comparison_log(Format&& format) const {
     if (!quiet)

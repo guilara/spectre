@@ -113,10 +113,11 @@ void ImageFlow::enqueue(Message message, size_t pe) {
     require(id != tile && e.request.producer != pe % 64);
   }
   entries_.emplace(tile, Entry{{ticket, 0, pe % 64, tile}, std::move(message)});
-  entries_.at(tile).queued =
-      std::chrono::duration<double>(
-          std::chrono::steady_clock::now().time_since_epoch())
-          .count();
+  if (!entries_.at(tile).message.config.snapshot.quiet)
+    entries_.at(tile).queued =
+        std::chrono::duration<double>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count();
   queue_.push_back(tile);
 }
 ImageFlow::Entry& ImageFlow::find(const writer::Request& request, State state) {

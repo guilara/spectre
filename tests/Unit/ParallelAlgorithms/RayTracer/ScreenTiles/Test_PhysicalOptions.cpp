@@ -45,7 +45,10 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.PhysicalOptions",
 )";
   auto parse = [](const std::string& text) {
     Options::Parser<tmpl::list<OptionTags::ScreenTiles>> p{"Test"};
-    p.parse(text);
+    // These fragments have no top-level suggested-value report.
+    Options::Context context{};
+    context.top_level = false;
+    p.parse(Options::Option{YAML::Load(text), context});
     return p.get<OptionTags::ScreenTiles>();
   };
   CHECK_THROWS_WITH(parse("ScreenTiles: {PhysicalFrame: {Trajectory: {}}}"),

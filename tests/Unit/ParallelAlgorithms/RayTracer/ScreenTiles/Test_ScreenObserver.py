@@ -2,13 +2,12 @@
 # See LICENSE.txt for details.
 """Verify the real reduction writer and time separate lock probes."""
 
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 import h5py
 import numpy as np
+from ScreenTestLog import capture, workspace
 from Test_ScreenImage import BASE, check, run, verify
 
 
@@ -18,15 +17,12 @@ def exercise(launcher, driver, reader, root):
         "---\n---\nResourceInfo:\n  AvoidGlobalProc0: false\nObservers:\n "
         " VolumeFileName: Vol\n  ReductionFileName: Red\n"
     )
-    log = subprocess.run(
+    log = capture(
         [launcher, "++local", "+p4", driver, "--input-file", deck],
         cwd=root,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
+        trace=True,
         timeout=45,
     )
-    print(log.stdout, flush=True)
     check(log.returncode == 0 and log.stdout.count("OBSERVER DONE ") == 1)
     sections = []
     rows = []
@@ -67,5 +63,6 @@ def exercise(launcher, driver, reader, root):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as d:
+    with workspace() as d:
         exercise(*sys.argv[1:], Path(d))
+        print("Verified observer ordering and 24 reduction rows")

@@ -239,7 +239,7 @@ std::string Centers::header(size_t tile) const {
 }
 
 void Centers::save(const TileState& state, size_t tile, size_t pe) const {
-  auto start = Clock::now();
+  auto start = config_.snapshot.quiet ? Clock::time_point{} : Clock::now();
   require(!restart_ && owners_.at(tile) == pe && state.live && !state.work &&
               state.next == Kind::Publish &&
               state.generation == config_.generation,
@@ -268,8 +268,10 @@ void Centers::save(const TileState& state, size_t tile, size_t pe) const {
   const auto hash = digest.finish();
   out.write(hash.data(), hash.size());
   out.close();
-  std::printf("CENTERS_SAVED,%zu,%zu,%zu,%zu,%.9f,%s\n", tile, pe, keys.size(),
-              fs::file_size(shard(tile)), elapsed(start), hash.c_str());
+  if (!config_.snapshot.quiet)
+    std::printf("CENTERS_SAVED,%zu,%zu,%zu,%zu,%.9f,%s\n", tile, pe,
+                keys.size(), fs::file_size(shard(tile)), elapsed(start),
+                hash.c_str());
 }
 
 std::string Centers::inspect(size_t tile, LiveFrame* target) const {
@@ -301,7 +303,7 @@ std::string Centers::inspect(size_t tile, LiveFrame* target) const {
 }
 
 void Centers::restore(TileState& state, size_t tile, size_t pe) const {
-  auto start = Clock::now();
+  auto start = config_.snapshot.quiet ? Clock::time_point{} : Clock::now();
   require(restart_ && owners_.at(tile) == pe && state.live && !state.work &&
               state.generation == config_.generation &&
               state.next == Kind::Centers && state.live->records.empty() &&
@@ -322,8 +324,9 @@ void Centers::restore(TileState& state, size_t tile, size_t pe) const {
   }
   require(installed.finish() == hash, "restored payload mismatch");
   state.next = Kind::Publish;
-  std::printf("CENTERS_RESTORED,%zu,%zu,%zu,%.9f,%s\n", tile, pe,
-              state.live->records.size(), elapsed(start), hash.c_str());
+  if (!config_.snapshot.quiet)
+    std::printf("CENTERS_RESTORED,%zu,%zu,%zu,%.9f,%s\n", tile, pe,
+                state.live->records.size(), elapsed(start), hash.c_str());
 }
 
 std::string Centers::manifest(std::vector<std::string>* hashes) const {

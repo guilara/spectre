@@ -1,6 +1,8 @@
 // Distributed under the MIT License.
 // See LICENSE.txt for details.
 
+#include "TestTrace.hpp"
+
 #include "Framework/TestingFramework.hpp"
 
 #include <algorithm>
@@ -280,19 +282,21 @@ class Lane {
       const auto& c = cells[i];
       if (c.state != State::Free) {
         ++live;
-        wire += bytes(slots[i].grant.header.count);
+        if (screen_tiles::test_trace())
+          wire += bytes(slots[i].grant.header.count);
       }
       callbacks += size_t(bool(c.sender)) + size_t(bool(c.service));
       queued += size_t(c.state == State::Queued);
     }
     require(credits->outstanding() == live && callbacks <= 4 && queued <= 2);
-    std::printf(
-        "QUEUE gen=%zu event=%s grants=%zu wire=%zu held=%zu queued=%zu "
-        "callbacks=%zu busy=%d covered=%zu complete=%d drained=%d\n",
-        generation, action, live, wire,
-        live * (sizeof(Cell) + sizeof(Credits::Slot)), queued, callbacks,
-        int(busy), size_t(std::count(seen.begin(), seen.end(), true)),
-        int(complete()), int(drained()));
+    if (screen_tiles::test_trace())
+      std::printf(
+          "QUEUE gen=%zu event=%s grants=%zu wire=%zu held=%zu queued=%zu "
+          "callbacks=%zu busy=%d covered=%zu complete=%d drained=%d\n",
+          generation, action, live, wire,
+          live * (sizeof(Cell) + sizeof(Credits::Slot)), queued, callbacks,
+          int(busy), size_t(std::count(seen.begin(), seen.end(), true)),
+          int(complete()), int(drained()));
   }
   std::array<Credits::Slot, 2> slots{};
   std::array<Cell, 2> cells{};
@@ -305,16 +309,18 @@ class Lane {
 std::array<Grant, 2> exercise(Lane& lane) {
   constexpr auto sender = Half::Sender;
   constexpr auto service = Half::Service;
-  std::printf(
-      "BUDGET lane=%zu cell=%zu slot=%zu packet=%zu full=%zu partial=%zu\n",
-      sizeof(Lane), sizeof(Cell), sizeof(Credits::Slot), sizeof(Packet),
-      bytes(3), bytes(1));
-  std::printf(
-      "CONTROL grant=%zu event=%zu credits=%zu sizer=%zu packer=%zu "
-      "reader=%zu\n",
-      sizeof(Grant), sizeof(std::optional<Grant>),
-      sizeof(std::optional<Credits>), sizeof(PUP::sizer), sizeof(PUP::toMem),
-      sizeof(PUP::fromMem));
+  if (screen_tiles::test_trace())
+    std::printf(
+        "BUDGET lane=%zu cell=%zu slot=%zu packet=%zu full=%zu partial=%zu\n",
+        sizeof(Lane), sizeof(Cell), sizeof(Credits::Slot), sizeof(Packet),
+        bytes(3), bytes(1));
+  if (screen_tiles::test_trace())
+    std::printf(
+        "CONTROL grant=%zu event=%zu credits=%zu sizer=%zu packer=%zu "
+        "reader=%zu\n",
+        sizeof(Grant), sizeof(std::optional<Grant>),
+        sizeof(std::optional<Credits>), sizeof(PUP::sizer), sizeof(PUP::toMem),
+        sizeof(PUP::fromMem));
   CHECK_THROWS_AS(Lane::create(sizeof(Lane) - 1), std::logic_error);
   // Even an invalid wire count must be rejected before reading the rows.
   Packet bad{};
@@ -747,9 +753,11 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.ImageOutput",
     lane.published();
     CHECK(lane.terminal());
     CHECK_FALSE(diagnostic_lane->reserve(6, 1));
-    std::printf(
-        "IMAGE_ALIAS ackFirst=%d independent=1 aliasAfterJoin=1 published=1\n",
-        int(ack_first));
+    if (screen_tiles::test_trace())
+      std::printf(
+          "IMAGE_ALIAS ackFirst=%d independent=1 aliasAfterJoin=1 "
+          "published=1\n",
+          int(ack_first));
     CHECK_FALSE(lane.reserve());
   }
   for (const auto& grant : held) {

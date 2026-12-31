@@ -1,6 +1,8 @@
 // Distributed under the MIT License.
 // See LICENSE.txt for details.
 
+#include "TestTrace.hpp"
+
 #include <algorithm>
 #include <array>
 #include <sys/resource.h>
@@ -193,7 +195,8 @@ class ImageDriver : public CBase_ImageDriver {
       case Event::Grant:
         ++grants_[l];
         if (waves_) {
-          CkPrintf("WAIT %.9f\n", response.waited);
+          if (screen_tiles::test_trace())
+            CkPrintf("WAIT %.9f\n", response.waited);
         }
         if (mode_ == "pressure" && grants_[l] == 1) {
           held_[l] = r;
@@ -265,15 +268,17 @@ class ImageDriver : public CBase_ImageDriver {
             response.concurrency > limits_.slots) {
           CkAbort("Admission overflow");
         }
-        CkPrintf("PEAK %lu %lu %lu %lu\n", wave_, l, response.concurrency,
-                 response.depth);
-        CkPrintf("LANE %llu %llu %llu %llu %.9f %.9f %.9f %.9f\n",
-                 static_cast<unsigned long long>(l),
-                 static_cast<unsigned long long>(response.count),
-                 static_cast<unsigned long long>(response.peak),
-                 static_cast<unsigned long long>(response.waits),
-                 response.writing, response.closing, response.publication,
-                 response.waited);
+        if (screen_tiles::test_trace())
+          CkPrintf("PEAK %lu %lu %lu %lu\n", wave_, l, response.concurrency,
+                   response.depth);
+        if (screen_tiles::test_trace())
+          CkPrintf("LANE %llu %llu %llu %llu %.9f %.9f %.9f %.9f\n",
+                   static_cast<unsigned long long>(l),
+                   static_cast<unsigned long long>(response.count),
+                   static_cast<unsigned long long>(response.peak),
+                   static_cast<unsigned long long>(response.waits),
+                   response.writing, response.closing, response.publication,
+                   response.waited);
         end(l);
         break;
       case Event::Failed:
@@ -284,7 +289,8 @@ class ImageDriver : public CBase_ImageDriver {
         if (waves_ && wave_ == 1 &&
             (t.generation == base + 1 || t.attempt == base + l + 9 ||
              t.attempt == base + l + 10)) {
-          CkPrintf("STALE %lu\n", l);
+          if (screen_tiles::test_trace())
+            CkPrintf("STALE %lu\n", l);
           break;
         }
         if ((waves_ && (l != 2 || wave_ != 0 || acks_[l] != totals_[l])) ||

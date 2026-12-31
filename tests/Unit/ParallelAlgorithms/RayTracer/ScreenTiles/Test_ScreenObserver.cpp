@@ -1,6 +1,8 @@
 // Distributed under the MIT License.
 // See LICENSE.txt for details.
 
+#include "TestTrace.hpp"
+
 #include <atomic>
 #include <chrono>
 #include <thread>
@@ -29,9 +31,9 @@ static double now() {
 std::atomic<bool> interrupt{false}, transferring{false};
 struct Section {
   bool screen;
-  double arrival = now();
+  double arrival = screen_tiles::test_trace() ? now() : 0.;
   std::unique_lock<Parallel::NodeLock> guard;
-  double entered = now();
+  double entered = screen_tiles::test_trace() ? now() : 0.;
   Section(Parallel::NodeLock& lock, bool is_screen = true)
       : screen(is_screen), guard(lock) {
     if (++inside != 1) {
@@ -50,9 +52,11 @@ struct Section {
   }
   ~Section() {
     --inside;
-    const double end = now();
+    const double end = screen_tiles::test_trace() ? now() : 0.;
     guard.unlock();
-    CkPrintf("SECTION %d %.9f %.9f %.9f\n", int(screen), arrival, entered, end);
+    if (screen_tiles::test_trace())
+      CkPrintf("SECTION %d %.9f %.9f %.9f\n", int(screen), arrival, entered,
+               end);
   }
 };
 struct Cancel {
@@ -67,7 +71,8 @@ struct Cancel {
       CkAbort("Missed cancellation window");
     }
     writer[0].cancel(t);
-    CkPrintf("CANCEL %.9f\n", now());
+    if (screen_tiles::test_trace())
+      CkPrintf("CANCEL %.9f\n", now());
   }
 };
 struct Rows {
@@ -81,13 +86,14 @@ struct Rows {
         Section probe(*local->template local_synchronous_action<Lookup>(),
                       false);
       }
-      const auto start = now();
+      const auto start = screen_tiles::test_trace() ? now() : 0.;
       local->template local_synchronous_action<
           observers::ThreadedActions::WriteReductionDataRow>(
           cache, std::string("/Probe"),
           std::vector<std::string>{"Time", "Value"},
           std::make_tuple(double(i), double(i * i)));
-      CkPrintf("ROW %d %.9f %.9f\n", i, start, now());
+      if (screen_tiles::test_trace())
+        CkPrintf("ROW %d %.9f %.9f\n", i, start, now());
     }
   }
 };
@@ -137,7 +143,8 @@ struct Driver {
         break;
       case Event::Ack:
         if (wave == 1) {
-          CkPrintf("ACK BEFORE CANCEL\n");
+          if (screen_tiles::test_trace())
+            CkPrintf("ACK BEFORE CANCEL\n");
           break;
         }
         if (++r.tile == plan.owners.size()) {

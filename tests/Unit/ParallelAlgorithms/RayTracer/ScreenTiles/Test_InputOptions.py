@@ -5,11 +5,11 @@
 
 import copy
 import sys
-import tempfile
 from pathlib import Path
 
 import h5py
 import yaml
+from ScreenTestLog import workspace
 from Test_ImageTransport import check, decode, fixture, launch, load
 
 
@@ -61,7 +61,6 @@ def exercise(launcher, exe, reader, directory, root):
             folder,
             valid,
         )
-        (folder / "result.log").write_text(log)
         check("REQUEST_SOLVE" not in log and "\nCOMMIT," not in log)
         return log
 
@@ -138,11 +137,15 @@ def exercise(launcher, exe, reader, directory, root):
         cfg = new["ScreenTiles"]
         camera = cfg["Camera"]
         ref, dest = root / name, root / ("new" + name)
-        comparison = run(ref, new)
+        verbose = copy.deepcopy(new)
+        verbose["ScreenTiles"]["Output"]["Logging"] = "Comparison"
+        comparison = run(ref, verbose)
         muted = copy.deepcopy(new)
         muted["ScreenTiles"]["Output"]["Logging"] = "Quiet"
         silent = root / ("quiet" + name)
         quiet = run(silent, muted)
+        log = run(dest, new, 2)
+        check("Logging=Quiet" in log)
         for tag in (
             "RUN",
             "RECEIPT",
@@ -153,7 +156,8 @@ def exercise(launcher, exe, reader, directory, root):
             "ACK",
             "TILE",
         ):
-            check(tag + "," in comparison and tag + "," not in quiet)
+            check(tag + "," in comparison)
+            check(all(tag + "," not in text for text in (quiet, log)))
 
         def summaries(text):
             return [
@@ -183,16 +187,8 @@ def exercise(launcher, exe, reader, directory, root):
             )
         for i, (a, b) in enumerate(zip(frames(ref), frames(silent))):
             compare(a, b, first + i)
-        for mode, text in (("Comparison", comparison), ("Quiet", quiet)):
-            print(
-                name,
-                mode,
-                len(text.splitlines()),
-                "lines",
-                len(text.encode()),
-                "bytes",
-            )
-        log = run(dest, new, 2)
+        check(summaries(log) == summaries(quiet))
+        print(name, "verified default, Quiet and Comparison")
         check(log.count("ScreenTiles input v2") == 1)
         for field in (
             "SYNTHETIC NO INTEGRATIONS",
@@ -272,5 +268,5 @@ def exercise(launcher, exe, reader, directory, root):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as directory:
+    with workspace() as directory:
         exercise(*sys.argv[1:], Path(directory))

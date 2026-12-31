@@ -17,6 +17,10 @@ void check_probe(bool launch) {
   using namespace screen_tiles;
   Config c{256, 128, 64, 1, 1, 1, 113, 0, 1, 0, 1073741824, 3, 0, 0};
   CHECK(c.validate(1) > 0);
+  CHECK(serialize_and_deserialize(c).snapshot.quiet);
+  auto comparison = c;
+  comparison.snapshot.quiet = false;
+  CHECK_FALSE(serialize_and_deserialize(comparison).snapshot.quiet);
   auto bad = c;
   bad.side = 8;
   CHECK_THROWS_AS(bad.validate(1), std::invalid_argument);

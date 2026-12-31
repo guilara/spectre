@@ -2,6 +2,8 @@
 // See LICENSE.txt for details.
 
 // Opt-in alternative main for PriorityDelivery.ci. Never register as CTest.
+#include "TestTrace.hpp"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -136,23 +138,26 @@ void event(const char* action, const Ticket& t) {
   auto& g = t.grant;
   auto& h = g.header;
   need(++c.events <= (c.cancel ? 128u : 18000u) && c.live <= 2);
-  std::printf(
-      "EV %u %d %u %s %u %u %zu %zu %lu %lu %lu %lu %lu %lu %lu %lu %u %zu\n",
-      c.events, pe(), ++c.seq[pe()], action, t.id, unsigned(t.step), t.length,
-      g.slot, h.version_phase, h.binding, h.generation, h.attempt, h.owner,
-      h.serial, h.count, h.checksum, c.live, c.live * charge);
+  ++c.seq[pe()];
+  if (screen_tiles::test_trace())
+    std::printf(
+        "EV %u %d %u %s %u %u %zu %zu %lu %lu %lu %lu %lu %lu %lu %lu %u %zu\n",
+        c.events, pe(), c.seq[pe()], action, t.id, unsigned(t.step), t.length,
+        g.slot, h.version_phase, h.binding, h.generation, h.attempt, h.owner,
+        h.serial, h.count, h.checksum, c.live, c.live * charge);
 }
 void state(const char* action, const Ticket& t) {
   need(pe() == 0);
   auto& a = *local.arena;
   event(action, t);
   need(a.live_bytes() <= 416);
-  std::printf("STATE %u %zu %zu %u %u\n", channel.events, a.live_bytes(),
+  if (screen_tiles::test_trace())
+    std::printf("STATE %u %zu %zu %u %u\n", channel.events, a.live_bytes(),
 #ifdef SPECTRE_TEST_DISCOVERY
-              a.covered(), DiscoveryTest::pending(a, 0),
-              DiscoveryTest::pending(a, 1));
+                a.covered(), DiscoveryTest::pending(a, 0),
+                DiscoveryTest::pending(a, 1));
 #else
-              a.covered(), a.pending(0), a.pending(1));
+                a.covered(), a.pending(0), a.pending(1));
 #endif
 }
 void confirm(const Ticket& t, R r, const char* name) {
@@ -168,7 +173,8 @@ Transfer* make(Step kind, Grant g = {}) {
       g, kind, ++c.serial,
       (kind == Step::Data || kind == Step::Ack) ? 64 + 48 * g.header.count : 0};
 #ifdef SPECTRE_TEST_DISCOVERY
-  std::printf("ALLOC %u %p\n", c.serial, static_cast<void*>(m));
+  if (screen_tiles::test_trace())
+    std::printf("ALLOC %u %p\n", c.serial, static_cast<void*>(m));
 #endif
   event("alloc", m->ticket);
   return m;
@@ -186,13 +192,15 @@ Ticket take(Transfer* m, int dest) {
   const auto t = m->ticket;
   need(t.id == channel.serial && int(t.id % 2) == dest && t.length <= 208);
 #ifdef SPECTRE_TEST_DISCOVERY
-  std::printf("ARRIVE %u %p\n", t.id, static_cast<void*>(m));
-  if (t.length) {
-    std::printf("WIRE %u ", t.id);
-    for (size_t i = 0; i < t.length; ++i)
-      std::printf("%02x", unsigned(m->bytes[i]));
-    std::printf("\n");
-  }
+  if (screen_tiles::test_trace())
+    std::printf("ARRIVE %u %p\n", t.id, static_cast<void*>(m));
+  if (screen_tiles::test_trace())
+    if (t.length) {
+      std::printf("WIRE %u ", t.id);
+      for (size_t i = 0; i < t.length; ++i)
+        std::printf("%02x", unsigned(m->bytes[i]));
+      std::printf("\n");
+    }
 #endif
   event("recv", t);
   return t;
@@ -205,7 +213,8 @@ void destroy(Transfer* m) {
        CmiSize(e) == extent);
 #endif
 #ifdef SPECTRE_TEST_DISCOVERY
-  std::printf("FINAL %u %p\n", t.id, static_cast<void*>(m));
+  if (screen_tiles::test_trace())
+    std::printf("FINAL %u %p\n", t.id, static_cast<void*>(m));
 #endif
   event("sole", t);
   delete m;
@@ -231,10 +240,12 @@ void inspect(const Ticket& t, std::span<const uint8_t> bytes) {
   for (size_t i = 0; i < h.count; ++i) {
     const auto* row = p + 64 + 48 * i;
     need(word(row) == frame && word(row + 8) < 2640);
-    char hex[97]{};
-    for (size_t j = 0; j < 48; ++j)
-      std::snprintf(hex + 2 * j, 3, "%02x", unsigned(row[j]));
-    std::printf("ROW %u %zu %s\n", t.id, i, hex);
+    if (screen_tiles::test_trace()) {
+      char hex[97]{};
+      for (size_t j = 0; j < 48; ++j)
+        std::snprintf(hex + 2 * j, 3, "%02x", unsigned(row[j]));
+      std::printf("ROW %u %zu %s\n", t.id, i, hex);
+    }
   }
 }
 Transfer* service(Transfer* m, const Ticket& t) {
@@ -325,8 +336,9 @@ void drain(const Ticket& t) {
   const auto& v = l.arena->visits();
   need(v.candidates == 39600 && v.positive == 19930 && v.census == 2640 &&
        v.local == 2640 && v.checked == 2312 && v.audit == 2640);
-  std::printf("AUDIT %zu %zu %zu %zu %zu %zu\n", v.candidates, v.positive,
-              v.census, v.local, v.checked, v.audit);
+  if (screen_tiles::test_trace())
+    std::printf("AUDIT %zu %zu %zu %zu %zu %zu\n", v.candidates, v.positive,
+                v.census, v.local, v.checked, v.audit);
 #endif
   l.arena->with_scratch(Phase::Direct,
                         [](auto scratch) { need(scratch.size() == 144); });
@@ -440,7 +452,8 @@ Transfer* returned_to_owner(Transfer* m, const Ticket& t) {
     need(a.live_bytes() == 416 && !a.produce(tiles));
 #ifdef SPECTRE_TEST_DISCOVERY
     need(cursor == a.cursor());
-    std::printf("REFUSED %lu %zu %zu\n", g.header.serial, cursor, a.cursor());
+    if (screen_tiles::test_trace())
+      std::printf("REFUSED %lu %zu %zu\n", g.header.serial, cursor, a.cursor());
 #endif
     state("denied", t);
   }
@@ -461,7 +474,9 @@ Transfer* returned_to_owner(Transfer* m, const Ticket& t) {
   for (size_t i = 0; i < tiles.size(); ++i) {
     const auto& o = a.owner(i);
     need(o.terminal && o.issued == o.expected);
-    std::printf("TERMINAL %zu %lu %lu %lu\n", i, o.expected, o.issued, o.last);
+    if (screen_tiles::test_trace())
+      std::printf("TERMINAL %zu %lu %lu %lu\n", i, o.expected, o.issued,
+                  o.last);
   }
 #endif
   blocked(t);
@@ -496,12 +511,13 @@ Transfer* start(bool cancel) {
 #endif
   local.arena = create(budget);
   const auto layout = c.layout();
-  for (size_t q = 0; q < 2640; ++q) {
-    auto id = layout.sample_owner(q);
-    std::printf("MEMBER %zu %zu %d\n", q, id, int(local.arena->eligible(q)));
-    if (tiles[id].live->selected(q))
-      std::printf("MASK %zu\n", q);
-  }
+  if (screen_tiles::test_trace())
+    for (size_t q = 0; q < 2640; ++q) {
+      auto id = layout.sample_owner(q);
+      std::printf("MEMBER %zu %zu %d\n", q, id, int(local.arena->eligible(q)));
+      if (tiles[id].live->selected(q))
+        std::printf("MASK %zu\n", q);
+    }
 #else
   std::array<uint8_t, 2640> plan{};
   auto layout = c.layout();
@@ -509,9 +525,10 @@ Transfer* start(bool cancel) {
     for (const auto& tap : layout.plane()->occurrences(p))
       if (tap.weight > 0)
         plan.at(tap.key) = 1 + layout.sample_owner(tap.key);
-  for (size_t q = 0; q < plan.size(); ++q)
-    if (tiles[layout.sample_owner(q)].live->selected(q))
-      std::printf("MASK %zu\n", q);
+  if (screen_tiles::test_trace())
+    for (size_t q = 0; q < plan.size(); ++q)
+      if (tiles[layout.sample_owner(q)].live->selected(q))
+        std::printf("MASK %zu\n", q);
   need(Arena::required(plan.size()) == budget);
   const auto envelope_limit = retention::multiply(2, 512);
   need(retention::add(sizeof(Arena), retention::add(envelope_limit, 3072)) ==
