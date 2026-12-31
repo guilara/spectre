@@ -56,6 +56,7 @@ Config config() {
   s.operation = Operation::Render;
   s.compact = s.quiet = true;
   s.image = ImageOptions{"images", "demo", "front", "preview", frame, 1};
+  s.image->rendering = screen_tiles::Rendering{15};
   s.retention = RetentionPlan::bind(*s.image, s.operation, decision, 0);
   require(f.trajectory() == 10688111060475544133ULL &&
           f.sampling() == 12197407845374659590ULL &&

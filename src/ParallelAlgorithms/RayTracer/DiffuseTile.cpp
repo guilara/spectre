@@ -389,13 +389,14 @@ void transpose_row(const Partition& l, size_t owner, size_t p,
     }
   }
 }
-std::optional<Colors> replacement(const Reply<Terminal>& row) {
+std::optional<Colors> replacement(const Reply<Terminal>& row,
+                                  DiffuseSignals signals) {
   require(row.status == Status::Completed);
   const auto& t = row.value;
   if (t.assessment == SourceAssessment::Crossing) {
     require(t.stop == PhotonStop::Source and
             std::abs(detail::length(t.sky) - 1.) < 1.e-9);
-    return diffuse_skies(t.sky);
+    return signals(t.sky);
   }
   if (t.assessment == SourceAssessment::ModelAbsent) {
     return Colors{};

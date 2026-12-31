@@ -42,7 +42,7 @@ struct Image {
   std::optional<double> proper_time;
   std::string clock_origin;
   std::vector<Channel> channels;
-  // Eight legacy channels require a descriptor reference and assessments.
+  // Diffuse images carry a descriptor reference and four assessments.
   std::string legacy;
   // LSB first, visible keys then exterior. Empty for none or unavailable.
   Id visible_keys{}, exterior_keys{};
@@ -65,13 +65,15 @@ struct Receipt {
   Id node{}, tiles{}, pixels{}, checksum{};
   bool operator==(const Receipt&) const = default;
 };
+/// Validate channel groups and identify the equivalent flat Image 1.x minor.
+Id flat_minor_version(const Image& image);
 void validate(const Plan& plan);
 Rectangle rectangle(const Plan& plan, Id tile);
 void validate(const Image& image, const Tile& data, Id pixels);
 double strict_mean(double preview, double unknown);
 double flux(double omega, double preview, double unknown);
 
-/// Resolve an Image 1.0 destination below the configured output directory.
+/// Resolve an image destination below the configured output directory.
 std::filesystem::path manifest_path(const std::filesystem::path& root,
                                     const Image& image);
 /// Check both layouts before starting work. Exclusive creation still arbitrates

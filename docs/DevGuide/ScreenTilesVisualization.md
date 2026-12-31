@@ -15,7 +15,7 @@ spectre render-image images/front/frame-000000/frame.h5 --output image.png
 Use a new PNG name each time. The immediate frame directory also works.
 Old hexadecimal paths work in place. Keep the published directory and its
 attempts together and immutable. The command opens that one manifest and
-does no discovery. A pending link, a raw pack and a checkpoint are invalid
+skips directory searches. Pending links, raw packs and checkpoints are invalid
 inputs. Use real paths without symlinks and an existing output directory
 on a filesystem supporting hard links. The command checks a private PNG
 before linking it into place, and refuses to replace any file.
@@ -29,7 +29,7 @@ make the matching `TestScreenImage` executable available on `PATH` as well.
 Python uses Click, NumPy, h5py and Pillow. No display server is needed.
 
 The command runs `TestScreenImage verify` on the manifest. This calls the
-full native Image 1.0 reader, checking identity, ownership, geometry,
+full native Image 2.0 and 1.x reader, checking identity, ownership, geometry,
 storage, checksums and scientific values in all winning packs. A failure
 stops export. A second read converts one tile at a time to display bytes.
 Budget memory for the native resolution byte raster and PNG encoding.
@@ -48,7 +48,23 @@ spectre render-image "$frame" --channel direction --strict --output strict.png
 spectre render-image "$frame" --channel unknown --output unknown.png
 ~~~
 
-Both directory layouts use the same diffuse Image 1.0 schema. The eight
+Use the manifest to list only verified available channels. For a frame
+with both checkerboards selected, compare at the same display exposure.
+
+~~~sh
+spectre render-image "$frame" --list-channels
+spectre render-image "$frame" --channel BlackWhiteCheckerboard -o mono.png
+spectre render-image "$frame" --channel ColoredCheckerboard -o colored.png
+spectre render-image "$frame" --channel colored --exposure 1 -o brighter.png
+~~~
+
+The command accepts the YAML names and short aliases. Image 2.0 stores
+only the requested complete signals. The alias `colored` selects the
+linear coloredR/G/B paint swatches. A missing signal, including an
+omitted default direction, gives an error listing the available signals.
+The frame and integration results stay unchanged across exports.
+
+Both directory layouts support the original diffuse Image 1.0. Its eight
 linear `Means` components in model units are white, dirR/G/B, checker and
 bandR/G/B. The default `direction` shows the filtered RGB sky whose sample
 colours are 0.5 plus 0.4 times the source direction components. The other
@@ -56,6 +72,58 @@ views show a uniform white source, a one-degree checkerboard and synthetic
 coloured bands. These are analytic tests. The frame contains no Gaia list
 or calibrated stellar photometry. Generic one- and three-component images
 are outside this command's scope.
+
+### Discover and export the stored backgrounds
+
+From a fresh directory, put the configured build's bin on PATH and set
+`frame` to an absolute, immutable published manifest. These commands list
+only the backgrounds in the frame, then the same signals and the shared
+diagnostics. Neither listing writes an image. Omitting the manifest
+prints the supported names instead.
+
+~~~sh
+export PATH="$B/bin:$PATH"
+frame="$run/images/front/frame-000000/frame.h5"
+spectre render-image "$frame" --list-backgrounds
+spectre render-image "$frame" --list-channels
+~~~
+
+Export every stored signal to a distinct file using the public names.
+
+~~~sh
+names=$(spectre render-image "$frame" --list-backgrounds) || exit 1
+for name in $names; do
+  spectre render-image "$frame" --channel "$name" -o "$name.png" || exit 1
+done
+~~~
+
+For a colored checkerboard observation, change the exposure by one stop
+and apply the asinh curve, inspect unknown weight, or export a strict
+copy. No export requires ScreenTiles to run again.
+
+~~~sh
+spectre render-image "$frame" --channel ColoredCheckerboard \
+  --exposure 1 --tone-map asinh -o lifted.png
+spectre render-image "$frame" --channel unknown -o unknown.png
+spectre render-image "$frame" --channel colored --strict -o strict.png
+~~~
+
+For a historical Image 1.0 publication, set `legacy` to the directory
+containing the winning frame.h5. Both long hexadecimal paths and short
+camera paths work directly.
+
+~~~sh
+spectre render-image "$legacy/frame.h5" --list-backgrounds
+spectre render-image "$legacy/frame.h5" --channel direction -o archived.png
+~~~
+
+Image 2.0 uses the Background and Component fields of the verified
+`Channels/Descriptors` table. The native reader binds every row to the
+corresponding Means column. It verifies the whole frame and all packs
+before listing or displaying signals. Flat Image 1.0 and 1.1 frames use
+their original labels. See the Image 2.0 manifest section in RayTracer.md
+for the field mapping, checksum order and an h5py inspection example.
+A future XYZ signal needs verified units and a display conversion.
 
 Preview retains the full geometric denominator. Unknown support contributes
 zero numerator. The stored means already include that weighting. Do not

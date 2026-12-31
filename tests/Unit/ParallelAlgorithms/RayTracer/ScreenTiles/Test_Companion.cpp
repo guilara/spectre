@@ -258,8 +258,10 @@ Proof verify_image(const Fixture& f, const Path& root) {
            f.expected[q]);
   File file(root / "frame.h5", false);
   Word manifest = 0;
-  Data(file.handle.get(), "ManifestChecksum", 1, false, H5T_STD_U64LE)
-      .transfer(false, 0, 1, &manifest, H5T_NATIVE_UINT64);
+  Handle attr(H5Aopen_by_name(file.handle.get(), "Provenance",
+                              "ManifestChecksum", H5P_DEFAULT, H5P_DEFAULT),
+              H5Aclose);
+  ensure(H5Aread(attr.get(), H5T_NATIVE_UINT64, &manifest) >= 0);
   return {stable(actual), digest, manifest};
 }
 
@@ -884,6 +886,7 @@ Config configuration(size_t event, size_t k, size_t width = 18,
   s.compact = true;
   s.quiet = true;
   s.image.emplace();
+  s.image->rendering = screen_tiles::Rendering{15};
   s.image->run = "injected-v2";
   s.image->camera = "margin";
   s.image->sequence = "owners";
@@ -1041,8 +1044,10 @@ Proof verify_image(const Observation& f, const Path& root) {
   ensure(identity == codec::identity(wanted_plan));
   Word manifest{};
   File file(root / "frame.h5", false);
-  Data(file.handle.get(), "ManifestChecksum", 1, false, H5T_STD_U64LE)
-      .transfer(false, 0, 1, &manifest, H5T_NATIVE_UINT64);
+  Handle attr(H5Aopen_by_name(file.handle.get(), "Provenance",
+                              "ManifestChecksum", H5P_DEFAULT, H5P_DEFAULT),
+              H5Aclose);
+  ensure(H5Aread(attr.get(), H5T_NATIVE_UINT64, &manifest) >= 0);
   return {identity, pixels.value, manifest};
 }
 
@@ -1753,6 +1758,7 @@ Config clip_config() {
   s.operation = Operation::Render;
   s.compact = s.quiet = true;
   s.image = ImageOptions{"images", "demo", "front", "preview", frame, 1};
+  s.image->rendering = screen_tiles::Rendering{15};
   s.retention = RetentionPlan::bind(*s.image, s.operation, c.frame, 0);
   return c;
 }

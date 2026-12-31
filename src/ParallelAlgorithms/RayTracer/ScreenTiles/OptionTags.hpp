@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <algorithm>
+
 #include <cstddef>
 
 #include <string>
@@ -23,7 +25,8 @@ void validate_sequence(const PhysicalFrame& frame,
 struct ScreenTiles {
   using type = Config;
   static constexpr Options::String help{
-      "Task: Render or Validate, or Diagnostic: Synthetic. Supply "
+      "Task: Render or Validate requires Rendering.Backgrounds, e.g. "
+      "[UniformWhite]. Diagnostic: Synthetic uses its fixed fixture. Supply "
       "Background.KerrSchild, Camera (Projection, Resolution and Observer "
       "or Trajectory), Refinement.SharedSamples, Integration and Output. "
       "Parallelization is optional. MaxRecordsPerMessage limits a packet. "
@@ -145,6 +148,33 @@ struct create_from_yaml<screen_tiles::Config> {
       node.remove("Logging");
     }
     if (node.IsMap() && node["PhysicalFrame"].IsDefined()) {
+      // Legacy comparison dumps have a fixed eight-component layout.
+      const auto legacy = node["PhysicalFrame"];
+      if (legacy.IsMap() && legacy["Execution"].IsDefined() &&
+          legacy["Execution"].IsMap() &&
+          legacy["Execution"]["Action"].IsDefined() &&
+          (legacy["Execution"]["Action"].Scalar() == "Render" ||
+           legacy["Execution"]["Action"].Scalar() == "Validate")) {
+        const auto block = node["Rendering"];
+        const auto example =
+            "Legacy physical tasks require ScreenTiles.Rendering.Backgrounds: "
+            "[UniformWhite, CelestialDirection, BlackWhiteCheckerboard, "
+            "AnalyticGalacticPlane]. Use Task: Render for subsets.";
+        if (!block.IsDefined() || !block.IsMap() || block.size() != 1 ||
+            !block["Backgrounds"].IsDefined() ||
+            !block["Backgrounds"].IsSequence())
+          PARSE_ERROR(option.context(), example);
+        const auto names = block["Backgrounds"];
+        if (names.size() != 4)
+          PARSE_ERROR(option.context(), example);
+        for (const auto& bg : backgrounds)
+          if (historical.contains(bg.sky) &&
+              std::count_if(names.begin(), names.end(), [&](const auto& entry) {
+                return entry.IsScalar() && entry.Scalar() == bg.name;
+              }) != 1)
+            PARSE_ERROR(option.context(), example);
+        node.remove("Rendering");
+      }
       if (node.size() != 1)
         PARSE_ERROR(option.context(), "PhysicalFrame excludes legacy settings");
       auto config = screen_tiles::OptionTags::parse_physical(

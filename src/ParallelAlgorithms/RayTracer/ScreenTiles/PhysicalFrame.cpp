@@ -102,6 +102,8 @@ void ImageOptions::pup(PUP::er& p) {
   } else
     proper_time.reset();
   p | clock_origin;
+  p | rendering.mask;
+  rendering.validate();
 }
 RetentionPlan RetentionPlan::bind(const ImageOptions& image,
                                   Operation operation, uint64_t decision,
@@ -125,6 +127,7 @@ RetentionPlan RetentionPlan::bind(const ImageOptions& image,
   if (image.proper_time)
     h = combine(h, std::bit_cast<uint64_t>(*image.proper_time));
   h = combine(h, operation == Operation::Synthetic);
+  h = combine(h, image.rendering.mask);
   plan.binding_ = combine(combine(h, image.frame), decision);
   return plan;
 }
@@ -139,6 +142,8 @@ void RetentionPlan::pup(PUP::er& p) {
 }
 
 void Snapshot::check_retention(uint64_t decision) const {
+  if (image)
+    image->rendering.validate();
   if (image ? !frame ||
                   retention != RetentionPlan::bind(*image, operation, decision,
                                                    retention.mask())

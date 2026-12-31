@@ -6,6 +6,7 @@
 import hashlib
 import math
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +17,7 @@ import numpy as np
 from click.testing import CliRunner
 from PIL import Image
 
+import spectre
 from spectre.Visualization.RenderImage import render_image_command
 
 FRAME = 2**53 + 17
@@ -35,7 +37,16 @@ def write(path, fields):
             file[name] = values
 
 
-def fixture(root, legacy=False, bad=None, frame=FRAME):
+BACKGROUNDS = [
+    "UniformWhite",
+    "CelestialDirection",
+    "BlackWhiteCheckerboard",
+    "AnalyticGalacticPlane",
+    "ColoredCheckerboard",
+]
+
+
+def fixture(root, legacy=False, bad=None, frame=FRAME, mask=15, reverse=False):
     if legacy:
         root /= (
             Path("run-61/camera-62/sequence-63")
@@ -57,7 +68,7 @@ def fixture(root, legacy=False, bad=None, frame=FRAME):
     for key, value in zip(
         "ImageMajor ImageMinor Width Height Frame Generation Attempt TileSide"
         " Nodes".split(),
-        [1, 0, 5, 3, frame, 4, 7, 2, 3],
+        [1, int(mask != 15), 5, 3, frame, 4, 7, 2, 3],
     ):
         number(key, value)
     fields["CoordinateTime"] = np.array([1.0], "<f8")
@@ -83,15 +94,28 @@ def fixture(root, legacy=False, bad=None, frame=FRAME):
         ],
     ):
         label(key, value)
-    number("Channels", 8)
-    for i, name in enumerate(
-        "white dirR dirG dirB checker bandR bandG bandB".split()
-    ):
+    labels = (
+        "white dirR dirG dirB checker bandR bandG bandB coloredR coloredG"
+        " coloredB".split()
+    )
+    indices = [
+        i
+        for i, bit in enumerate([1, 2, 2, 2, 4, 8, 8, 8, 16, 16, 16])
+        if mask & bit
+    ]
+    if reverse:
+        indices.reverse()
+    number("Channels", len(indices))
+    for i, index in enumerate(indices):
+        name = labels[index]
         for key, value in zip(
             ("Name", "Unit", "Space", "Role"),
             (name, "model", "linear", "component"),
         ):
             label(f"{key}{i}", value)
+    if mask != 15:
+        public = [name for j, name in enumerate(BACKGROUNDS) if mask & (1 << j)]
+        label("Backgrounds", ",".join(public))
     owners = [1, 0, 1, 0, 1, 0]
     number("VisibleKeys", 0)
     number("ExteriorKeys", 0)
@@ -121,8 +145,12 @@ def fixture(root, legacy=False, bad=None, frame=FRAME):
                     j * 0 + 2.0,
                     j * 0 + 1.0,
                     j * 0 - 1.0,
+                    j * 0 + 0.25,
+                    j * 0 + 0.5,
+                    j * 0 + 0.75,
                 )
             )
+            means = means[:, indices]
             if bad == "nan" and tile == 5:
                 means[0, 0] = np.nan
             absent = (j == 0) * 0.5
@@ -189,6 +217,103 @@ class TestRenderImage(unittest.TestCase):
             data = np.array(image)
         self.output.unlink()
         return data
+
+    def test_grouped(self):
+        exe = Path(spectre.__file__).resolve().parents[2] / "TestScreenImage"
+        for mask in range(1, 32):
+            source = fixture(
+                self.root / f"flat-{mask}", mask=mask, reverse=mask != 15
+            )
+            dest = self.root / f"grouped-{mask}"
+            subprocess.run(
+                [exe, "republish", source, dest],
+                check=True,
+                capture_output=True,
+            )
+            path = dest / "frame.h5"
+            listing = self.runner.invoke(
+                render_image_command, [str(path), "--list-backgrounds"]
+            )
+            names = [
+                name for i, name in enumerate(BACKGROUNDS) if mask & (1 << i)
+            ]
+            self.assertEqual(listing.output.splitlines(), names)
+            for name in [*names, "unknown"]:
+                args = ["--channel", name]
+                if name != "unknown":
+                    args.append("--strict")
+                np.testing.assert_array_equal(
+                    self.pixels(*args, path=source),
+                    self.pixels(*args, path=path),
+                )
+        with h5py.File(path, "r+") as f:
+            rows = f["Channels/Descriptors"][:]
+            rows["Background"][0] = b"UniformWhite"
+            f["Channels/Descriptors"][:] = rows
+        self.reject(path)
+
+    def test_subsets(self):
+        channels = BACKGROUNDS
+        full = fixture(self.root / "full", mask=31)
+        reference = [
+            self.pixels("--channel", name, "--strict", path=full)
+            for name in channels
+        ]
+        for selection in (16, 20, 31):
+            reordered = fixture(
+                self.root / f"reverse-{selection}", mask=selection, reverse=True
+            )
+            for i, name in enumerate(channels):
+                if selection & (1 << i):
+                    np.testing.assert_array_equal(
+                        self.pixels(
+                            "--channel", name, "--strict", path=reordered
+                        ),
+                        reference[i],
+                    )
+        for mask in range(1, 32):
+            path = fixture(self.root / str(mask), mask=mask)
+            listing = self.runner.invoke(
+                render_image_command, [str(path), "--list-channels"]
+            )
+            self.assertEqual(listing.exit_code, 0, listing.output)
+            self.assertIn("unknown", listing.output)
+            public = self.runner.invoke(
+                render_image_command, [str(path), "--list-backgrounds"]
+            )
+            self.assertEqual(public.exit_code, 0, public.output)
+            self.assertEqual(
+                public.output.splitlines(),
+                [name for i, name in enumerate(channels) if mask & (1 << i)],
+            )
+            self.assertFalse(self.output.exists())
+            for i, name in enumerate(channels):
+                self.assertEqual(name in listing.output, bool(mask & (1 << i)))
+                if mask & (1 << i):
+                    np.testing.assert_array_equal(
+                        self.pixels("--channel", name, "--strict", path=path),
+                        reference[i],
+                    )
+            if mask == 16:
+                result = self.invoke(path, "--channel", "checker")
+                self.assertNotEqual(result.exit_code, 0)
+                self.assertIn("ColoredCheckerboard", result.output)
+                self.assertFalse(self.output.exists())
+        for key, value in (
+            ("Channels", 12),
+            ("ImageMinor", 0),
+            ("Name1", b"white"),
+            ("Backgrounds", b"UniformWhite"),
+        ):
+            with h5py.File(path, "r+") as f:
+                old = f[key][0]
+                f[key][0] = value
+            self.reject(path)
+            with h5py.File(path, "r+") as f:
+                f[key][0] = old
+        with h5py.File(path.parent / "attempt-7" / "pack-0.h5", "r+") as f:
+            f["Means"][0] = 42.0
+        self.reject(path)
 
     def test_layout(self):
         legacy = fixture(self.root, True)

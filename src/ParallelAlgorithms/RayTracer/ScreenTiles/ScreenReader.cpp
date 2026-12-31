@@ -140,7 +140,7 @@ fs::path find_manifest(const fs::path& root, const Image& a) {
 namespace detail {
 Receipt scan(const std::filesystem::path& root, Plan& p, Id node,
              const Visitor& visit, std::optional<Rectangle> crop,
-             Integrity integrity) {
+             Integrity integrity, std::optional<Id> digest) {
   auto expected = index(p, node);
   if (expected.rows.empty()) {
     return {node, 0, 0, 0};
@@ -149,7 +149,7 @@ Receipt scan(const std::filesystem::path& root, Plan& p, Id node,
   check(!fs::is_symlink(path.parent_path()) && !fs::is_symlink(path));
   File file(path, false);
   auto actual = expected;
-  const auto result = seal(file, p, node, actual);
+  const auto result = seal(file, p, node, actual, digest);
   H5G_info_t info{};
   check(H5Gget_info(file.handle.get(), &info) >= 0 &&
         info.nlinks == (p.image.legacy.empty() ? 7U : 8U));
@@ -190,7 +190,7 @@ void verify(const std::filesystem::path& root,
             std::optional<Rectangle> crop, Integrity integrity) {
   File file(path, false);
   std::vector<Receipt> receipts;
-  manifest(file, p, receipts);
+  const auto digest = manifest(file, p, receipts);
   file.handle.close();
   if (crop) {
     check(crop->x < p.image.width && crop->y < p.image.height &&
@@ -199,7 +199,7 @@ void verify(const std::filesystem::path& root,
     crop->height = std::min(crop->height, p.image.height - crop->y);
   }
   for (Id i = 0; i < p.nodes; ++i) {
-    check(scan(root, p, i, visit, crop, integrity) == receipts[i]);
+    check(scan(root, p, i, visit, crop, integrity, digest) == receipts[i]);
   }
 }
 }  // namespace detail

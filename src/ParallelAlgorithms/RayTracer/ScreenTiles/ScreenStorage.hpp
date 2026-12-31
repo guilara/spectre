@@ -50,11 +50,13 @@ Id identity(Plan& plan, File* file = nullptr);
 void columns(File& file, const Plan& plan, const Row& row, Id total,
              const Tile& data, Tile* output);
 Id checksum(const Tile& tile);
-Receipt seal(File& file, Plan& plan, Id node, Index& entries);
+Receipt seal(File& file, Plan& plan, Id node, Index& entries,
+             std::optional<Id> digest = {});
 Receipt scan(const std::filesystem::path& root, Plan& plan, Id node,
              const Visitor& visit = {}, std::optional<Rectangle> crop = {},
-             Integrity integrity = Integrity::Full);
-void manifest(File& file, Plan& plan, std::vector<Receipt>& receipts);
+             Integrity integrity = Integrity::Full,
+             std::optional<Id> digest = {});
+Id manifest(File& file, Plan& plan, std::vector<Receipt>& receipts);
 void verify(const std::filesystem::path& root,
             const std::filesystem::path& path, Plan& plan,
             const Visitor& visit = {}, std::optional<Rectangle> crop = {},

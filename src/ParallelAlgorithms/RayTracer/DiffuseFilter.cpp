@@ -126,27 +126,35 @@ DirectionBlock DirectionBlock::unpack(const DirectionId& expected, size_t first,
   b.validate();
   return b;
 }
-Colors diffuse_skies(Vector n) {
+Colors diffuse_skies(Vector n) { return DiffuseSignals{}(n); }
+Colors DiffuseSignals::operator()(Vector n) const {
   const auto [x, y, z] = n;
   constexpr double phase = .8967647579746446;
   constexpr double degree = std::numbers::pi / 180;
-  const double c = .5 + .5 * std::sin(7 * x + 4 * y - 5 * z + phase +
-                                      1.5 * std::sin(13 * y + 7 * z));
-  const double a =
-      std::sin(2500 * z + 1650 * x + 33 * std::sin(29 * x - 16 * y) + phase);
-  const double f = std::exp(-14 * a * a);
-  const double p =
-      .5 + .5 * std::sin(840 * y - 550 * x + 25 * std::cos(22 * z + 9 * y));
-  const double cells = std::floor(std::atan2(y, x) / degree) +
-                       std::floor(std::atan2(z, std::hypot(x, y)) / degree);
-  return {1.,
-          .5 + .4 * x,
-          .5 + .4 * y,
-          .5 + .4 * z,
-          std::fmod(cells, 2.) == 0. ? 1. : 0.,
-          .025 + .61 * c * c + .33 * f,
-          .045 + .37 * p + .45 * f * c,
-          .12 + .48 * (1 - c) + .30 * f + .085 * p};
+  Colors result{1.};
+  if (direction) {
+    result[1] = .5 + .4 * x;
+    result[2] = .5 + .4 * y;
+    result[3] = .5 + .4 * z;
+  }
+  if (checker) {
+    const double cells = std::floor(std::atan2(y, x) / degree) +
+                         std::floor(std::atan2(z, std::hypot(x, y)) / degree);
+    result[4] = std::fmod(cells, 2.) == 0. ? 1. : 0.;
+  }
+  if (band) {
+    const double c = .5 + .5 * std::sin(7 * x + 4 * y - 5 * z + phase +
+                                        1.5 * std::sin(13 * y + 7 * z));
+    const double a =
+        std::sin(2500 * z + 1650 * x + 33 * std::sin(29 * x - 16 * y) + phase);
+    const double f = std::exp(-14 * a * a);
+    const double p =
+        .5 + .5 * std::sin(840 * y - 550 * x + 25 * std::cos(22 * z + 9 * y));
+    result[5] = .025 + .61 * c * c + .33 * f;
+    result[6] = .045 + .37 * p + .45 * f * c;
+    result[7] = .12 + .48 * (1 - c) + .30 * f + .085 * p;
+  }
+  return result;
 }
 double gaussian_weight(double dx, double dy) {
   const double r2 = dx * dx + dy * dy;

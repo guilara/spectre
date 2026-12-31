@@ -57,7 +57,7 @@ void open(const Config& c, std::vector<uint8_t> choices,
   }
   const auto& settings = c.snapshot.image.value();
   auto plan = image_plan(c, std::move(choices));
-  const auto bytes = settings.slots * 131072;
+  const auto bytes = settings.slots * settings.rendering.slot_bytes();
   image::check_destination(settings.directory, plan.image, plan.attempt);
   const auto path = image::manifest_path(settings.directory, plan.image)
                         .parent_path()

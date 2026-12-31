@@ -7,6 +7,7 @@
 #include "Framework/TestingFramework.hpp"
 #include "Parallel/Phase.hpp"
 #include "Parallel/PhaseDependentActionList.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/Rendering.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/WriterProtocol.hpp"
 #include "Utilities/Gsl.hpp"
 #include "Utilities/TMPL.hpp"
@@ -57,6 +58,24 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.ScreenWriter.Protocol",
                   "[Unit][Parallel]") {
   using namespace screen_tiles::writer;
   const auto p = fixture(32, 1, 1);
+  for (uint8_t bits = 1; bits < 32; ++bits) {
+    auto plan = p;
+    auto& a = plan.image;
+    a.channels.clear();
+    a.legacy = "Diffuse";
+    const screen_tiles::Rendering selection{bits};
+    selection.components([&](size_t, const char* name) {
+      a.channels.push_back({name, "model", "linear", "component"});
+    });
+    const auto bytes = (50 + 8 * selection.count()) * 1024;
+    Limits limits{};
+    limits.bytes = selection.slot_bytes();
+    CHECK_NOTHROW(Ledger(plan, 0, 1, bytes, limits));
+    CHECK_THROWS_AS(Ledger(plan, 0, 1, bytes - 1, limits),
+                    std::invalid_argument);
+    a.channels.push_back(a.channels.front());
+    CHECK_THROWS_AS(screen_tiles::image::validate(plan), std::invalid_argument);
+  }
   const Ticket t{0, p.generation, 1}, bad{1, p.generation, 1};
   Request r{t, 1, 0, 5}, other{t, 1, 1, 0};
   CHECK_THROWS_AS(Ledger(p, 0, 1, 0), std::invalid_argument);

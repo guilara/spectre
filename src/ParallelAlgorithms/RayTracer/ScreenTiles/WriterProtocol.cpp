@@ -16,7 +16,7 @@ void require(bool ok) {
 void Limits::validate() const {
   require(lanes >= 1 && lanes <= 8 && producers >= 1 && producers <= 64 &&
           slots >= 1 && slots <= producers && pending <= producers &&
-          bytes > 0 && bytes <= 131072 * slots);
+          bytes > 0 && bytes <= 138 * 1024 * slots);
 }
 Ledger::Ledger(const image::Plan& p, Id lane, Id node, Id bytes, Limits limits)
     : ticket_{lane, p.generation, p.attempt}, node_(node), limits_(limits) {

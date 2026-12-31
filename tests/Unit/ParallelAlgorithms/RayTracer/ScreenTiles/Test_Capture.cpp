@@ -1071,6 +1071,7 @@ void bounds() {
   Snapshot snapshot{};
   snapshot.frame = std::make_shared<PhysicalFrame>(f);
   snapshot.image.emplace();
+  snapshot.image->rendering = screen_tiles::Rendering{15};
   snapshot.batch = 16;
   const auto budget = DirectBudget::parse("CountV1 Fraction 1 10");
   for (size_t writers : {1UL, 64UL})

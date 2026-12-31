@@ -37,9 +37,26 @@ def verify(
     generation=BASE + 1,
     sequence=b"pair",
 ):
-    with h5py.File(root / "frame.h5") as f:
+    with h5py.File(root / "frame.h5") as file:
+        check(
+            set(file)
+            == set(
+                "Image Camera Physics Sampling Channels Storage Provenance"
+                .split()
+            )
+        )
+        f = {}
+        for group in file.values():
+            for key in group.attrs:
+                f[key] = np.array(
+                    [group.attrs[key]], dtype=group.attrs.get_id(key).dtype
+                )
+            for key, data in group.items():
+                f[key] = data[:]
+        f["Camera"] = f.pop("Name")
+        f["Channels"] = f.pop("Count")
         for key, value in {
-            "ImageMajor": 1,
+            "ImageMajor": 2,
             "ImageMinor": 0,
             "Width": 65,
             "Height": 33,
@@ -69,13 +86,16 @@ def verify(
             "OmegaUnit": b"sr",
         }.items():
             check(f[key][0] == value)
-        for i in range(channels):
-            check(f[f"Name{i}"][0] == f"m{i}".encode())
-            check(
-                f[f"Unit{i}"][0] == b"model"
-                and f[f"Role{i}"][0] == b"component"
-            )
-            check(f[f"Space{i}"][0] == b"linear")
+        rows = f["Descriptors"]
+        check(
+            rows.dtype.names
+            == ("Name", "Background", "Component", "Role", "Space", "Unit")
+        )
+        check(len(rows) == channels)
+        for i, row in enumerate(rows):
+            check(row["Name"] == row["Component"] == f"m{i}".encode())
+            check(row["Background"] == b"" and row["Unit"] == b"model")
+            check(row["Role"] == b"component" and row["Space"] == b"linear")
         check(f["CoordinateTime"][0] == 5.0)
         if channels == 1:
             check(f["ProperTime"][0] == 3.0 and f["ClockOrigin"][0] == b"start")
@@ -104,10 +124,7 @@ def verify(
             " Projection Model Selection LengthUnit ClockOrigin Legacy"
             " OmegaUnit Channels".split()
         )
-        for i in range(channels):
-            keys.extend(
-                f"{key}{i}" for key in ("Name", "Unit", "Space", "Role")
-            )
+        keys.append("Descriptors")
         keys.extend("VisibleKeys ExteriorKeys Choices Tiles Owners".split())
         identity = fnv(f[key][:] for key in keys)
         check(
@@ -214,7 +231,8 @@ def test(exe, root):
         verify(root / name, side, n, attempt)
     with h5py.File(root / "legacy" / "frame.h5") as file:
         check(
-            "Choices" not in file and file["Legacy"][0] == b"grouped-v2:example"
+            "Choices" not in file["Sampling"]
+            and file["Provenance"].attrs["Legacy"] == b"grouped-v2:example"
         )
     race = root / "race"
     run(exe, "read", root / "not-published", 2)
@@ -231,7 +249,7 @@ def test(exe, root):
     check(sorted(p.wait() for p in children) == [0, 2])
     run(exe, "read", race)
     with h5py.File(race / "frame.h5") as f:
-        winner = int(f["Attempt"][0])
+        winner = int(f["Storage"].attrs["Attempt"])
     check(winner in (1, 2))
     verify(race, 7, 1, winner)
     for case in [
@@ -246,6 +264,13 @@ def test(exe, root):
         "reseal",
         "extra",
         "invalid",
+        "group",
+        "attribute",
+        "version",
+        "descriptor",
+        "count",
+        "table",
+        "checksum",
         "stale",
         "lost",
         "visible",
@@ -261,6 +286,32 @@ def test(exe, root):
         pack = path / "pack-0.h5"
         if case == "invalid":
             pack.write_bytes(b"bad")
+        elif case in (
+            "group",
+            "attribute",
+            "version",
+            "descriptor",
+            "count",
+            "table",
+            "checksum",
+        ):
+            with h5py.File(out / "frame.h5", "r+") as f:
+                if case == "group":
+                    del f["Camera"]
+                elif case == "attribute":
+                    del f["Physics"].attrs["CoordinateTime"]
+                elif case == "version":
+                    f["Provenance"].attrs.modify("ImageMajor", 3)
+                elif case == "descriptor":
+                    rows = f["Channels/Descriptors"][:]
+                    rows["Component"] = b"X"
+                    f["Channels/Descriptors"][:] = rows
+                elif case == "count":
+                    f["Channels"].attrs.modify("Count", 12)
+                elif case == "table":
+                    del f["Channels/Descriptors"]
+                else:
+                    f["Provenance"].attrs.modify("ManifestChecksum", 0)
         elif case == "missing":
             pack.rename(path / "other")
         elif case in (
@@ -274,19 +325,19 @@ def test(exe, root):
         ):
             with h5py.File(out / "frame.h5", "r+") as f:
                 if case == "unit":
-                    f["Unit0"][0] = b"sr"
+                    f["Channels/Descriptors"]["Unit"] = b"sr"
                 elif case == "stale":
-                    f["Attempt"][0] = 1
+                    f["Storage"].attrs["Attempt"] = 1
                 elif case == "visible":
-                    f["VisibleKeys"][0] = 2**27 + 1
+                    f["Sampling"].attrs["VisibleKeys"] = 2**27 + 1
                 elif case == "exterior":
-                    f["ExteriorKeys"][0] = 2**26 + 1
+                    f["Sampling"].attrs["ExteriorKeys"] = 2**26 + 1
                 elif case == "padding":
-                    f["Choices"][1] = 128
+                    f["Sampling/Choices"][1] = 128
                 elif case == "lost":
-                    del f["Choices"]
+                    del f["Sampling/Choices"]
                 else:
-                    f["Choices"][1] = 0
+                    f["Sampling/Choices"][1] = 0
         else:
             with h5py.File(pack, "r+") as f:
                 if case == "type":

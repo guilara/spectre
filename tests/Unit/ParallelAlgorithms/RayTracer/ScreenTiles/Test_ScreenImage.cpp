@@ -1,6 +1,8 @@
 // Distributed under the MIT License.
 // See LICENSE.txt for details.
 
+#include <algorithm>
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/ColoredCheckerboard.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenImage.hpp"
 #include "WriterFixture.hpp"
 
@@ -9,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <stdexcept>
@@ -213,6 +216,9 @@ void compare(const fs::path& before, const fs::path& after) {
          a.height == b.height && a.choices == b.choices && a.run == b.run &&
          a.sequence == b.sequence && a.camera == b.camera &&
          a.frame == b.frame && a.exposure == b.exposure && a.pass == b.pass);
+  expect(a.channels.size() == b.channels.size());
+  for (size_t i = 0; i < a.channels.size(); ++i)
+    expect(a.channels[i].name == b.channels[i].name);
   std::puts("Image identity, choices and decoded pixel arrays match");
 }
 
@@ -307,8 +313,50 @@ int main(int argc, char** argv) try {
   const fs::path root = argv[2];
   if (mode == "compare" && argc == 4) {
     compare(root, argv[3]);
+  } else if (mode == "republish" && argc == 4) {
+    // Replay small verified test frames without a solver.
+    const auto plan = read(root);
+    const fs::path dest = argv[3];
+    begin(dest, plan);
+    std::vector<Receipt> receipts;
+    for (Id node = 0; node < plan.nodes; ++node) {
+      if (std::find(plan.owners.begin(), plan.owners.end(), node) ==
+          plan.owners.end())
+        continue;
+      PackWriter writer(dest, plan, node);
+      read(root, [&](const auto& r, const auto&, const Tile& data) {
+        const auto across = (plan.image.width + plan.side - 1) / plan.side;
+        const auto tile = r.x / plan.side + across * (r.y / plan.side);
+        if (plan.owners.at(tile) == node)
+          writer.submit(plan.generation, plan.attempt, tile, data);
+      });
+      receipts.push_back(writer.finish());
+    }
+    publish(dest, plan, receipts);
+    compare(root, dest);
   } else if (mode == "paths") {
     paths(root);
+  } else if (mode == "swatches") {
+    std::ifstream in(root);
+    size_t count = 0;
+    std::array<double, 3> n{};
+    while (in >> n[0] >> n[1] >> n[2]) {
+      const auto rgb = screen_tiles::colored_checkerboard(n);
+      for (auto value : rgb) {
+        double expected = 0.;
+        expect(bool(in >> expected));
+        if (!(std::abs(value - expected) < 1.e-14))
+          throw std::runtime_error("Swatch mismatch at row " +
+                                   std::to_string(count));
+      }
+      ++count;
+    }
+    expect(in.eof() && count > 0);
+    std::printf("Verified %zu reference colors\n", count);
+  } else if (mode == "channels") {
+    const auto plan = read(root);
+    for (const auto& ch : plan.image.channels)
+      std::puts(ch.name.c_str());
   } else if (mode == "verify") {
     const auto plan = read(root);
     std::printf("Verified frame %llu, attempt %llu, %zu tiles\n",
@@ -323,7 +371,7 @@ int main(int argc, char** argv) try {
     stream(root);
   } else if (mode == "repack" && argc == 4) {
     const auto p = read(root);
-    expect(p.nodes == 1 && p.image.channels.size() == 8);
+    expect(p.nodes == 1 && !p.image.legacy.empty());
     begin(argv[3], p);
     PackWriter pack(argv[3], p, 0);
     Id tiles = 0;
@@ -331,8 +379,8 @@ int main(int argc, char** argv) try {
       auto expected = rectangle(p, tiles);
       expect(expected.x == r.x && expected.y == r.y);
       for (size_t i = 0; i < t.omega.size(); ++i) {
-        for (size_t j = 0; j < 8; ++j) {
-          double v = t.means[i * 8 + j];
+        for (size_t j = 0; j < p.image.channels.size(); ++j) {
+          double v = t.means[i * p.image.channels.size() + j];
           double value = flux(t.omega[i], v, t.unknown[i]);
           expect(t.unknown[i] > 0. ? std::isnan(value)
                                    : value == v * t.omega[i]);

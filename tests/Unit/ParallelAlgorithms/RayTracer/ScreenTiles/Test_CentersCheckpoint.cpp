@@ -52,11 +52,17 @@ std::string seal(const std::string& bytes) {
   return result;
 }
 
-Config fixture(size_t numerator = 1) {
+Config fixture(size_t numerator = 1, bool subset = true) {
   Options::Parser<tmpl::list<screen_tiles::OptionTags::ScreenTiles>> parser{
       "Test"};
   std::string input = R"(ScreenTiles:
   Task: Render
+  Rendering:
+    Backgrounds:
+      - UniformWhite
+      - CelestialDirection
+      - BlackWhiteCheckerboard
+      - AnalyticGalacticPlane
   Background: {KerrSchild: {Mass: 1, SpinZ: 0}}
   Camera:
     Projection:
@@ -76,9 +82,15 @@ Config fixture(size_t numerator = 1) {
     EnergyLimit: 5
     EscapeRadius: None
     Numerics: Standard
-  Output: {Directory: images, Run: demo, Camera: front, Sequence: still}
+  Output: {Logging: Quiet, Directory: images, Run: demo,
+           Camera: front, Sequence: still}
 )";
   input.replace(input.find("[1, 10]") + 1, 1, std::to_string(numerator));
+  if (subset)
+    input.replace(
+        input.find("    Backgrounds:"),
+        input.find("  Background:") - input.find("    Backgrounds:"),
+        "    Backgrounds: [BlackWhiteCheckerboard, ColoredCheckerboard]\n");
   parser.parse(input);
   return parser.get<screen_tiles::OptionTags::ScreenTiles>();
 }
@@ -164,6 +176,9 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.CentersCheckpoint",
                     identity_error);
   CHECK_THROWS_WITH(Centers(path, true, c, 2, {}, "changed", "input"),
                     identity_error);
+  CHECK_THROWS_WITH(
+      Centers(path, true, fixture(1, false), 2, {}, "exe", "input"),
+      identity_error);
   auto changed = c;
   changed.upcoming.push_back(c.snapshot);
   CHECK_THROWS_WITH(Centers(path, true, changed, 2, {}, "exe", "input"),
@@ -333,6 +348,10 @@ void rays_checkpoint(size_t numerator) {
   CHECK_NOTHROW(parent());
   barrier.slots[0] = 2;
   writer.finish_rays(barrier);
+  CHECK_THROWS_WITH(
+      Centers(root, true, fixture(numerator, false), 2, {}, "exe", "input",
+              true),
+      "Centers checkpoint: wrong identity, stage, layout or checksum");
   auto reader = open();
   CHECK_THROWS_WITH(reader.finish_rays(barrier),
                     "Centers checkpoint: missing Rays restore");

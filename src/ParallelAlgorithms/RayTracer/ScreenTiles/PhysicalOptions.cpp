@@ -360,6 +360,8 @@ Config parse(const Options::Option& option) {
   else if (action != "Validate")
     throw std::invalid_argument("Unknown physical action");
   const auto output = get(Output{});
+  if (image)
+    image->rendering = historical;  // Fixed archive schema for Replay.
   s.image = image;
   s.compact = image.has_value() || output == "Compact" || output == "Grouped";
   s.attempt = get(Attempt{});
@@ -433,6 +435,7 @@ void validate_image_options(const Config& c) {
   const auto& s = c.snapshot;
 
   const auto& i = s.image.value();
+  i.rendering.validate();
   if (!s.attempt || !i.slots || i.slots > 64 || !c.side || c.side > 32 ||
       i.directory.empty() || i.directory.size() > 3072 ||
       i.directory.find('\0') != std::string::npos)

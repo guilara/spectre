@@ -538,6 +538,7 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.ImageOutput",
   constexpr size_t global = (1UL << 53) + 17;
   c.snapshot.image =
       ImageOptions{"root", "run", "camera", "sequence", global, 1};
+  c.snapshot.image->rendering = screen_tiles::Rendering{15};
   auto& settings = *c.snapshot.image;
   auto p = image_plan(c, std::vector<uint8_t>(32));
   const auto key = image::manifest_path("root", p.image);

@@ -12,6 +12,12 @@ Testing:
 ScreenTiles:
   # Render integrates photons. Validate checks every event.
   Task: Render
+  Rendering:
+    Backgrounds:
+      - UniformWhite
+      - CelestialDirection
+      - BlackWhiteCheckerboard
+      - AnalyticGalacticPlane
   # Same scene as the still.
   Background:
     # Centered analytic Kerr-Schild spacetime.
@@ -107,6 +113,7 @@ ScreenTiles:
     Numerics: Standard
   # One observation per event under the same run, camera and sequence.
   Output:
+    Logging: Quiet
     # Private root shared by all frames.
     Directory: images
     # Scientific run identifier.

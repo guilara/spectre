@@ -494,7 +494,7 @@ struct Output {
   };
   using type = Output;
   using options = list<Directory, Run, Camera, Sequence, Diagnostics, Logging>;
-  static constexpr Options::String help{"Verified HDF5 Image 1.0."};
+  static constexpr Options::String help{"Verified HDF5 Image 2.0."};
   std::string directory, run, camera, sequence;
   Diagnostics::type diagnostics;
   std::string logging;
@@ -514,8 +514,38 @@ struct Parallelization {
   size_t generation, attempt;
 };
 
-using Fields = list<Alternatives<list<Task>, list<Diagnostic>>, Background,
-                    Camera, Refinement, Integration, Output, Parallelization>;
+struct Backgrounds {
+  using type = std::vector<std::string>;
+  static constexpr Options::String help{
+      "Select UniformWhite, CelestialDirection, BlackWhiteCheckerboard, "
+      "AnalyticGalacticPlane or ColoredCheckerboard once each."};
+};
+struct Rendering {
+  using type = Rendering;
+  using options = list<Backgrounds>;
+  static constexpr Options::String help{"Linear analytic backgrounds."};
+  std::vector<std::string> names;
+  screen_tiles::Rendering selection() const {
+    screen_tiles::Rendering result{};
+    for (const auto& name : names) {
+      const auto it =
+          std::find_if(backgrounds.begin(), backgrounds.end(),
+                       [&](const auto& bg) { return bg.name == name; });
+      if (it == backgrounds.end() || result.contains(it->sky))
+        throw std::invalid_argument(
+            "Unknown or duplicate "
+            "ScreenTiles.Rendering.Backgrounds entry: " +
+            name);
+      result.mask |= static_cast<uint8_t>(it->sky);
+    }
+    result.validate();
+    return result;
+  }
+};
+
+using Fields =
+    list<Alternatives<list<Task, Rendering>, list<Diagnostic>>, Background,
+         Camera, Refinement, Integration, Output, Parallelization>;
 
 void require(bool ok, const std::string& why) {
   if (!ok)
@@ -553,6 +583,26 @@ YAML::Node output_defaults(const YAML::Node& node) {
 YAML::Node defaults(const Options::Option& option) {
   // Reuse the original YAML nodes so native errors retain source locations.
   // Rebuild only maps with defaults. force_insert preserves duplicate keys.
+  const auto& root = option.node();
+  if (root["Task"].IsDefined()) {
+    const auto block = root["Rendering"];
+    constexpr auto example =
+        "Require ScreenTiles.Rendering.Backgrounds, "
+        "for example Rendering: {Backgrounds: [UniformWhite]}";
+    require(block.IsDefined() && block.IsMap() && block.size() == 1 &&
+                block["Backgrounds"].IsDefined() &&
+                block["Backgrounds"].IsSequence() &&
+                block["Backgrounds"].size() > 0,
+            example);
+    for (const auto& entry : block["Backgrounds"]) {
+      if ((entry.IsMap() && entry["StarCatalog"].IsDefined()) ||
+          (entry.IsScalar() && entry.Scalar() == "StarCatalog"))
+        throw std::invalid_argument(
+            "ScreenTiles.Rendering.Backgrounds: "
+            "StarCatalog requires File and is not supported yet");
+      require(entry.IsScalar(), example);
+    }
+  }
   YAML::Node copy(YAML::NodeType::Map);
   YAML::Node p(YAML::NodeType::Map);
   bool supplied = false;
@@ -703,6 +753,8 @@ Config resolve(const Parser<Fields>& parser, bool diagnostic, bool bytes,
                                    : Operation::Validate;
   s.compact = true;
   c.verify = s.operation != Operation::Validate;
+  const auto rendering =
+      diagnostic ? historical : parser.get<Rendering>().selection();
   const auto parallel = parser.get<Parallelization>();
   configure(c, parallel, bytes);
   auto camera = parser.get<Camera>();
@@ -736,7 +788,7 @@ Config resolve(const Parser<Fields>& parser, bool diagnostic, bool bytes,
   }
   require(policy.rules.empty() || s.operation == Operation::Validate,
           "Output.Diagnostics is planning only. Use Task: Validate or "
-          "remove Diagnostics to write Image 1.0.");
+          "remove Diagnostics to write an image.");
   const auto* still = std::get_if<Observer>(&camera.source);
   auto timeline = still ? Trajectory(Events::type{still->event})
                         : std::get<Trajectory>(std::move(camera.source));
@@ -785,22 +837,32 @@ Config resolve(const Parser<Fields>& parser, bool diagnostic, bool bytes,
          << " WriterSlots=" << parallel.slots
          << " PlanningWorkers=" << parallel.workers
          << " Generation=" << c.generation << " Attempt=" << s.attempt
-         << "\nOutput HDF5 Image 1.0 instant corrected "
+         << "\nOutput HDF5 Image 2.0"
+         << " instant corrected "
          << (diagnostic ? "Diffuse-Synthetic-v1" : "Diffuse-Kerr-v1")
          << " Directory=" << output.directory << " Run=" << output.run
          << " Camera=" << output.camera << " Sequence=" << output.sequence
          << "\n";
+  if (!diagnostic) {
+    report << "Backgrounds";
+    for (const auto& bg : backgrounds)
+      if (rendering.contains(bg.sky))
+        report << " " << bg.name;
+    report << "\n";
+  }
   report << "Logging=" << output.logging << "\n";
   const bool planning = s.operation == Operation::Validate;
   if (planning)
-    report
-        << "Retention v1 mandatory Image 1.0 exposure=instant pass=corrected "
-           "mask Beam=1 Refinement=2 Endpoints=4\n"
-           "Estimated uncompressed bytes: image=114/pixel choices=1/center "
-           "Beam=120/center Refinement=25/eligible Endpoints=136/(center or "
-           "direct). "
-           "File overhead and companion writer RAM unknown. "
-           "Only renderer memory enforced.\n";
+    report << "Retention v1 mandatory Image 2.0"
+           << " exposure=instant pass=corrected "
+              "mask Beam=1 Refinement=2 Endpoints=4\n"
+              "Estimated uncompressed bytes: image="
+           << (50 + 8 * rendering.count())
+           << "/pixel choices=1/center "
+              "Beam=120/center Refinement=25/eligible Endpoints=136/(center or "
+              "direct). "
+              "File overhead and companion writer RAM unknown. "
+              "Only renderer memory enforced.\n";
   uint64_t total = 0;
   std::vector<ray_tracing::ObserverState> states;
   std::vector<Snapshot> frames;
@@ -820,6 +882,7 @@ Config resolve(const Parser<Fields>& parser, bool diagnostic, bool bytes,
         point(f, *still->aim);
       ImageOptions id{output.directory, output.run,        output.camera,
                       output.sequence,  event.frame.value, parallel.slots};
+      id.rendering = rendering;
       if (timeline.origin) {
         id.clock_origin = *timeline.origin;
         id.proper_time = timeline.times[i];
@@ -834,8 +897,8 @@ Config resolve(const Parser<Fields>& parser, bool diagnostic, bool bytes,
       const auto mask = policy.resolve(event.frame.value);
       s.retention = RetentionPlan::bind(id, s.operation, c.frame, mask);
       unmatched.erase(event.frame.value);
-      const auto cost = retention::estimate(mask, f.width, f.height,
-                                            f.centers(), f.keys(), k);
+      const auto cost = retention::estimate(
+          mask, f.width, f.height, f.centers(), f.keys(), k, rendering.count());
       total = retention::add(total, cost.total());
       const auto workers = s.planning_workers ? s.planning_workers : 1;
       LaneStorage lane;

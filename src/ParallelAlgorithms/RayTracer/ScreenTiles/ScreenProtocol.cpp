@@ -2,6 +2,7 @@
 // See LICENSE.txt for details.
 
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenProtocol.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/ColoredCheckerboard.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ImageOutput.hpp"
 
 #include <algorithm>
@@ -217,6 +218,7 @@ void Config::check_successor(const Config& next) const {
             snapshot.image->run == next.snapshot.image->run &&
             snapshot.image->camera == next.snapshot.image->camera &&
             snapshot.image->sequence == next.snapshot.image->sequence &&
+            snapshot.image->rendering == next.snapshot.image->rendering &&
             snapshot.image->frame < next.snapshot.image->frame,
         "Invalid retention successor");
 }
@@ -427,8 +429,7 @@ size_t Config::validate(size_t workers, bool distributed, size_t reserved,
         width * height > image::max_visible_keys / 8 ||
         snapshot.frame->centers() - width * height >
             image::max_exterior_keys / 8)
-      throw std::invalid_argument(
-          "Image 1.0 layout or execution limits exceeded");
+      throw std::invalid_argument("Image layout or execution limits exceeded");
   }
   auto storage = plan_storage(width, height, side, workers, reserved, policy,
                               mode < 4      ? StorageModel::Streaming
@@ -553,6 +554,10 @@ struct Workspace {
   Stream stream = Stream::Boundary;
   size_t cursor = 0;
   std::vector<Light> light{};
+  // One extra triple per shared key only for the painted sky.
+  std::vector<Vector> colored{};
+  DiffuseSignals signals{};
+  Rendering rendering = historical;  // Fixed diagnostic and replay layouts.
   std::vector<unsigned char> assessments{};
   std::vector<diffuse::Prediction> predictions{};
   std::vector<Score> scores{};
@@ -586,6 +591,7 @@ struct Workspace {
               scores.capacity() * sizeof(Score) +
               predictions.capacity() * sizeof(diffuse::Prediction) +
               light.capacity() * sizeof(Light) +
+              colored.capacity() * sizeof(Vector) +
               mixtures.capacity() * sizeof(Mixture) +
               pixels.capacity() * sizeof(Pixel) + halo.capacity() * 8);
   }
@@ -734,13 +740,22 @@ struct Workspace {
       assessments.reserve(qids.size());
     predictions.reserve(qids.size());
     light.reserve(qids.size());
+    if (state.live && state.live->plan.snapshot.image)
+      rendering = state.live->plan.snapshot.image->rendering;
+    signals = {rendering.contains(Sky::CelestialDirection),
+               rendering.contains(Sky::BlackWhiteCheckerboard),
+               rendering.contains(Sky::AnalyticGalacticPlane)};
+    if (rendering.contains(Sky::ColoredCheckerboard))
+      colored.resize(qids.size());
     for (auto q : qids) {
       auto x = reconstruct(layout, q, center(q / 8));
       predictions.push_back(x);
       classes.push_back(x.assessment);
       if (compact)
         assessments.push_back(static_cast<unsigned char>(x.assessment));
-      light.push_back(x.excursion ? Light(diffuse_skies(x.sky))
+      if (!colored.empty() && x.excursion)
+        colored[light.size()] = colored_checkerboard(x.sky);
+      light.push_back(x.excursion ? Light(signals(x.sky))
                       : layout.plane() && x.assessment == A::ModelAbsent
                           ? Light(Colors{})
                           : Light{});
@@ -873,7 +888,11 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
     const auto answer = decode(values.data() + 5 * j);
     if (c.snapshot.compact)
       assessments.at(k) = static_cast<unsigned char>(answer.assessment);
-    light[k] = replacement({keys[j], {}, Status::Completed, answer});
+    light[k] = replacement({keys[j], {}, Status::Completed, answer}, signals);
+    if (!colored.empty())
+      colored[k] = answer.assessment == A::Crossing
+                       ? colored_checkerboard(answer.sky)
+                       : Vector{};
   }
   discard_inputs();
   if (!quiet)
@@ -911,6 +930,10 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
   };
   const auto r = layout.rectangle(tile);
   check(pixels.size() == r.width * r.height);
+  if (c.snapshot.image) {
+    check(rendering == c.snapshot.image->rendering);
+    state.output.means.reserve(pixels.size() * rendering.count());
+  }
   bool traced = false;
   std::string dirty_pixels;
   if (live && !quiet)
@@ -952,8 +975,17 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
       check(std::isfinite(pixel.preview_zero[j]) &&
             std::isnan(pixel.intensity[j]) == (pixel.unknown > 0.) &&
             std::isnan(pixel.flux[j]) == (pixel.unknown > 0.));
-      hash = mix(hash ^ bits(pixel.preview_zero[j]));
     }
+    const Vector rgb = colored.empty() ? Vector{}
+                                       : filter_colored(taps, light, colored,
+                                                        pixel.denominator);
+    rendering.components([&](size_t j, const char*) {
+      const double v = j < 8 ? pixel.preview_zero[j] : rgb[j - 8];
+      check(std::isfinite(v));
+      hash = mix(hash ^ bits(v));
+      if (c.snapshot.image)
+        state.output.means.push_back(v);
+    });
     stats.image ^= hash;
     if (!live &&
         (x == 0 || x == c.width - 1 || x == 31 || x == 63 || x == 64 ||
@@ -976,8 +1008,6 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
         out.causes.push_back(pixel.unknown == 0.
                                  ? image::Legacy
                                  : image::Legacy | image::Unclassified);
-        out.means.insert(out.means.end(), pixel.preview_zero.begin(),
-                         pixel.preview_zero.end());
         out.assessment.insert(out.assessment.end(), fractions.begin(),
                               fractions.end());
       }
@@ -1103,6 +1133,7 @@ std::array<std::array<size_t, 2>, 15> TileState::storage() const {
       result[9] = {work->plan->storage(false), work->plan->storage(true)};
     add(10, work->predictions);
     add(11, work->light);
+    add(11, work->colored);
     add(12, work->scores);
     add(13, work->mixtures);
     add(14, work->pixels);

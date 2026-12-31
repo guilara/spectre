@@ -10,6 +10,7 @@
 #include <optional>
 #include <pup.h>
 #include <string>
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/Rendering.hpp"
 
 #include "ParallelAlgorithms/RayTracer/RaySources/ObserverState.hpp"
 
@@ -44,6 +45,7 @@ struct ImageOptions {
   size_t frame = 0, slots = 1;
   std::optional<double> proper_time{};
   std::string clock_origin{};
+  Rendering rendering{};
   bool operator==(const ImageOptions&) const = default;
   void pup(PUP::er& p);
 };
@@ -58,7 +60,7 @@ class RetentionPlan {
   void pup(PUP::er& p);
 
  private:
-  // Version in bits 16..63, mandatory Image 1.0 in bit 8.
+  // Version in bits 16..63, mandatory image output in bit 8.
   uint64_t descriptor_ = 0, frame_ = 0, decision_ = 0, binding_ = 0;
 };
 

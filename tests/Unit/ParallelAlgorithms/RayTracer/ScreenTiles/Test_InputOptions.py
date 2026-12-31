@@ -118,6 +118,15 @@ def exercise(launcher, exe, reader, directory, root):
         cfg = plan["ScreenTiles"]
         del cfg["Diagnostic"]
         cfg["Task"] = "Validate"
+        cfg["Rendering"] = {
+            "Backgrounds": [
+                "UniformWhite",
+                "CelestialDirection",
+                "BlackWhiteCheckerboard",
+                "AnalyticGalacticPlane",
+            ]
+        }
+        cfg["Output"]["Logging"] = "Quiet"
         cfg["Background"]["KerrSchild"]["SpinZ"] = spin
         cfg["Camera"] = dict(
             Projection="FullSphere",
@@ -241,6 +250,15 @@ def exercise(launcher, exe, reader, directory, root):
     settings = validation["ScreenTiles"]
     del settings["Diagnostic"]
     settings["Task"] = "Validate"
+    settings["Rendering"] = {
+        "Backgrounds": [
+            "UniformWhite",
+            "CelestialDirection",
+            "BlackWhiteCheckerboard",
+            "AnalyticGalacticPlane",
+        ]
+    }
+    settings["Output"]["Logging"] = "Quiet"
     settings["Parallelization"]["PlanningWorkers"] = 2
     check("IMAGE_PLAN" in run(root / "validate", validation))
     check(not (root / "validate/images").exists())

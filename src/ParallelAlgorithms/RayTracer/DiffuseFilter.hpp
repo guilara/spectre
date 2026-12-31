@@ -64,6 +64,13 @@ struct DirectionBlock {
 using Colors = std::array<double, 8>;
 /// White, RGB, checker, bands in linear light.
 Colors diffuse_skies(Vector n);
+/// White also checks support closure. Skip unused source patterns.
+struct DiffuseSignals {
+  bool direction = true;
+  bool checker = true;
+  bool band = true;
+  Colors operator()(Vector n) const;
+};
 /// Inclusive disk in output pixels, without the common quadrature factor.
 double gaussian_weight(double dx, double dy);
 /// Convert one linear intensity to an exposed display byte.

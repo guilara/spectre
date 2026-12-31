@@ -66,7 +66,7 @@ struct Start {
     }
     Id k = a.channels.size();
     p | k;
-    if (k > 8) {
+    if (k == 0 || k > 11) {
       CkAbort("Invalid channel count");
     }
     if (p.isUnpacking()) {
@@ -97,7 +97,7 @@ struct Payload {
     bounded(p, data.omega, 1024);
     bounded(p, data.unknown, 1024);
     bounded(p, data.causes, 1024);
-    bounded(p, data.means, 8192);
+    bounded(p, data.means, 11 * 1024);
     bounded(p, data.assessment, 4096);
   }
 };

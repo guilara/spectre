@@ -57,10 +57,12 @@ void admit_lane(StoragePlan& plan, const Snapshot& snapshot, size_t chunk,
   plan.selection = add(plan.selection, resident);
   plan.correction = add(plan.correction, resident);
   // Existing image buffers can overlap the correction phase.
-  plan.correction = add(plan.correction,
-                        add(add(multiply(4, snapshot.frame->centers()),
-                                multiply(plan.tiles, 128)),
-                            add(multiply(image.slots, 4 * 131072), 8388608)));
+  plan.correction =
+      add(plan.correction,
+          add(add(multiply(4, snapshot.frame->centers()),
+                  multiply(plan.tiles, 128)),
+              add(multiply(image.slots, 4 * image.rendering.slot_bytes()),
+                  8388608)));
 }
 }  // namespace
 
@@ -151,9 +153,12 @@ StoragePlan plan_storage(size_t width, size_t height, size_t side,
   const size_t ledger = tiles * 4 * requests * 128;
   // 8 lights per padded cell. Scores, mixtures, pixels and mask per
   // resident pixel. Reserve vector growth for the latter two arrays.
-  const size_t parked = control + ledger + tiles * halo * 8 * 80 +
-                        donors * (8 * 56 + 1 + (plane ? 8 : 0)) +
-                        n * (64 + 512);
+  const bool colored =
+      snapshot && snapshot->image &&
+      snapshot->image->rendering.contains(Sky::ColoredCheckerboard);
+  const size_t parked =
+      control + ledger + tiles * halo * 8 * (colored ? 104 : 80) +
+      donors * (8 * 56 + 1 + (plane ? 8 : 0)) + n * (64 + 512);
   // Up to 200 ordered entries, 112 initially reserved, doubling to 224.
   // Growth overlap is charged to the active construction slot.
   const size_t stencil = n * (224 * 16 + 16) + tiles * (8 + 64 * halo);

@@ -18,13 +18,15 @@ import spectre
 from spectre.Visualization.RenderBeams import linear_to_srgb
 
 _SIGNALS = {
-    "direction": (slice(1, 4), "sky direction RGB (default)"),
-    "white": (slice(0, 1), "white sky response"),
-    "checker": (slice(4, 5), "checkerboard response"),
-    "band": (slice(5, 8), "sky band RGB"),
+    "white": (("white",), "UniformWhite"),
+    "direction": (("dirR", "dirG", "dirB"), "CelestialDirection"),
+    "checker": (("checker",), "BlackWhiteCheckerboard"),
+    "band": (("bandR", "bandG", "bandB"), "AnalyticGalacticPlane"),
+    "colored": (("coloredR", "coloredG", "coloredB"), "ColoredCheckerboard"),
 }
+_ALIASES = {name: key for key, (_, name) in _SIGNALS.items()}
 _ASSESSMENTS = ("crossing", "model-absent", "numerical-miss", "incomplete")
-_CHANNELS = (*_SIGNALS, "unknown", "coverage", *_ASSESSMENTS)
+_CHANNELS = (*_SIGNALS, *_ALIASES, "unknown", "coverage", *_ASSESSMENTS)
 
 
 def _verify(path):
@@ -42,7 +44,7 @@ def _verify(path):
     )
     if result.returncode or not result.stdout.startswith("Verified frame "):
         raise click.ClickException(
-            f"Verification failed for {path}. Check Image 1.0 manifest,"
+            f"Verification failed for {path}. Check the image manifest,"
             f" winning packs and checksums. {result.stderr.strip()}"
         )
 
@@ -59,12 +61,61 @@ def _display(values, exposure, tone_map):
     return linear_to_srgb(ratios * level)
 
 
-def _pixels(pack, start, count, channel, strict, exposure, tone_map):
+def _layout(manifest):
+    # Native verification has already bound every descriptor to its column.
+    if "Provenance" in manifest:
+        rows = manifest["Channels/Descriptors"][:]
+        if not manifest["Provenance"].attrs["Legacy"] or any(
+            r["Space"] != b"linear" or r["Role"] != b"component" for r in rows
+        ):
+            raise ValueError("Expected linear ScreenTiles diffuse means")
+        positions = {
+            (r["Background"].decode(), r["Component"].decode()): i
+            for i, r in enumerate(rows)
+        }
+        layout = {}
+        for key, (labels, background) in _SIGNALS.items():
+            components = (
+                ("Value",) if len(labels) == 1 else ("Red", "Green", "Blue")
+            )
+            if (background, components[0]) in positions:
+                layout[key] = [positions[background, c] for c in components]
+        if sum(map(len, layout.values())) != len(rows):
+            raise ValueError("Incomplete or unknown diffuse components")
+        return layout, len(rows)
+
+    count = int(manifest["Channels"][0])
+    if not manifest["Legacy"][0] or any(
+        manifest[f"Space{i}"][0] != b"linear"
+        or manifest[f"Role{i}"][0] != b"component"
+        for i in range(count)
+    ):
+        raise ValueError("Expected linear ScreenTiles diffuse means")
+    indices = {manifest[f"Name{i}"][0].decode("ascii"): i for i in range(count)}
+    layout = {
+        name: [indices[key] for key in components]
+        for name, (components, _) in _SIGNALS.items()
+        if all(key in indices for key in components)
+    }
+    if sum(map(len, layout.values())) != count:
+        raise ValueError("Incomplete or unknown diffuse components")
+    if manifest["ImageMinor"][0] == 1:
+        stored = manifest["Backgrounds"][0].decode("ascii").split(",")
+        if stored != [_SIGNALS[name][1] for name in layout]:
+            raise ValueError("Backgrounds disagree with stored components")
+    return layout, count
+
+
+def _pixels(
+    pack, start, count, channel, strict, exposure, tone_map, layout, stride
+):
     unknown = pack["Unknown"][start : start + count]
     missing = unknown > 0
     if channel in _SIGNALS:
-        means = pack["Means"][8 * start : 8 * (start + count)].reshape(-1, 8)
-        values = _display(means[:, _SIGNALS[channel][0]], exposure, tone_map)
+        means = pack["Means"][
+            stride * start : stride * (start + count)
+        ].reshape(-1, stride)
+        values = _display(means[:, layout[channel]], exposure, tone_map)
     elif channel in _ASSESSMENTS:
         offset = 4 * start + _ASSESSMENTS.index(channel)
         values = pack["Assessment"][offset : 4 * (start + count) : 4][:, None]
@@ -79,21 +130,32 @@ def _pixels(pack, start, count, channel, strict, exposure, tone_map):
 def _read(path, channel, strict, exposure, tone_map):
     _verify(path)
     with h5py.File(path, "r") as manifest:
-        if manifest["Channels"][0] != 8 or any(
-            manifest[f"Space{i}"][0] != b"linear"
-            or manifest[f"Role{i}"][0] != b"component"
-            for i in range(8)
-        ):
-            raise ValueError("Expected eight linear Image 1.0 diffuse means")
-        width, height, frame, attempt = (
-            int(manifest[key][0])
-            for key in ("Width", "Height", "Frame", "Attempt")
-        )
-        receipts = manifest["Packs"][:].reshape(-1, 4)
+        layout, stride = _layout(manifest)
+        if channel in _SIGNALS and channel not in layout:
+            available = ", ".join(
+                f"{key} ({_SIGNALS[key][1]})" for key in layout
+            )
+            raise ValueError(
+                f"Missing {_SIGNALS[channel][1]}. Available signals:"
+                f" {available}"
+            )
+        if "Provenance" in manifest:
+            width, height, frame = (
+                int(manifest["Image"].attrs[key])
+                for key in ("Width", "Height", "Frame")
+            )
+            attempt = int(manifest["Storage"].attrs["Attempt"])
+            receipts = manifest["Storage/Packs"][:].reshape(-1, 4)
+        else:
+            width, height, frame, attempt = (
+                int(manifest[key][0])
+                for key in ("Width", "Height", "Frame", "Attempt")
+            )
+            receipts = manifest["Packs"][:].reshape(-1, 4)
 
     # Native verification proves exact coverage, including clipped edges,
     # and validates channel names, units, causes and finite sample values.
-    depth = 3 if channel in ("direction", "band") else 1
+    depth = len(_SIGNALS[channel][0]) if channel in layout else 1
     raster = np.empty((height, width, depth + strict), dtype=np.uint8)
     total = 0
     for node, tiles, _, _ in receipts:
@@ -104,7 +166,15 @@ def _read(path, channel, strict, exposure, tone_map):
             for row in pack["Rectangles"][:].reshape(-1, 8):
                 _, x, y, w, h, start, count, _ = map(int, row)
                 pixels, missing = _pixels(
-                    pack, start, count, channel, strict, exposure, tone_map
+                    pack,
+                    start,
+                    count,
+                    channel,
+                    strict,
+                    exposure,
+                    tone_map,
+                    layout,
+                    stride,
                 )
                 raster[y : y + h, x : x + w] = pixels.reshape(h, w, -1)
                 total += missing
@@ -161,13 +231,51 @@ def _publish(image, output):
     is_flag=True,
     help="Describe signals and diagnostic scales.",
 )
+@click.option(
+    "--list-backgrounds",
+    is_flag=True,
+    help="Print one public background name per line without exporting.",
+)
 def render_image_command(
-    manifest, output, channel, strict, exposure, tone_map, list_channels
+    manifest,
+    output,
+    channel,
+    strict,
+    exposure,
+    tone_map,
+    list_channels,
+    list_backgrounds,
 ):
     """Export a published ScreenTiles frame.h5 or its directory as a PNG."""
-    if list_channels:
-        for name, (_, meaning) in _SIGNALS.items():
-            click.echo(f"{name}  {meaning}")
+    channel = _ALIASES.get(channel, channel)
+    if manifest is not None:
+        path = manifest.absolute()
+        if path.is_dir():
+            path /= "frame.h5"
+        if (
+            path.name != "frame.h5"
+            or not path.is_file()
+            or any(part.is_symlink() for part in (path, *path.parents))
+        ):
+            raise click.ClickException(
+                f"Expected a published frame.h5 without symlinks at {path}"
+            )
+    if list_channels or list_backgrounds:
+        signals = _SIGNALS
+        if manifest is not None:
+            _verify(path)
+            try:
+                with h5py.File(path, "r") as file:
+                    signals, _ = _layout(file)
+            except (OSError, ValueError, KeyError) as error:
+                raise click.ClickException(str(error)) from error
+        if list_backgrounds:
+            for name in signals:
+                click.echo(_SIGNALS[name][1])
+            return
+        for name in signals:
+            meaning = _SIGNALS[name][1]
+            click.echo(f"{meaning}  (--channel {name})")
         click.echo(
             "unknown  unknown weight fraction\ncoverage  1 minus unknown"
         )
@@ -192,17 +300,6 @@ def render_image_command(
     if channel not in _SIGNALS and (strict or exposure or tone_map != "linear"):
         raise click.UsageError(
             "Strict, exposure and tone mapping apply only to signals"
-        )
-    path = manifest.absolute()
-    if path.is_dir():
-        path /= "frame.h5"
-    if (
-        path.name != "frame.h5"
-        or not path.is_file()
-        or any(part.is_symlink() for part in (path, *path.parents))
-    ):
-        raise click.ClickException(
-            f"Expected a published frame.h5 without symlinks at {path}"
         )
     if (
         output.suffix.lower() != ".png"

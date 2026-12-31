@@ -65,10 +65,9 @@ image::Plan image_plan(const Config& c, std::vector<uint8_t> choices) {
   a.selection = "C8-AM-Sigma-v1/" + std::to_string(c.frame);
   a.length_unit = "M";
   a.legacy = "PhysicalFrame-Diffuse-v1/" + std::to_string(c.frame);
-  for (const char* name : {"white", "dirR", "dirG", "dirB", "checker", "bandR",
-                           "bandG", "bandB"}) {
+  settings.rendering.components([&](size_t, const char* name) {
     a.channels.push_back({name, "model", "linear", "component"});
-  }
+  });
   a.visible_keys = 8 * c.width * c.height;
   a.exterior_keys = 8 * f.centers() - a.visible_keys;
   a.choices = std::move(choices);

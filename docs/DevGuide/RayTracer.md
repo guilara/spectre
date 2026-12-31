@@ -1584,11 +1584,125 @@ from that command starts photon integrations. The second command runs
 with injected answers and publishes synthetic data. Choose exactly one
 of the following under `ScreenTiles`.
 
-* `Task: Render` integrates photons and writes HDF5 Image 1.0.
+* `Task: Render` integrates photons and writes HDF5 Image 2.0.
 * `Task: Validate` checks events, launches and storage without integrations
   or publication. Use this first when increasing the resolution.
 * `Diagnostic: Synthetic` exercises selection, transport and publication
   without integrations. These pixels have no physical interpretation.
+
+#### Choose celestial backgrounds
+
+Every `Task: Render` and `Task: Validate` input requires this map under
+`ScreenTiles`. Leave `Background.KerrSchild`, the observer, and sampling
+independent. To migrate an old physical input and keep its science, add
+
+~~~yaml
+  Rendering:
+    Backgrounds:
+      - UniformWhite
+      - CelestialDirection
+      - BlackWhiteCheckerboard
+      - AnalyticGalacticPlane
+~~~
+
+Set `Logging: Quiet` inside the existing `Output`. Keep the original input
+sealed. Pin the new YAML and executable separately and start in a fresh
+directory. Even an equivalent reordering changes the exact deck pin for
+both Centers and Rays checkpoints. Never resume an old checkpoint with a
+new binary or a changed deck. A missing selection cannot be restored
+from a snapshot.
+
+Select one to five distinct entries. For a single signal replace the list
+by `Backgrounds: [AnalyticGalacticPlane]`. For a matched pair use
+
+~~~yaml
+  Rendering:
+    Backgrounds: [BlackWhiteCheckerboard, ColoredCheckerboard]
+~~~
+
+Storage and product identity use the following order regardless of input
+order. The linear means vary fastest within each pixel.
+
+| YAML | Stored components | Visualization alias |
+|---|---|---|
+| UniformWhite | white | white |
+| CelestialDirection | dirR dirG dirB | direction |
+| BlackWhiteCheckerboard | checker | checker |
+| AnalyticGalacticPlane | bandR bandG bandB | band |
+| ColoredCheckerboard | coloredR coloredG coloredB | colored |
+
+White gives unit sky intensity. Direction encodes each Cartesian source
+component as 0.5 + 0.4 times its value. The monochrome pattern uses even
+parity of the sum of floored longitude and latitude in degrees. The band
+uses the fixed analytic diffuse functions in DiffuseFilter.cpp. It has
+no measured stellar photometry.
+
+The colored pattern follows the local reproduction of James et al.,
+Class. Quantum Grav. 32, 065001 (2015), Fig. 10a, in
+`Visualization/Python/RenderBlackHole.py` under `src`. Use
+`linear_sky_colors` as the oracle. Directions are right-handed with
+polar angle from +z and longitude from +x towards +y. Normalize before
+acos and wrap atan2 into [0, 2 pi). Floor into eight polar bands and
+16 longitude sectors of 22.5 degrees. White borders extend strictly
+less than 0.0375 cell from each edge. Within 0.0125 cell of a polar
+edge the final half of each of four periods per sector is black,
+including its start. Dashes override white. At either axial pole use
+the same atan2 rule. Decode the historical sRGB palette into linear
+intensities before filtering. Floating-point angle rounding can choose
+either side of a discontinuity. No camera transformation is applied
+to the sky.
+
+All backgrounds use the same reconstructed and corrected directions,
+C8 decision bits, weights and unknown support. One correction replaces
+the shared sample for every selected source. White remains an internal
+closure check. The renderer keeps the eight historical working slots
+and allocates three extra doubles per local sample only for the colored
+sky. Omitted signals take no space in the stored means. Image 2.0
+binds the complete selected groups, linear space, model units, component
+roles and four assessments to the observation. Writers use canonical
+order. Readers locate each component by its descriptor. Use the command
+`TestScreenImage channels`
+with the published path for verified component names.
+
+The solver-free synthetic and replay fixtures retain their fixed layouts.
+Legacy PhysicalFrame Render and Validate require the historical four. Use the
+modern Task interface for selectable HDF5 output. Exposure remains the
+scientific identifier `instant`. Choose display gain, a tone curve and
+PNG output only in [render-image](ScreenTilesVisualization.md).
+
+#### Future catalogue input
+
+This example is **reserved and rejected before dispatch**.
+
+~~~yaml
+  Rendering:
+    Backgrounds:
+      - CelestialDirection
+      - StarCatalog:
+          File: /data/sky/catalog-manifest
+~~~
+
+File would identify one verified descriptor. Its schema and authenticated
+metadata would identify backing products, coordinate frame, epoch and
+time scale, units, photometry, provenance and masks. Independently
+labelled entries could share the same integrations. No filename chooses
+a model. Any configurable observation epoch, frame rotation or other
+physical choice would need an explicit YAML field with units.
+
+Synthetic Sky v2.1 uses SyntheticCatalog.stream, a completed manifest
+and 200 binary blocks of 48-byte records. Use SyntheticSky.inertial and
+attenuated relative XYZ. Preserve unsigned IDs. The synthetic recipe
+has no measured flux or physical catalogue epoch. Ignore its display
+settings for scientific means. The separate Gaia DR4 deep and exterior
+GSC11LE! bases use signed IDs, ICRS J2017.5 TCB, G/BP/RP rates in
+electrons per second, and linked provenance. Verify each base, ordinal
+alignment, GSCFit1 model, response pins and validity flags separately.
+See [catalogue contracts](StarCatalog.md). No conversion is implied.
+
+A future backend must discover point sources on the shared source
+footprints, resolve visibility and deposit their integrated flux before
+tile publication. Existing diffuse means cannot recover individual stars.
+There is no stellar backend or analytic fallback here.
 
 #### Camera and refinement
 
@@ -1660,7 +1774,7 @@ Only PlanningWorkers accepts Auto in this group. It uses runtime workers.
 A positive override is available for Validate. Keep the resolved input
 summary with the deck. It records defaults, numerical version, exact
 counts, execution settings and each event before runtime admission.
-Image 1.0 stores configuration references. The later plan reports
+Image 2.0 stores configuration references. The later plan reports
 runtime admission.
 
 The diffuse test sky provides white, directional RGB, a checker and
@@ -2003,7 +2117,7 @@ is distinct from power loss, migration and multi-node failures.
 
 ### Native HDF5 screen images
 
-The standalone `ScreenImage` library stores an instantaneous Image 1.0
+The standalone `ScreenImage` library stores an instantaneous Image 2.0
 observation. Include `ParallelAlgorithms/RayTracer/ScreenTiles/ScreenImage.hpp`.
 Use the native image reader below. Volume data has different geometry.
 
@@ -2042,7 +2156,7 @@ both suffixes. Other pairs include both encoded components, for example
 `IMAGE_MANIFEST,images/front/frame-000000/frame.h5` gives the usable path.
 Split at the first comma. Output roots cannot contain line breaks. Check
 `IMAGE_PUBLISHED`, `FRAME_DRAIN`, `IMAGE_DRAINED` and successful exit.
-Open the exact manifest with the native Image 1.0 reader.
+Open the exact manifest with the native image reader.
 
 ~~~cpp
 const auto plan =
@@ -2075,7 +2189,7 @@ Only `frame.h5` selects the winning attempt. Never choose by directory order.
 
 #### Plan retention and control logging
 
-Omit `ScreenTiles.Output.Logging` for routine runs. The default `Quiet`
+Set `ScreenTiles.Output.Logging` to `Quiet` in physical decks. This default
 keeps validation, frame summaries, publication paths, failures and drain
 messages. The independent `Diagnostics` option controls retention.
 
@@ -2091,7 +2205,7 @@ a storage format independently. Older binaries can default to verbose
 output and may reject the legacy logging key. Rebuild before using it.
 
 Logging affects execution only. Neither mode changes the physical
-decision, selection proof or Image 1.0 identity.
+decision, selection proof or image identity.
 
 To inspect a movie schedule, set `Task: Validate` and use this output block.
 
@@ -2120,7 +2234,8 @@ unmatched explicit IDs. They are harmless on a shard.
 
 Retention v1 reports a mask (Beam 1, Refinement 2, Endpoints 4) and
 estimated uncompressed bytes alongside each event. Image arrays use
-114 bytes per visible pixel and Choices uses one byte per traced center.
+50 bytes plus 8 per selected component per visible pixel (114 for the
+historical eight). Choices uses one byte per traced center.
 The hypothetical records assume 120 bytes per center for two tangent
 columns and flags, 25 per eligible key for priority and 136 per center
 or budgeted direct launch for endpoint states and flags. File metadata,
@@ -2182,7 +2297,8 @@ It does not enable checkpoint recovery or a new output format.
 ### Sequential camera trajectories
 
 See `ScreenSequence.yaml` for a physical parse-only example. For a
-solver-free run replace `Task: Render` with `Diagnostic: Synthetic` and
+solver-free run replace `Task: Render` with `Diagnostic: Synthetic`,
+remove the physical `Rendering` block and
 use a fresh output directory. Keep geometry, background, budget and
 integration settings fixed. Use `Camera.Trajectory.Events` without a
 clock, or `TimedEvents` with `ClockOrigin` and increasing `ProperTime`
@@ -2261,8 +2377,83 @@ verification and callbacks. Use the same synchronization domain as other
 serial HDF5 users. Release the queue lock before entering I/O. A separate
 writer mutex cannot enforce this requirement.
 
-The root datasets use fixed little-endian types. Read `Packs` as rows of
-four unsigned 64-bit integers giving node, tile count, pixel count and
+### Image 2.0 manifest
+
+Image 2.0 changes the root layout and pack identity. A 1.x-only reader
+cannot interpret this layout. The native reader also accepts flat 1.0
+and 1.1 publications, including hexadecimal and shorter paths. Use the
+published manifest directly. No conversion is needed. Unknown versions
+and mismatched packs fail verification.
+
+The table maps flat fields to their new locations. Unmarked entries
+are scalar attributes with their original names. Arrays are datasets.
+Numbers use little-endian uint64 except for binary64 times and uint8
+Choices. Strings are zero-padded ASCII in 256 bytes.
+
+| Group | Attributes and datasets |
+|---|---|
+| Image | Width, Height, Frame, Sequence, Exposure, Pass |
+| Camera | Camera becomes Name, Projection, Observer |
+| Physics | Model, CoordinateTime, HasProperTime, optional ProperTime |
+| Physics | ClockOrigin, LengthUnit, OmegaUnit |
+| Sampling | Selection, VisibleKeys, ExteriorKeys, optional Choices array |
+| Channels | Channels becomes Count, new Descriptors table |
+| Storage | TileSide, Tiles, Nodes, Attempt, Owners and Packs arrays |
+| Provenance | Run, Generation, Configuration, ImageMajor, ImageMinor |
+| Provenance | ManifestChecksum, Legacy |
+
+Configuration identifies a configuration. It does not specify units or
+a physical time. Observer and Projection are references. Exposure is an
+observation identifier. Legacy retains the diffuse provenance reference
+and signals the Assessment payload. Empty Legacy denotes a generic image.
+Choices retains the visible then exterior bits, least significant first
+within each byte with zero padding. Omit it for zero keys.
+
+Row i of Channels/Descriptors describes Means column i. Name, Role,
+Space and Unit replace the corresponding numbered datasets. Background
+and Component identify the source and member, replacing the provisional
+1.1 Backgrounds list. A scalar uses Value. RGB uses Red, Green and Blue.
+Direction encodes filtered linear sky colours, not Cartesian coordinates.
+Generic images have empty Background and repeat Name in Component.
+A future XYZ source can identify X, Y and Z explicitly once its space,
+units and conversion are defined. Unknown diffuse groups are rejected.
+
+The checksum uses the original FNV-1a 64-bit recurrence, starting at
+14695981039346656037. XOR each byte and multiply by 1099511628211 modulo
+2^64. Hash values in the following logical order, independent of HDF5
+object creation order. Include all padding bytes. No paths, separators,
+extra lengths or structure padding enter the digest.
+
+~~~text
+ImageMajor ImageMinor Width Height Frame Generation Attempt TileSide
+Nodes CoordinateTime HasProperTime [ProperTime] Run Name Sequence
+Exposure Pass Configuration Observer Projection Model Selection
+LengthUnit ClockOrigin Legacy OmegaUnit Count Descriptors
+VisibleKeys ExteriorKeys [Choices] Tiles Owners
+~~~
+
+Name here is Camera/Name. Hash descriptor rows in column order, with
+six fields in order Name, Background, Component, Role, Space, Unit.
+The resulting identity is the pack Identity. Continue the same digest
+with Storage/Packs to obtain ManifestChecksum. The checksum excludes
+itself. A pack receipt hashes Identity, Node and Rectangles, including
+the tile checksums. Each tile hashes Omega, Unknown, Causes, Means and
+then Assessment when present, in column buffer order. Flat readers
+retain the original version-specific serialization.
+These checks detect corruption without authenticating
+an untrusted producer.
+
+~~~py
+import h5py
+
+with h5py.File("images/front/frame-000000/frame.h5") as frame:
+    print(dict(frame["Image"].attrs))
+    for row in frame["Channels/Descriptors"]:
+        print(*(value.decode("ascii") for value in row))
+~~~
+
+Read `Storage/Packs` as rows of four unsigned 64-bit integers giving
+node, tile count, pixel count and
 checksum. An empty node has zero counts and checksum. Each active file
 has a `Rectangles` index with eight unsigned 64-bit integers per row.
 The following h5py example inspects one tile. Use the native reader or
@@ -2276,9 +2467,9 @@ import h5py
 manifest = Path("images/front/frame-000000/frame.h5")
 root = manifest.parent
 with h5py.File(manifest) as frame:
-    attempt = int(frame["Attempt"][0])
-    channels = int(frame["Channels"][0])
-    node = int(frame["Owners"][0])
+    attempt = int(frame["Storage"].attrs["Attempt"])
+    channels = int(frame["Channels"].attrs["Count"])
+    node = int(frame["Storage/Owners"][0])
 path = root / f"attempt-{attempt}" / f"pack-{node}.h5"
 with h5py.File(path) as pack:
     tile, x, y, w, h, offset, n, checksum = map(
@@ -2340,7 +2531,8 @@ Choose one synchronization mode before starting the service.
 
 1. Set `writer::Limits` once. Choose 1–8 lanes, 1–64 producers per lane,
    1–producers slots and 0–producers pending requests per lane. Each lane
-   has an independent byte ceiling up to 131072 times its slots. Open
+   has a byte ceiling of up to 141312 per slot (138 bytes times
+   1024 pixels). Historical observations keep 131072 per slot. Open
    once per ticket with a fresh directory and capacity within that limit.
    Use strictly increasing (generation, attempt) per lane. The service
    keeps a high water mark even after a claimed attempt fails. Equal
@@ -2369,7 +2561,7 @@ Choose one synchronization mode before starting the service.
    winner before retrying in a new attempt. Retain failures for inspection.
    The timed test exercises a delayed producer, without process loss.
 
-The maximum visible decision count in Image 1.0 is now 134,217,728
+The maximum visible decision count in Image 2.0 remains 134,217,728
 bits. Exterior capacity remains 67,108,864 bits. The byte stream is
 unchanged. Older readers reject visible counts above 67,108,864.
 For the C8 margin layout at 4096 × 3072, the visible count is

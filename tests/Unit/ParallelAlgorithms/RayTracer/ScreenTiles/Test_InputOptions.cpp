@@ -3,18 +3,23 @@
 
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 #include <yaml-cpp/yaml.h>
 #include "Framework/TestHelpers.hpp"
 #include "Framework/TestingFramework.hpp"
 #include "Informer/InfoFromBuild.hpp"
 #include "Options/ParseOptions.hpp"
+#include "ParallelAlgorithms/RayTracer/DiffuseRenderer.hpp"
 #include "ParallelAlgorithms/RayTracer/EventDispatch.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Admission.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/ColoredCheckerboard.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Diagnostics/ScreenProbe.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/LiveFrame.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/OptionTags.hpp"
@@ -35,6 +40,12 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.InputOptions",
                   "[Unit][Parallel]") {
   const std::string input = R"(ScreenTiles:
   Task: Validate
+  Rendering:
+    Backgrounds:
+      - UniformWhite
+      - CelestialDirection
+      - BlackWhiteCheckerboard
+      - AnalyticGalacticPlane
   Background: {KerrSchild: {Mass: 1, SpinZ: 0}}
   Camera:
     Projection: FullSphere
@@ -80,6 +91,87 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.InputOptions",
     return parse(input + "  Parallelization: {" + options + "}\n");
   };
   CHECK(c.snapshot.quiet);
+  const auto prefix = input.substr(0, input.find("  Rendering:"));
+  const auto rest = input.substr(input.find("  Background:"));
+  for (const std::string block :
+       {"", "Rendering:", "Rendering: null", "Rendering: {}",
+        "Rendering: {Backgrounds: null}", "Rendering: {Backgrounds: []}",
+        "Rendering: {Backgrounds: UniformWhite}",
+        "Rendering: {Backgrounds: [0]}",
+        "Rendering: {Backgrounds: [UniformWhite, UniformWhite]}",
+        "Rendering: {Backgrounds: [UniformWhite], Exposure: 2}",
+        "Rendering: {Backgrounds: [BadSky]}",
+        "Rendering: {Backgrounds: [{StarCatalog: {File: x}}]}"}) {
+    CHECK_THROWS_WITH(parse(prefix + "  " + block + "\n" + rest),
+                      Catch::Matchers::ContainsSubstring(
+                          "ScreenTiles.Rendering.Backgrounds"));
+  }
+  using namespace ray_tracing::screen;
+  const Vector north{0., 0., 1.};
+  const Vector marks{1., 1., 1.};
+  CHECK(colored_checkerboard(north) == marks);
+  const Vector first{.9, .2, .3};
+  const Vector second{.9, -.2, .3};
+  CHECK(colored_checkerboard(first) != colored_checkerboard(second));
+  const auto filtered = [&](DiffuseSignals signals) {
+    const std::array<diffuse::Contribution, 4> row{{{1., signals(first)},
+                                                    {2., signals(second)},
+                                                    {2., Colors{}},
+                                                    {3., std::nullopt}}};
+    return diffuse::filter_pixel(.25, row);
+  };
+  const auto reference = filtered({});
+  const std::array<std::pair<size_t, double>, 4> taps{
+      {{0, 1.}, {1, 2.}, {2, 2.}, {3, 3.}}};
+  const std::array<std::optional<Colors>, 4> support{
+      diffuse_skies(first), diffuse_skies(second), Colors{}, std::nullopt};
+  const std::array<Vector, 4> swatches{colored_checkerboard(first),
+                                       colored_checkerboard(second), Vector{},
+                                       marks};
+  const auto rgb =
+      filter_colored(taps, support, swatches, reference.denominator);
+  for (size_t k = 0; k < 3; ++k)
+    CHECK(rgb[k] == approx((swatches[0][k] + 2. * swatches[1][k]) / 8.));
+  for (uint8_t bits = 1; bits < 32; ++bits) {
+    Rendering selection{bits};
+    auto node = YAML::Load(input);
+    auto names = node["ScreenTiles"]["Rendering"]["Backgrounds"];
+    names = YAML::Node(YAML::NodeType::Sequence);
+    for (auto it = backgrounds.rbegin(); it != backgrounds.rend(); ++it)
+      if (selection.contains(it->sky))
+        names.push_back(std::string(it->name));
+    const auto reverse = parse(YAML::Dump(node));
+    names = YAML::Node(YAML::NodeType::Sequence);
+    for (const auto& bg : backgrounds)
+      if (selection.contains(bg.sky))
+        names.push_back(std::string(bg.name));
+    const auto cfg = serialize_and_deserialize(parse(YAML::Dump(node)));
+    CHECK(cfg == reverse);
+    CHECK(cfg.snapshot.image->rendering == selection);
+    CHECK(cfg.frame == c.frame);
+    CHECK((cfg.snapshot.retention == c.snapshot.retention) ==
+          (selection == historical));
+    const auto pixel =
+        filtered({selection.contains(Sky::CelestialDirection),
+                  selection.contains(Sky::BlackWhiteCheckerboard),
+                  selection.contains(Sky::AnalyticGalacticPlane)});
+    CHECK(pixel.unknown == .375);
+    const auto selected_rgb =
+        selection.contains(Sky::ColoredCheckerboard)
+            ? filter_colored(taps, support, swatches, pixel.denominator)
+            : Vector{};
+    selection.components([&](size_t j, const char*) {
+      if (j < 8) {
+        CHECK(pixel.preview_zero[j] == reference.preview_zero[j]);
+        CHECK(std::isnan(pixel.intensity[j]));
+        CHECK(std::isnan(pixel.flux[j]));
+      } else {
+        CHECK(selected_rgb[j - 8] == rgb[j - 8]);
+      }
+    });
+    CHECK(retention::estimate(0, 5, 3, 1, 1, 1, selection.count()).image ==
+          15 * (50 + 8 * selection.count()));
+  }
   auto output = [&](const std::string& extra) {
     return change("Sequence: preview", "Sequence: preview, " + extra);
   };
@@ -287,7 +379,7 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.InputOptions",
       Catch::Matchers::ContainsSubstring("While parsing option ScreenTiles"));
   CHECK_THROWS_WITH(change("Task: Validate", "Task: Synthetic"),
                     Catch::Matchers::ContainsSubstring("Specify Task"));
-  CHECK_THROWS_WITH(change("Task: Validate", "Diagnostic: Validate"),
+  CHECK_THROWS_WITH(parse("ScreenTiles:\n  Diagnostic: Validate\n" + rest),
                     Catch::Matchers::ContainsSubstring("Specify Task"));
   CHECK_THROWS_WITH(
       parse(input + "  Diagnostic: Synthetic\n"),
@@ -355,6 +447,13 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.InputOptions",
   CHECK(still.snapshot.quiet);
   CHECK(still == parse(YAML::Dump(deck("Expert"))));
   auto timed = deck("Sequence");
+  auto subset = YAML::Clone(timed);
+  subset["ScreenTiles"]["Rendering"]["Backgrounds"] =
+      YAML::Load("[ColoredCheckerboard]");
+  const auto later = serialize_and_deserialize(parse(YAML::Dump(subset)));
+  REQUIRE(later.upcoming.size() == 2);
+  for (const auto& event : later.upcoming)
+    CHECK(event.image->rendering.mask == 16);
   const auto sequence = parse(YAML::Dump(timed));
   CHECK(sequence.upcoming.size() == 2);
   CHECK(sequence.snapshot.quiet);

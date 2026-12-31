@@ -113,10 +113,11 @@ def expected(lines, selected):
 
 def image(root, selected):
     with h5py.File(root / "frame.h5", "r") as f:
-        check((int(f["ImageMajor"][0]), int(f["ImageMinor"][0])) == (1, 0))
-        check(int(f["Frame"][0]) == FRAME)
-        check(bytes(f["Choices"][:]) == bytes([1 << selected]))
-        manifest = int(f["ManifestChecksum"][0])
+        attrs = f["Provenance"].attrs
+        check((int(attrs["ImageMajor"]), int(attrs["ImageMinor"])) == (2, 0))
+        check(int(f["Image"].attrs["Frame"]) == FRAME)
+        check(bytes(f["Sampling/Choices"][:]) == bytes([1 << selected]))
+        manifest = int(attrs["ManifestChecksum"])
     with h5py.File(root / "attempt-1/pack-0.h5", "r") as f:
         arrays = tuple(
             f[k][:].tobytes()

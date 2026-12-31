@@ -27,6 +27,7 @@ spectre_target_headers(ScreenTileProtocol
   Admission.hpp
   Capture.hpp
   CentersCheckpoint.hpp
+  ColoredCheckerboard.hpp
   CompactImage.hpp
   GroupedImage.hpp
   ImageOutput.hpp
@@ -38,6 +39,7 @@ spectre_target_headers(ScreenTileProtocol
   OwnerCapture.hpp
   OwnerMask.hpp
   Radix.hpp
+  Rendering.hpp
   Retention.hpp
   Components.hpp
   OptionTags.hpp
@@ -47,7 +49,9 @@ spectre_target_headers(ScreenTileProtocol
   )
 target_link_libraries(ScreenTileProtocol PUBLIC RayTracerCore Parallel Options)
 
-set_property(SOURCE GroupedImage.cpp CompactImage.cpp PhysicalFrame.cpp AnalyticLaunch.cpp LiveFrame.cpp Radix.cpp ScreenProtocol.cpp ScreenResults.cpp
+set_property(SOURCE GroupedImage.cpp CompactImage.cpp PhysicalFrame.cpp
+  AnalyticLaunch.cpp LiveFrame.cpp Radix.cpp ScreenProtocol.cpp
+  ScreenResults.cpp
   APPEND PROPERTY COMPILE_OPTIONS -fno-reciprocal-math -ffp-contract=off)
 
 # Keep ordinary renders available on systems without libcrypto.
@@ -92,7 +96,8 @@ add_library(ScreenWriterService STATIC
   ScreenMessages.hpp
   ScreenObserver.hpp
   ScreenService.decl.h ScreenService.def.h)
-target_include_directories(ScreenWriterService PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
+target_include_directories(ScreenWriterService PUBLIC
+  ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(ScreenWriterService PUBLIC
   ScreenWriterProtocol Charmxx::charmxx)
 target_link_libraries(ScreenTileProtocol PUBLIC ScreenWriterService)

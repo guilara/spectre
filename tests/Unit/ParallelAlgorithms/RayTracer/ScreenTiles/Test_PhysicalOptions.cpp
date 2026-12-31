@@ -10,7 +10,21 @@
 SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.PhysicalOptions",
                   "[Unit][Parallel]") {
   using namespace screen_tiles;
+  const std::string rendering = R"(  Rendering:
+    Backgrounds:
+      - UniformWhite
+      - CelestialDirection
+      - BlackWhiteCheckerboard
+      - AnalyticGalacticPlane
+)";
   const std::string input = R"(ScreenTiles:
+  Logging: Quiet
+  Rendering:
+    Backgrounds:
+      - UniformWhite
+      - CelestialDirection
+      - BlackWhiteCheckerboard
+      - AnalyticGalacticPlane
   PhysicalFrame:
     Projection: FullSphere
     Width: 18
@@ -54,6 +68,7 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.PhysicalOptions",
   CHECK_THROWS_WITH(parse("ScreenTiles: {PhysicalFrame: {Trajectory: {}}}"),
                     Catch::Matchers::ContainsSubstring("Camera.Trajectory"));
   auto hdf = input.substr(0, input.find("    Execution:"));
+  hdf.erase(hdf.find(rendering), rendering.size());
   CHECK_THROWS_WITH(
       parse(hdf + "    Execution: {Action: Synthetic, Output: HDF5}"),
       Catch::Matchers::ContainsSubstring("Diagnostic: Synthetic"));
@@ -100,6 +115,7 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.PhysicalOptions",
   CHECK_THROWS_WITH(parse(grouped),
                     Catch::Matchers::ContainsSubstring("Empty Grouped region"));
   auto replay = product;
+  replay.erase(replay.find(rendering), rendering.size());
   replay.replace(replay.find("Validate"), 8, "Replay");
   CHECK_THROWS_WITH(parse(replay), Catch::Matchers::ContainsSubstring(
                                        "Compact Replay is unsupported"));
@@ -117,6 +133,9 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.PhysicalOptions",
   perspective.replace(perspective.find("PlanningWorkers: 2"), 18,
                       "PlanningWorkers: 0");
   CHECK(parse(perspective).snapshot.operation == Operation::Render);
+  perspective.erase(perspective.find(rendering), rendering.size());
+  CHECK_THROWS_WITH(parse(perspective), Catch::Matchers::ContainsSubstring(
+                                            "Rendering.Backgrounds"));
   perspective.replace(perspective.find("Render"), 6, "Replay");
   CHECK_THROWS_WITH(parse(perspective),
                     Catch::Matchers::ContainsSubstring("Perspective Replay"));

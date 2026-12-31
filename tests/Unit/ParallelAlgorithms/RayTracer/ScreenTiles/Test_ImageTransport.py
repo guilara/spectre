@@ -31,7 +31,19 @@ def decode(path, camera="front", sequence="preview", frame=9007199254741009):
     manifest = path if path.name == "frame.h5" else path / "frame.h5"
     path = manifest.parent
     with h5py.File(manifest) as f:
-        meta = {key: field[:] for key, field in f.items()}
+        meta = {
+            key: np.atleast_1d(value)
+            for group in f.values()
+            for key, value in group.attrs.items()
+        }
+        meta.update(
+            {
+                key: field[:]
+                for group in f.values()
+                for key, field in group.items()
+            }
+        )
+        meta["Camera"] = meta.pop("Name")
     width, height, side, attempt = [
         int(meta[key][0]) for key in ("Width", "Height", "TileSide", "Attempt")
     ]
@@ -47,7 +59,7 @@ def decode(path, camera="front", sequence="preview", frame=9007199254741009):
         and meta["Choices"].dtype == "u1"
     )
     check(
-        [meta[f"Name{i}"][0].decode() for i in range(8)]
+        [r["Name"].decode() for r in meta["Descriptors"]]
         == "white dirR dirG dirB checker bandR bandG bandB".split()
     )
     check(not meta["Owners"].any())
@@ -339,6 +351,15 @@ def exercise(launcher, exe, reader, directory, root):
     validation = copy.deepcopy(document)
     del validation["ScreenTiles"]["Diagnostic"]
     validation["ScreenTiles"]["Task"] = "Validate"
+    validation["ScreenTiles"]["Rendering"] = {
+        "Backgrounds": [
+            "UniformWhite",
+            "CelestialDirection",
+            "BlackWhiteCheckerboard",
+            "AnalyticGalacticPlane",
+        ]
+    }
+    validation["ScreenTiles"]["Output"]["Logging"] = "Quiet"
     check("IMAGE_PLAN" in run(root, 1, validation))
     check(not (root / "images").exists())
     grouped = root / "grouped"

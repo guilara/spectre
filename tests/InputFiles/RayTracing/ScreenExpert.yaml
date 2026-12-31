@@ -16,6 +16,12 @@ ScreenTiles:
   # Render integrates photons. Validate checks the event, sample launches
   # and memory admission on one control tile without integrating.
   Task: Render
+  Rendering:
+    Backgrounds:
+      - UniformWhite
+      - CelestialDirection
+      - BlackWhiteCheckerboard
+      - AnalyticGalacticPlane
   # Kerr black hole in ingoing Kerr-Schild coordinates, at rest at the
   # origin. Geometric units G = c = 1.
   Background:
@@ -93,6 +99,7 @@ ScreenTiles:
         MaxRootWork: 150000
   # Verified HDF5 Image 1.0 observation.
   Output:
+    Logging: Quiet
     # Private root. Identifiers below form a reversible subdirectory.
     Directory: images
     # Scientific run identifier, 1-100 of [A-Za-z0-9._-].

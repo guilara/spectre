@@ -135,5 +135,6 @@ void transpose_row(const Partition& layout, size_t owner, size_t pixel,
                    std::span<Score> scores, bool boundary_only,
                    std::span<const size_t> owned = {});
 /// Project a completed reply onto all local uses. Failed execution is an error.
-std::optional<Colors> replacement(const Reply<Terminal>& row);
+std::optional<Colors> replacement(const Reply<Terminal>& row,
+                                  DiffuseSignals signals = {});
 }  // namespace ray_tracing::screen::diffuse

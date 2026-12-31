@@ -2,6 +2,7 @@
 // See LICENSE.txt for details.
 
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenImage.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/Rendering.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -22,6 +23,32 @@ void text(const std::string& value) {
                       [](char c) { return c >= 32 && c <= 126; }));
 }
 }  // namespace
+Id flat_minor_version(const Image& a) {
+  if (a.legacy.empty())
+    return 0;
+  std::set<std::string> labels;
+  for (const auto& c : a.channels)
+    require(labels.insert(c.name).second);
+  require(!labels.empty());
+  // Image 1.0 has exactly the original eight labels in historical order.
+  // Image 1.1 permits component permutation, including within RGB triplets.
+  bool original = a.channels.size() == 8;
+  size_t pos = 0;
+  for (const auto& bg : backgrounds) {
+    if (!labels.contains(bg.labels[0])) {
+      if (historical.contains(bg.sky))
+        original = false;
+      continue;
+    }
+    for (size_t i = 0; i < bg.width(); ++i) {
+      require(labels.erase(bg.labels[i]) == 1);
+      original = original && a.channels[pos].name == bg.labels[i];
+      ++pos;
+    }
+  }
+  require(labels.empty());
+  return original ? 0 : 1;
+}
 void validate(const Plan& p) {
   const auto& a = p.image;
   for (const auto* v :
@@ -40,18 +67,16 @@ void validate(const Plan& p) {
   if (legacy) {
     text(a.legacy);
   }
-  require(legacy ? a.channels.size() == 8
-                 : (a.channels.size() == 1 || a.channels.size() == 3));
+  require(legacy || a.channels.size() == 1 || a.channels.size() == 3);
+  const auto minor = flat_minor_version(a);
   std::set<std::string> names;
-  const std::array<std::string, 8> diffuse{
-      "white", "dirR", "dirG", "dirB", "checker", "bandR", "bandG", "bandB"};
   for (size_t i = 0; i < a.channels.size(); ++i) {
     const auto& c = a.channels[i];
     text(c.name);
     text(c.space);
     text(c.role);
     require(c.unit == "model" && names.insert(c.name).second &&
-            (!legacy || c.name == diffuse[i]));
+            (!minor || (c.space == "linear" && c.role == "component")));
   }
   require(a.width > 0 && a.height > 0 && a.width <= 65536 &&
           a.height <= 65536 && p.side > 0 && p.side <= 32 && p.nodes > 0 &&
@@ -84,16 +109,17 @@ Rectangle rectangle(const Plan& p, Id tile) {
 }
 void validate(const Image& a, const Tile& t, Id n) {
   const auto k = a.channels.size();
-  require(n > 0 && n <= 1024 && (k == 1 || k == 3 || k == 8) &&
-          t.omega.size() == n && t.unknown.size() == n &&
-          t.causes.size() == n && t.means.size() == n * k &&
-          t.assessment.size() == (k == 8 ? 4 * n : 0));
+  const bool diffuse = !a.legacy.empty();
+  require(
+      n > 0 && n <= 1024 && (diffuse ? k > 0 && k <= 11 : k == 1 || k == 3) &&
+      t.omega.size() == n && t.unknown.size() == n && t.causes.size() == n &&
+      t.means.size() == n * k && t.assessment.size() == (diffuse ? 4 * n : 0));
   for (Id i = 0; i < n; ++i) {
     const double u = t.unknown[i];
     const auto c = t.causes[i];
     require(std::isfinite(t.omega[i]) && t.omega[i] > 0. && u >= 0. &&
             u <= 1. + 1.e-12);
-    if (k == 8) {
+    if (diffuse) {
       require(c == (u == 0. ? Legacy : (Legacy | Unclassified)));
       double sum = 0.;
       for (Id j = 0; j < 4; ++j) {
@@ -112,7 +138,7 @@ void validate(const Image& a, const Tile& t, Id n) {
     }
     for (Id j = 0; j < k; ++j) {
       const auto v = t.means[k * i + j];
-      require(std::isfinite(v) && (k == 8 || (c & Light) != 0 || v == 0.));
+      require(std::isfinite(v) && (diffuse || (c & Light) != 0 || v == 0.));
     }
   }
 }

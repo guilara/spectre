@@ -88,9 +88,10 @@ struct Estimate {
   }
 };
 inline Estimate estimate(uint64_t mask, uint64_t width, uint64_t height,
-                         uint64_t centers, uint64_t keys, uint64_t direct) {
-  return {multiply(114, multiply(width, height)), centers,
-          mask & Beam ? multiply(120, centers) : 0,
+                         uint64_t centers, uint64_t keys, uint64_t direct,
+                         uint64_t channels = 8) {
+  return {multiply(add(50, multiply(8, channels)), multiply(width, height)),
+          centers, mask & Beam ? multiply(120, centers) : 0,
           mask & Refinement ? multiply(25, keys) : 0,
           mask & Endpoints ? multiply(136, add(centers, direct)) : 0};
 }
