@@ -60,6 +60,17 @@ void exercise(const Lookup& reader, const Lookup& second) {
     return result;
   };
   const auto serial = collect(reader);
+  const Lookup shared = reader;
+  std::optional<Star> saved;
+  const auto stopped = shared.visit(all, [&](const Star& star) {
+    saved = star;
+    return false;
+  });
+  check(stopped.cancelled == not serial.empty());
+  check(collect(shared) == serial);
+  if (not serial.empty()) {
+    check(saved.has_value() and saved->observation.source_id == serial.front());
+  }
   for (const auto* other : {&reader, &second}) {
     auto parallel = std::async(std::launch::async, collect, std::cref(*other));
     check(collect(reader) == serial);

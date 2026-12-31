@@ -35,10 +35,12 @@ void exercise(const Response& response) {
   fit.status = 0;
   expect(Status::FailedFit);
   fit.status = 2;
+  expect(Status::PreviewRequired, 1., 0.);
   expect(Status::PreviewRequired);
   check(response.evaluate(fit, model, 1., 1., ColorMode::Preview)
             .xyz.has_value());
   fit.status = 3;
+  expect(Status::MissingColour, 1., 0.);
   expect(Status::MissingColour);
   fit.status = 4;
   expect(Status::MissingColour);
@@ -60,7 +62,9 @@ void exercise(const Response& response) {
   }
   check(response.evaluate(fit, model, 1., 0.).xyz.value() ==
         std::array<double, 3>{});
+  expect(Status::UnsupportedShift, 1.5, 0.);
   fit.shape = 62;
+  expect(Status::UnsupportedShape, 1., 0.);
   expect(Status::UnsupportedShape);
   fit.shape = 61;
   expect(Status::UnsupportedStencil, 1., 0.);
