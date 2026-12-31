@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <utility>
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Actions/Select.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/CentersCheckpoint.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ImageTransport.hpp"
 
 namespace screen_tiles {
@@ -137,6 +138,7 @@ struct WriterNotice {
                 const auto& settings = c.snapshot.image.value();
                 const auto manifest = image::manifest_path(
                     settings.directory, image_identity(settings));
+                checkpoint::image_published(manifest);
                 std::printf("IMAGE_MANIFEST,%s\n", manifest.c_str());
                 std::fflush(stdout);
                 return;

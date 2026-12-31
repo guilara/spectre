@@ -27,6 +27,7 @@ spectre_target_headers(ScreenTileProtocol
   Admission.hpp
   Capture.hpp
   CentersCheckpoint.hpp
+  Deadline.hpp
   ColoredCheckerboard.hpp
   CompactImage.hpp
   GroupedImage.hpp

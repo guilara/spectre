@@ -16,6 +16,7 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <optional>
 #ifdef __linux__
 #include <link.h>
 #endif
@@ -30,9 +31,11 @@
 #include <openssl/evp.h>
 #endif
 
+#include "Options/ParseOptions.hpp"
 #include "ParallelAlgorithms/RayTracer/DiffuseTile.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/LiveFrame.hpp"
 #include "Utilities/Serialization/Serialize.hpp"
+#include "Utilities/System/ParallelInfo.hpp"
 
 namespace screen_tiles::checkpoint {
 namespace {
@@ -48,6 +51,19 @@ void require(bool ok, const char* reason) {
 
 // Installed once by Start before any Prepare message. No live tile pointers.
 std::unique_ptr<Centers> session;
+std::optional<Deadline> deadline;
+std::atomic<bool> resumable{false};
+std::string recovery = "None";
+std::string destination;
+double previous = 0.;
+void report(const char* event, const char* reason) {
+  const double now = sys::wall_time();
+  std::printf("DEADLINE,%s,%s,%s,%.9f,%.9f,%.9f,%.9f,%s\n", event,
+              recovery.c_str(), reason, now, deadline->remaining(now),
+              deadline->reserve(), now - previous, destination.c_str());
+  previous = now;
+  std::fflush(stdout);
+}
 std::atomic<Centers*> active{nullptr};
 
 class Digest {
@@ -168,6 +184,63 @@ void validate(const Row& row, size_t expected) {
 }
 }  // namespace
 
+namespace {
+struct WallclockHours {
+  using type = double;
+  static constexpr Options::String help{
+      "Remaining invocation budget in hours."};
+};
+struct ReserveSeconds {
+  using type = double;
+  static constexpr Options::String help{"Drain, exit and uncertainty."};
+};
+struct CentersSeconds {
+  using type = double;
+  static constexpr Options::String help{
+      "Prepare and integrate or restore centers."};
+};
+struct ParentSeconds {
+  using type = double;
+  static constexpr Options::String help{"Write and verify the Centers parent."};
+};
+struct SelectionSeconds {
+  using type = double;
+  static constexpr Options::String help{"Rebuild and select ordinary keys."};
+};
+struct RaysSeconds {
+  using type = double;
+  static constexpr Options::String help{
+      "Integrate or restore ordinary answers."};
+};
+struct ChildSeconds {
+  using type = double;
+  static constexpr Options::String help{"Write and verify the Rays child."};
+};
+struct ImageSeconds {
+  using type = double;
+  static constexpr Options::String help{"Correct, close and verify the image."};
+};
+}  // namespace
+
+Deadline::Seconds Deadline::parse(const std::string& yaml) {
+  Options::Parser<
+      tmpl::list<WallclockHours, ReserveSeconds, CentersSeconds, ParentSeconds,
+                 SelectionSeconds, RaysSeconds, ChildSeconds, ImageSeconds>>
+      options{"ScreenTiles invocation deadline"};
+  options.parse(yaml);
+  const double hours = options.get<WallclockHours>();
+  if (!std::isfinite(hours) || hours <= 0. || hours > 4294967295. / 3600.)
+    throw std::invalid_argument("Invalid WallclockHours");
+  return {hours * 3600.,
+          options.get<ReserveSeconds>(),
+          options.get<CentersSeconds>(),
+          options.get<ParentSeconds>(),
+          options.get<SelectionSeconds>(),
+          options.get<RaysSeconds>(),
+          options.get<ChildSeconds>(),
+          options.get<ImageSeconds>()};
+}
+
 Centers* current() { return active.load(); }
 
 void initialize(const Config& c, size_t workers, const Ids& reserved) try {
@@ -177,9 +250,21 @@ void initialize(const Config& c, size_t workers, const Ids& reserved) try {
   const auto* read_rays = std::getenv("SPECTRE_SCREEN_RESTART_RAYS");
   const int count = int(stop != nullptr) + int(restart != nullptr) +
                     int(save_rays != nullptr) + int(read_rays != nullptr);
-  if (!count)
+  const char* spec = std::getenv("SPECTRE_SCREEN_DEADLINE");
+  const char* fresh = std::getenv("SPECTRE_SCREEN_CHECKPOINT");
+  if (spec || fresh) {
+    require(
+        spec && !stop && !save_rays && count + int(fresh != nullptr) == 1,
+        "deadline requires one checkpoint or restart path and no manual stop");
+    deadline.emplace(Deadline::parse(spec),
+                     fresh       ? Deadline::Source::Fresh
+                     : read_rays ? Deadline::Source::Rays
+                                 : Deadline::Source::Centers,
+                     c.generation);
+    stop = fresh;
+  } else if (!count)
     return;
-  require(!session && count == 1, "conflicting controls");
+  require(!session && (deadline || count == 1), "conflicting controls");
   if (save_rays)
     stop = save_rays;
   if (read_rays)
@@ -189,6 +274,8 @@ void initialize(const Config& c, size_t workers, const Ids& reserved) try {
   std::ifstream args("/proc/self/cmdline", std::ios::binary);
   std::string arg, input;
   while (std::getline(args, arg, '\0')) {
+    require(!deadline || arg != "+useAbsoluteTime",
+            "deadline requires elapsed Charm wall time");
     if (arg == "--input-file") {
       require(input.empty() && bool(std::getline(args, input, '\0')),
               "expected one --input-file PATH");
@@ -201,13 +288,28 @@ void initialize(const Config& c, size_t workers, const Ids& reserved) try {
   std::printf("CENTERS_EXECUTION,%s,%d\n", epoch.c_str(), getpid());
   session = std::make_unique<Centers>(
       stop ? stop : restart, restart != nullptr, c, workers, reserved,
-      hash_file("/proc/self/exe"), hash_file(input), save_rays || read_rays,
-      runtime_hash());
+      hash_file("/proc/self/exe"), hash_file(input),
+      fresh || save_rays || read_rays, runtime_hash());
   // Process-lifetime lease, released by the kernel even after a hard kill.
   if (restart) {
     static const int lease = ::open(restart, O_RDONLY | O_DIRECTORY);
     require(lease >= 0 && ::flock(lease, LOCK_EX | LOCK_NB) == 0,
             "snapshot already in use");
+  }
+  if (deadline) {
+    destination = fs::absolute(stop ? stop : restart).string();
+    if (restart)
+      recovery = read_rays ? "Rays" : "Centers";
+    const auto action =
+        deadline->decide(Deadline::Gate::Start, c.generation, sys::wall_time());
+    if (action != Deadline::Action::Proceed) {
+      report("FAILED", restart ? "no_progress" : "insufficient_start");
+      throw std::runtime_error(
+          "Insufficient budget. Increase remaining seconds before retrying.");
+    }
+    if (restart && !read_rays)
+      session->prepare_child();
+    report("START", "admitted");
   }
   active.store(session.get());
 } catch (const std::exception& error) {
@@ -223,6 +325,7 @@ Centers::Centers(const fs::path& directory, bool restart, const Config& config,
                  const std::string& runtime)
     : root_(fs::absolute(directory)),
       restart_(restart),
+      restore_child_(restart && rays),
       config_(config),
       owners_(config.placement(workers, reserved)) {
   auto start = Clock::now();
@@ -480,6 +583,21 @@ std::string Centers::ray_header(size_t tile) const {
   return child_prefix(parent_) + header(tile).substr(identity_.size());
 }
 
+void Centers::prepare_child() {
+  require(restart_ && !rays() && !owners_.empty(), "invalid parent");
+  // Do not integrate into a namespace with an existing or partial child.
+  const auto vacant = [&](const fs::path& path) {
+    require(!fs::exists(fs::symlink_status(root_ / path)),
+            "existing Rays data. Inspect the child before restarting");
+  };
+  vacant("rays-manifest");
+  vacant("rays-manifest.pending");
+  for (size_t i = 0; i < owners_.size(); ++i)
+    vacant("ray-" + std::to_string(i));
+  parent_ = hash_file(root_ / "manifest");
+  proofs_.resize(owners_.size());
+}
+
 void Centers::bind_selection(size_t tile, const Round& round,
                              std::span<const Score> scores,
                              const OwnerMask& mask) {
@@ -507,7 +625,7 @@ void Centers::bind_selection(size_t tile, const Round& round,
   const std::string cutoff(round.prefix.begin(), round.prefix.end());
   auto selection = cutoff + mask_hash(eligible);
   auto hash = mask_hash(mask.bytes());
-  if (restart_) {
+  if (restore_child_) {
     require(selection == proof.selection && hash == proof.mask_hash,
             "changed ordinary selection");
   } else {
@@ -521,7 +639,7 @@ void Centers::bind_selection(size_t tile, const Round& round,
 void Centers::save_rays(const TileState& state, size_t tile, size_t pe) {
   auto start = config_.snapshot.quiet ? Clock::time_point{} : Clock::now();
   auto& proof = proofs_.at(tile);
-  require(!restart_ && proof.bound && owners_.at(tile) == pe &&
+  require(!restore_child_ && proof.bound && owners_.at(tile) == pe &&
               state.generation == config_.generation &&
               state.next == Kind::Correct && state.live && state.live->mask &&
               state.live->pending.empty() && !state.live->cursor &&
@@ -627,15 +745,16 @@ void Centers::restore_rays(TileState& state, size_t tile, size_t pe) {
   const auto start =
       config_.snapshot.quiet ? Clock::time_point{} : Clock::now();
   auto& proof = proofs_.at(tile);
-  require(
-      restart_ && proof.bound && !proof.restored && owners_.at(tile) == pe &&
-          state.generation == config_.generation && state.next == Kind::Rays &&
-          state.live && state.live->mask && state.live->records.empty() &&
-          !state.live->cursor && state.live->pending.empty() &&
-          state.live->completed_centers ==
-              config_.layout().owned(tile).size() &&
-          mask_hash(state.live->mask->bytes()) == proof.mask_hash,
-      "stale Rays restore");
+  require(restore_child_ && proof.bound && !proof.restored &&
+              owners_.at(tile) == pe &&
+              state.generation == config_.generation &&
+              state.next == Kind::Rays && state.live && state.live->mask &&
+              state.live->records.empty() && !state.live->cursor &&
+              state.live->pending.empty() &&
+              state.live->completed_centers ==
+                  config_.layout().owned(tile).size() &&
+              mask_hash(state.live->mask->bytes()) == proof.mask_hash,
+          "stale Rays restore");
   const auto restored = read_rays(tile, state.live.get());
   require(restored.checksum == proof.checksum &&
               state.live->records.size() == proof.count,
@@ -660,7 +779,7 @@ void Centers::finish_rays(const Controller& c) const {
               c.choices.size() == config_.layout().cells(),
           "Rays barrier not drained");
   const auto choices = mask_hash(c.choices);
-  if (restart_) {
+  if (restore_child_) {
     for (const auto& proof : proofs_)
       require(proof.restored, "missing Rays restore");
     require(choices == choices_, "changed Choices");
@@ -692,5 +811,89 @@ void Centers::finish_rays(const Controller& c) const {
   commit_manifest(root_, "rays-manifest", index + choices + "\n");
   std::printf("RAYS_COMMITTED,%zu,%.9f,%s\n", c.committed, elapsed(start),
               root_.c_str());
+}
+
+bool stop_at(Deadline::Gate gate, const Controller& controller) {
+  using Gate = Deadline::Gate;
+  using Action = Deadline::Action;
+  auto* file = current();
+  if (!file)
+    return false;
+  if (gate == Gate::Centers && !file->restarting()) {
+    try {
+      file->publish(controller);
+    } catch (...) {
+      if (deadline)
+        report("FAILED", "parent_unverified");
+      throw;
+    }
+    recovery = "Centers";
+    if (!file->rays())
+      return true;
+  }
+  if (gate == Gate::Rays && file->restoring_rays())
+    file->finish_rays(controller);
+  if (!deadline) {
+    if (gate == Gate::Rays && file->rays() && !file->restoring_rays()) {
+      file->finish_rays(controller);
+      return true;
+    }
+    return false;
+  }
+
+  const auto action =
+      deadline->decide(gate, controller.generation, sys::wall_time());
+  const auto* stage = gate == Gate::Centers    ? "CENTERS"
+                      : gate == Gate::Selected ? "SELECTED"
+                                               : "RAYS";
+  switch (action) {
+    case Action::Proceed:
+      report(stage, "continue");
+      return false;
+    case Action::StopCenters:
+      report(stage, "stop_parent");
+      resumable.store(true);
+      return true;
+    case Action::StopRays:
+      report(stage, "commit_child");
+      try {
+        file->finish_rays(controller);
+      } catch (...) {
+        report("FAILED", "child_unverified_ordinary_at_risk");
+        throw;
+      }
+      recovery = "Rays";
+      report("COMMITTED", "child_verified");
+      resumable.store(true);
+      return true;
+    case Action::LostRays:
+      report("FAILED", "insufficient_child_ordinary_at_risk");
+      throw std::runtime_error("Only Centers verified. Ordinary work at risk.");
+    case Action::Refuse:
+      report("FAILED", "no_progress");
+      throw std::runtime_error("Increase remaining budget before restarting.");
+    default:
+      throw std::logic_error("Unknown deadline decision");
+  }
+}
+
+void image_published(const fs::path& path) {
+  if (deadline) {
+    destination = path.string();
+    recovery = "Image";
+  }
+}
+
+bool timed_stop_requested() { return resumable.load(); }
+
+void drained(bool stopped) {
+  if (!deadline)
+    return;
+  if (stopped) {
+    report("STOP", "verified");
+    return;
+  }
+  require(recovery == "Image", "missing timed image publication");
+  report("COMPLETE", "image_published");
 }
 }  // namespace screen_tiles::checkpoint

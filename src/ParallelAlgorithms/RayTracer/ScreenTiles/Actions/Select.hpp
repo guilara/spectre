@@ -11,6 +11,7 @@
 #include "Parallel/GlobalCache.hpp"
 #include "Parallel/Invoke.hpp"
 #include "Parallel/Reduction.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/ImageTransport.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Radix.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenProtocol.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Tags.hpp"
@@ -71,7 +72,12 @@ struct AdvanceSelection {
           if (c.snapshot.image && sum.round.generation < c.generation) {
             return;
           }
-          dispatch_round(cache, *state, state->reduce(c, sum));
+          auto messages = state->reduce(c, sum);
+          if (state->stage == Kind::Select && !state->selection) {
+            transport::checkpoint_terminal(false);
+            return;
+          }
+          dispatch_round(cache, *state, std::move(messages));
         },
         make_not_null(&box));
   }

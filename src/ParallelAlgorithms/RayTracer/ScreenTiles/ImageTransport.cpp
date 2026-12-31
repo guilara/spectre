@@ -6,6 +6,7 @@
 #include <chrono>
 #include <utility>
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/AnalyticLaunch.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/CentersCheckpoint.hpp"
 #include "ScreenService.decl.h"
 
 namespace screen_tiles::transport {
@@ -30,6 +31,7 @@ void drained(void*, void* message) {
   }
   std::puts(stopped ? (rays_stop ? "RAYS_DRAINED" : "CENTERS_DRAINED")
                     : "IMAGE_DRAINED");
+  checkpoint::drained(stopped);
 }
 void receive(void*, void* message) {
   route(writer::Reply::take(static_cast<CkDataMsg*>(message)));

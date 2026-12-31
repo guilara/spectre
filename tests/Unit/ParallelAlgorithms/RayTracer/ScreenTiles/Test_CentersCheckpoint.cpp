@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <openssl/evp.h>
 #include <stdexcept>
@@ -253,6 +254,63 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.CentersCheckpoint",
 }
 
 namespace {
+void deadline_checks() {
+  using D = checkpoint::Deadline;
+  using A = D::Action;
+  using G = D::Gate;
+  using S = D::Source;
+  // 10 reserve, 12 centers, 3 parent, 4 selection, 30 ordinary,
+  // 5 child, 50 image. Independent elapsed-time injections at each join.
+  constexpr D::Seconds spec{120, 10, 12, 3, 4, 30, 5, 50};
+  for (const double delta : {-0.01, 0., 0.01}) {
+    const auto run = [&](G gate, double elapsed, S source = S::Fresh) {
+      D policy(spec, source, 7);
+      for (auto step : {G::Start, G::Centers, G::Selected, G::Rays}) {
+        if (step == gate)
+          return policy.decide(step, 7, elapsed + delta);
+        CHECK(policy.decide(step, 7, 0.) == A::Proceed);
+      }
+      throw std::logic_error("bad test");
+    };
+    CHECK(run(G::Start, 95) == (delta > 0 ? A::Refuse : A::Proceed));
+    CHECK(run(G::Start, 59, S::Centers) ==
+          (delta > 0 ? A::Refuse : A::Proceed));
+    CHECK(run(G::Start, 14, S::Rays) == (delta > 0 ? A::Refuse : A::Proceed));
+    CHECK(run(G::Centers, 71) == (delta > 0 ? A::StopCenters : A::Proceed));
+    CHECK(run(G::Selected, 75) == (delta > 0 ? A::StopCenters : A::Proceed));
+    CHECK(run(G::Rays, 60) == (delta > 0 ? A::StopRays : A::Proceed));
+    CHECK(run(G::Rays, 105) == (delta > 0 ? A::LostRays : A::StopRays));
+    CHECK(run(G::Rays, 60, S::Rays) == (delta > 0 ? A::Refuse : A::Proceed));
+  }
+  D policy(spec, S::Fresh, 7);
+  CHECK_THROWS_WITH(policy.decide(G::Start, 6, 0.), "Stale deadline decision");
+  CHECK(policy.decide(G::Start, 7, 1.) == A::Proceed);
+  CHECK_THROWS_WITH(policy.decide(G::Start, 7, 1.), "Stale deadline decision");
+  CHECK_THROWS_WITH(policy.decide(G::Centers, 7, 0.),
+                    "Stale deadline decision");
+  CHECK(policy.decide(G::Centers, 7, 121.) == A::StopCenters);
+  CHECK_THROWS_WITH(policy.decide(G::Selected, 7, 112.),
+                    "Stale deadline decision");
+  D restart(spec, S::Centers, 7);
+  CHECK(restart.decide(G::Start, 7, 1.) == A::Proceed);
+  CHECK(restart.decide(G::Centers, 7, 90.) == A::Refuse);
+  CHECK_THROWS_WITH(restart.decide(G::Centers, 7, 91.),
+                    "Stale deadline decision");
+  CHECK_THROWS_WITH(
+      D::parse("{WallclockHours: 1}"),
+      Catch::Matchers::ContainsSubstring("You did not specify the options"));
+  for (const auto value :
+       {0., -1., 4294967296., std::numeric_limits<double>::infinity(),
+        std::numeric_limits<double>::quiet_NaN()}) {
+    auto invalid = spec;
+    invalid[2] = value;
+    CHECK_THROWS_WITH(D(invalid, S::Fresh, 1),
+                      "Expected finite positive deadline times");
+  }
+}
+}  // namespace
+
+namespace {
 void rays_checkpoint(size_t numerator) {
   const auto c = fixture(numerator);
   const auto target = c.direct.limit(c.keys());
@@ -292,6 +350,12 @@ void rays_checkpoint(size_t numerator) {
   };
   CHECK_NOTHROW(parent());
   CHECK_THROWS_WITH(open(), "Centers checkpoint: missing Rays manifest");
+  // A timed Centers restart reads its parent and writes a new Rays child.
+  auto resumed = parent();
+  resumed.prepare_child();
+  CHECK(resumed.restarting());
+  CHECK_FALSE(resumed.restoring_rays());
+  auto& producer = numerator == 1 ? resumed : writer;
   Round round{c.frame, c.generation, c.keys(), target};
   round.digit = round.prefix.size();
   const Score equal{false, 1., 0.};
@@ -320,10 +384,10 @@ void rays_checkpoint(size_t numerator) {
   for (size_t t = 0; t < 2; ++t) {
     auto tile = prepare(t);
     const auto& mask = *tile.live->mask;
-    CHECK_THROWS_WITH(writer.save_rays(tile, t, t),
+    CHECK_THROWS_WITH(producer.save_rays(tile, t, t),
                       "Centers checkpoint: owner not at Rays join");
-    writer.bind_selection(t, round, scores[t], mask);
-    CHECK_THROWS_WITH(writer.bind_selection(t, round, scores[t], mask),
+    producer.bind_selection(t, round, scores[t], mask);
+    CHECK_THROWS_WITH(producer.bind_selection(t, round, scores[t], mask),
                       "Centers checkpoint: stale selection");
     for (size_t i = 0; i < mask.bytes().size(); ++i) {
       const auto key = mask.center_at(i);
@@ -338,21 +402,25 @@ void rays_checkpoint(size_t numerator) {
       }
     }
     tile.next = Kind::Correct;
-    writer.save_rays(tile, t, t);
+    producer.save_rays(tile, t, t);
   }
   REQUIRE(barrier.committed == target);
   barrier.slots[0] = 0;
-  CHECK_THROWS_WITH(writer.finish_rays(barrier),
+  CHECK_THROWS_WITH(producer.finish_rays(barrier),
                     "Centers checkpoint: Rays barrier not drained");
   CHECK_FALSE(fs::exists(root / "rays-manifest"));
   CHECK_NOTHROW(parent());
   barrier.slots[0] = 2;
-  writer.finish_rays(barrier);
+  CHECK_THROWS_AS(parent().prepare_child(), std::runtime_error);
+  CHECK_NOTHROW(parent());
+  producer.finish_rays(barrier);
+  CHECK_THROWS_AS(parent().prepare_child(), std::runtime_error);
   CHECK_THROWS_WITH(
       Centers(root, true, fixture(numerator, false), 2, {}, "exe", "input",
               true),
       "Centers checkpoint: wrong identity, stage, layout or checksum");
   auto reader = open();
+  CHECK(reader.restoring_rays());
   CHECK_THROWS_WITH(reader.finish_rays(barrier),
                     "Centers checkpoint: missing Rays restore");
   for (size_t t = 0; t < 2; ++t) {
@@ -478,6 +546,13 @@ void rays_checkpoint(size_t numerator) {
 
 SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.RaysCheckpoint",
                   "[Unit][Parallel]") {
+  deadline_checks();
+  const auto parsed = checkpoint::Deadline::parse(
+      "{WallclockHours: 0.5, ReserveSeconds: 10, CentersSeconds: 12,"
+      " ParentSeconds: 3, SelectionSeconds: 4, RaysSeconds: 30,"
+      " ChildSeconds: 5, ImageSeconds: 50}");
+  CHECK(parsed[0] == 1800.);
+  CHECK(parsed[7] == 50.);
   for (size_t numerator : {0ul, 1ul, 10ul})
     rays_checkpoint(numerator);
 }

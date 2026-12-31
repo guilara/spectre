@@ -1312,7 +1312,7 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
       c.direct.check_request(c.keys(), a.plan.count);
       auto* file = checkpoint::current();
       if (file && file->restarting() &&
-          (next == Kind::Centers || file->rays())) {
+          (next == Kind::Centers || file->restoring_rays())) {
         const bool rays = next == Kind::Rays;
         check(msg.kind == (rays ? Kind::RestoreRays : Kind::Centers) &&
               msg.source == 0 && !msg.ordinal && !msg.count &&
@@ -1870,20 +1870,15 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
       std::printf("END,%d,%.12f\n", int(stage), now());
     for (auto i : slots)
       check(i == n);
-    if (auto* file = checkpoint::current()) {
-      if (stage == Kind::Centers && file->restarting())
-        std::printf("CENTERS_RESTORED_TOTAL,%zu\n", c.layout().cells());
-      if (stage == Kind::Centers && !file->restarting()) {
-        file->publish(*this);
-        if (!file->rays())
-          return {};
-      }
-      if (stage == Kind::Rays && file->rays()) {
-        file->finish_rays(*this);
-        if (!file->restarting())
-          return {};
-      }
-    }
+    if (stage == Kind::Centers && checkpoint::current() &&
+        checkpoint::current()->restarting())
+      std::printf("CENTERS_RESTORED_TOTAL,%zu\n", c.layout().cells());
+    if (stage == Kind::Rays)
+      check(selected_target && committed == *selected_target);
+    using Gate = checkpoint::Deadline::Gate;
+    if ((stage == Kind::Centers && checkpoint::stop_at(Gate::Centers, *this)) ||
+        (stage == Kind::Rays && checkpoint::stop_at(Gate::Rays, *this)))
+      return {};
     completed = 0;
     std::fill(seen.begin(), seen.end(), 0);
     if (stage == (c.mode >= 3 ? Kind::Release : Kind::Render)) {
@@ -1934,12 +1929,11 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
       selected_target = installed;
       stage = Kind::Rays;
     } else if (stage == Kind::Rays) {
-      check(selected_target && committed == *selected_target);
       if (c.snapshot.image && c.snapshot.operation == Operation::Replay)
         std::printf("REPLAY_DENIED,%zu,%zu,0\n", c.snapshot.frame->centers(),
                     committed);
       const auto* file = checkpoint::current();
-      const bool restored = file && file->rays() && file->restarting();
+      const bool restored = file && file->restoring_rays();
       std::printf("%s,%zu,%zu\n",
                   restored ? "DIRECT_RESTORED" : "DIRECT_COMMITTED", generation,
                   committed);
@@ -1978,6 +1972,8 @@ std::vector<Message> Controller::reduce(const Config& c, const Histogram& sum) {
   std::printf("BOUNDARY_MISSED,%zu,%lu\n", generation, sum.missed_boundary);
   selected_target = selection->round.target;
   selection.reset();
+  if (checkpoint::stop_at(checkpoint::Deadline::Gate::Selected, *this))
+    return {};
   stage = Kind::Rays;
   if (!c.snapshot.quiet) {
     std::ostringstream key;
@@ -2006,10 +2002,9 @@ std::vector<Message> Controller::schedule(const Config& c) {
         busy[owners[i] % 64] = true;
       slots[owners[i]] = i;
       const auto* file = checkpoint::current();
-      const auto command =
-          stage == Kind::Rays && file && file->restarting() && file->rays()
-              ? Kind::RestoreRays
-              : stage;
+      const auto command = stage == Kind::Rays && file && file->restoring_rays()
+                               ? Kind::RestoreRays
+                               : stage;
       out.push_back({c, generation, 0, i, 0, 0, command});
       if (stage == Kind::Install) {
         const Partition layout(c.width, c.height, c.side);

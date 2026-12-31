@@ -7,7 +7,9 @@
 #include <pup.h>
 
 #include "Options/String.hpp"
+#include "Parallel/ExitCode.hpp"
 #include "Parallel/Phase.hpp"
+#include "Parallel/PhaseControl/ExecutePhaseChange.hpp"
 #include "Parallel/TypeTraits.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Actions/Exchange.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Components.hpp"
@@ -38,3 +40,28 @@ struct Metavariables {
 static_assert(Parallel::is_array_v<ScreenTile<Metavariables>>);
 static_assert(Parallel::is_singleton_v<FrameControl<Metavariables>>);
 }  // namespace screen_tiles
+
+// The safe joins are simple actions inside Execute. Once they have verified
+// a timed stop, use Main's normal Exit phase, including termination checks,
+// Kokkos finalization and launcher status. ScreenTiles has no trigger list.
+namespace PhaseControl {
+template <>
+inline std::optional<Parallel::Phase> arbitrate_phase_change(
+    const gsl::not_null<tuples::tagged_tuple_from_typelist<
+        get_phase_change_tags<screen_tiles::Metavariables>>*>
+        decisions,
+    const Parallel::Phase phase,
+    const Parallel::GlobalCache<screen_tiles::Metavariables>&) {
+  static_assert(
+      !tmpl::list_contains_v<
+          Parallel::GlobalCache<screen_tiles::Metavariables>::const_tags_list,
+          Tags::PhaseChangeAndTriggers>);
+  if (phase == Parallel::Phase::Execute &&
+      screen_tiles::checkpoint::timed_stop_requested()) {
+    tuples::get<Parallel::Tags::ExitCode>(*decisions) =
+        Parallel::ExitCode::ContinueFromCheckpoint;
+    return Parallel::Phase::Exit;
+  }
+  return std::nullopt;
+}
+}  // namespace PhaseControl

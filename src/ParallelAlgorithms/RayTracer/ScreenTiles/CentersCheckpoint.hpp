@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/Deadline.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Radix.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenProtocol.hpp"
 
@@ -20,6 +21,9 @@ class Centers {
           const Config& config, size_t workers, const Ids& reserved,
           const std::string& executable_hash, const std::string& input_hash,
           bool rays = false, const std::string& runtime = {});
+  // On a timed Centers restart the parent is read but the child is new.
+  void prepare_child();
+  bool restoring_rays() const { return restore_child_; }
   bool restarting() const { return restart_; }
   void save(const TileState& state, size_t tile, size_t pe) const;
   void restore(TileState& state, size_t tile, size_t pe) const;
@@ -48,7 +52,7 @@ class Centers {
   std::vector<Proof> proofs_{};
   std::string parent_{}, choices_{};
   std::filesystem::path root_;
-  bool restart_;
+  bool restart_, restore_child_;
   Config config_;
   Ids owners_;
   std::string identity_;
@@ -58,4 +62,10 @@ class Centers {
 /// Only the single-process multicore executable installs a session.
 void initialize(const Config& c, size_t workers, const Ids& reserved);
 Centers* current();
+/// Controller only. True latches a verified stop before the next dispatch.
+bool stop_at(Deadline::Gate gate, const Controller& controller);
+/// Called only after the transport watchdog observes quiescence.
+void drained(bool stopped);
+bool timed_stop_requested();
+void image_published(const std::filesystem::path& path);
 }  // namespace screen_tiles::checkpoint
