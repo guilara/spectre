@@ -30,7 +30,9 @@ def launch(command, root, valid=True):
 
 
 def decode(path, camera="front", sequence="preview", frame=9007199254741009):
-    with h5py.File(path / "frame.h5") as f:
+    manifest = path if path.name == "frame.h5" else path / "frame.h5"
+    path = manifest.parent
+    with h5py.File(manifest) as f:
         meta = {key: field[:] for key, field in f.items()}
     width, height, side, attempt = [
         int(meta[key][0]) for key in ("Width", "Height", "TileSide", "Attempt")
@@ -175,6 +177,18 @@ def trajectory(directory, root, run):
         run(folder, 1, deck_for([i], True))
         (path,) = frames(folder)
         controls.append(decode(path, frame=first + i))
+    # Use the still camera and frame numbers with dispatch denied.
+    short = deck_for(range(3))
+    for i, event in enumerate(
+        short["ScreenTiles"]["Camera"]["Trajectory"]["Events"]
+    ):
+        event["Frame"] = i
+    folder = root / "short"
+    log = run(folder, 1, short)
+    for i in range(3):
+        relative = f"images/front/frame-{i:06d}/frame.h5"
+        check(log.count(f"IMAGE_MANIFEST,{relative}\n") == 1)
+        decode(folder / relative, frame=i)
     for count, pes, slots in [(1, 1, 1), (3, 2, 1), (16, 4, 2)]:
         folder = root / f"sequence{count}"
         log = run(folder, pes, deck_for(range(count), slots=slots))
@@ -241,22 +255,16 @@ def trajectory(directory, root, run):
     log = run(occupied, 2, deck_for(range(3)), valid=False)
     check("output exists" in log and "START," not in log)
     check(frames(occupied) == [winner.parent] and winner.read_bytes() == saved)
-    # A file in place of the directory leaves both destinations absent
-    # at preflight but blocks directory creation by the second writer.
+    # Preflight rejects a blocked later event before the first dispatch.
     folder = root / "fault"
     blocked = folder / mid
     blocked.parent.mkdir(parents=True)
     blocked.write_bytes(b"blocked")
     log = run(folder, 2, deck_for(range(3)), valid=False)
     check(blocked.read_bytes() == b"blocked")
-    check(len(frames(folder)) == 1)
-    decode(frames(folder)[0], frame=first)
-    check(f"FRAME_FAILED,{first+1}" in log)
-    check(
-        log.count("IMAGE_PUBLISHED,") == 1
-        and "IMAGE_OPEN,9713" not in log
-        and log.count("START,") == 2
-    )
+    check(not frames(folder))
+    check("output exists" in log and "START," not in log)
+    check("IMAGE_MANIFEST," not in log)
 
 
 def exercise(launcher, exe, reader, directory, root):
@@ -328,15 +336,7 @@ def exercise(launcher, exe, reader, directory, root):
         axis=1,
     )
     proof = (data / "decision").read_bytes()[504:-8]
-    logical = (
-        Path("images")
-        / ("run-" + b"demo".hex())
-        / ("camera-" + b"front".hex())
-        / ("sequence-" + b"preview".hex())
-        / "frame-9007199254741009"
-        / ("exposure-" + b"instant".hex())
-        / ("pass-" + b"corrected".hex())
-    )
+    logical = Path("images/front/frame-9007199254741009")
     for pes, origin, offset in [
         (1, 0, 9007199254741009),
         (2, 9007199254741000, 9),
@@ -351,8 +351,10 @@ def exercise(launcher, exe, reader, directory, root):
             and log.count("IMAGE_WAIT,") == 6
             and "IMAGE_DRAINED" in log
         )
+        check(log.count(f"IMAGE_MANIFEST,{logical}/frame.h5\n") == 1)
+        check(f"IMAGE_PATH,{logical}\n" in log)
         path = d / logical
-        meta, pixels = decode(path)
+        meta, pixels = decode(path / "frame.h5")
         check(
             meta["Choices"].tobytes() == proof
             and pixels.tobytes() == control.tobytes()
@@ -377,25 +379,19 @@ def exercise(launcher, exe, reader, directory, root):
             check(winner == (path / "frame.h5").read_bytes())
         else:
             check(all(np.array_equal(expected[k], meta[k]) for k in expected))
-    for camera, sequence in [("rear", "preview"), ("front", "next")]:
-        d = root / "pe2"
-        run(
-            d,
-            2,
-            changed("Output", Camera=camera, Sequence=sequence),
-        )
-        other_path = (
-            str(logical)
-            .replace(b"front".hex(), camera.encode().hex())
-            .replace(b"preview".hex(), sequence.encode().hex())
-        )
-        other, repacked = decode(d / other_path, camera, sequence)
-        check(other["CoordinateTime"][0] == 0)
-        check(
-            other["Choices"].tobytes() == proof
-            and repacked.tobytes() == control.tobytes()
-        )
-    check(len(list(d.rglob("frame.h5"))) == 3)
+    d = root / "pe2"
+    for change in ({"Sequence": "next"}, {"Run": "other"}):
+        failure = run(d, 2, changed("Output", **change), valid=False)
+        check("output exists" in failure and "START," not in failure)
+        check("IMAGE_MANIFEST," not in failure)
+    run(d, 2, changed("Output", Camera="rear"))
+    other, repacked = decode(d / "images/rear" / logical.name, "rear")
+    check(other["CoordinateTime"][0] == 0)
+    check(
+        other["Choices"].tobytes() == proof
+        and repacked.tobytes() == control.tobytes()
+    )
+    check(len(list(d.rglob("frame.h5"))) == 2)
     large = changed("Camera", Resolution=[57, 51])
     cfg = large["ScreenTiles"]
     cfg["Refinement"]["SharedSamples"]["Fraction"] = [1, 1]

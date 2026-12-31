@@ -2026,14 +2026,52 @@ to resolve the configuration references. Set the global unsigned
 `Parallelization` accepts `WriterSlots` (1 to 64) and a positive
 `Attempt`, both defaulting to one.
 
-The IMAGE_PATH line gives the observation directory under Directory.
-Components in order are run-, camera-, sequence-, frame-, exposure- and
-pass- with lowercase hexadecimal identifier bytes except for the decimal
-frame. Exposure is instant and pass is corrected. Each attempt stages in
-its own attempt-N subdirectory. Consume only a verified frame.h5 after
-IMAGE_PUBLISHED, IMAGE_DRAINED and successful exit. A second publication
-fails even with a new attempt. Preserve the winner and use a fresh root
-for independent reruns. There is no automatic restart.
+For ScreenStill the public entry point is `images/front/frame-000000/frame.h5`.
+A relative `Directory` resolves from the working directory. Use one fresh
+working directory or output root per independent run or sequence. The
+manifest retains both identifiers even though the path omits them.
+The camera component retains ASCII letters, digits, hyphens and underscores.
+Encode each other byte as uppercase `%HH`, including dots (`%2E`), percent
+(`%25`) and separators (`%2F` for slash). This filesystem rule does not
+extend the accepted YAML or Image 1.0 character sets. Frames use decimal
+with at least six digits. Only the pair `instant` and `corrected` omits
+both suffixes. Other pairs include both encoded components, for example
+`images/front/frame-1000000/exposure-instant/pass-raw/frame.h5`.
+
+`IMAGE_PATH` reports the planned frame directory. After commitment,
+`IMAGE_MANIFEST,images/front/frame-000000/frame.h5` gives the usable path.
+Split at the first comma. Output roots cannot contain line breaks. Check
+`IMAGE_PUBLISHED`, `FRAME_DRAIN`, `IMAGE_DRAINED` and successful exit.
+Open the exact manifest with the native Image 1.0 reader.
+
+~~~cpp
+const auto plan =
+    screen_tiles::image::read("images/front/frame-000000/frame.h5");
+~~~
+
+Older manifests remain readable in place. For example, the old layout for
+run `demo`, camera `front` and sequence `still` used lowercase hexadecimal
+identifier bytes and an unpadded decimal frame number.
+
+~~~cpp
+const auto old_plan = screen_tiles::image::read(
+    "images/run-64656d6f/camera-66726f6e74/sequence-7374696c6c/frame-0/"
+    "exposure-696e7374616e74/pass-636f72726563746564/frame.h5");
+~~~
+
+Given a populated `Image`,
+`screen_tiles::image::find_manifest(directory, image)` checks both exact
+paths, verifies the unique winner and compares run, camera, sequence,
+frame, exposure and pass. Ambiguity, corruption and mismatches are errors.
+Explicit reads need no discovery.
+
+Use trusted, private, case-sensitive roots with hard links. Keep mixed-version
+writers in separate roots. Legacy checks use the requested run and sequence.
+A winner in either layout blocks another publication. A failed attempt
+reserves its number. Use a new attempt number for a retry. There is no
+automatic restart. Preserve the whole frame subtree when moving an image,
+including `attempt-N/pack-*.h5` and the intentional `pending.h5` hard link.
+Only `frame.h5` selects the winning attempt. Never choose by directory order.
 
 #### Plan retention and control logging
 
@@ -2225,8 +2263,9 @@ from pathlib import Path
 
 import h5py
 
-root = Path("demo-left-7")
-with h5py.File(root / "frame.h5") as frame:
+manifest = Path("images/front/frame-000000/frame.h5")
+root = manifest.parent
+with h5py.File(manifest) as frame:
     attempt = int(frame["Attempt"][0])
     channels = int(frame["Channels"][0])
     node = int(frame["Owners"][0])

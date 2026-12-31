@@ -10,8 +10,7 @@
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/WriterProtocol.hpp"
 
 namespace screen_tiles {
-std::string observation_path(const std::string& root,
-                             const image::Image& observation);
+image::Image image_identity(const ImageOptions& settings);
 image::Plan image_plan(const Config& c, std::vector<uint8_t> choices);
 void collect_mask(const Config& c, const Message& msg,
                   std::vector<uint8_t>& choices);

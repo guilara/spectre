@@ -128,6 +128,10 @@ struct WriterNotice {
                     r.ticket.generation, r.ticket.attempt, reply.count,
                     reply.concurrency, reply.peak, reply.writing, reply.closing,
                     reply.publication);
+                const auto& settings = c.snapshot.image.value();
+                const auto manifest = image::manifest_path(
+                    settings.directory, image_identity(settings));
+                std::printf("IMAGE_MANIFEST,%s\n", manifest.c_str());
                 std::fflush(stdout);
                 return;
               }

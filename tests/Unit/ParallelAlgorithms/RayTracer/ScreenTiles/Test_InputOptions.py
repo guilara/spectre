@@ -169,6 +169,18 @@ def exercise(launcher, exe, reader, directory, root):
             and "IMAGE_DRAINED" in quiet
         )
         check(len(frames(silent)) == count)
+        for text in (quiet, comparison):
+            check(
+                [
+                    line
+                    for line in text.splitlines()
+                    if line.startswith("IMAGE_MANIFEST,")
+                ]
+                == [
+                    f"IMAGE_MANIFEST,images/front/frame-{first+i:06d}/frame.h5"
+                    for i in range(count)
+                ]
+            )
         for i, (a, b) in enumerate(zip(frames(ref), frames(silent))):
             compare(a, b, first + i)
         for mode, text in (("Comparison", comparison), ("Quiet", quiet)):
@@ -209,17 +221,15 @@ def exercise(launcher, exe, reader, directory, root):
             compare(b, copy_path, first + i)
 
     middle = frames(dest)[1].relative_to(dest)
-    # Preflight sees no product, but the second writer cannot open its path.
+    # A blocked second destination rejects the whole sequence at preflight.
     failure = root / "quiet-failure"
     blocked = failure / middle
     blocked.parent.mkdir(parents=True)
     blocked.write_bytes(b"blocked")
     log = run(failure, muted, valid=False)
-    check(f"FRAME_FAILED,{first + 1}" in log)
-    check(log.count("IMAGE_PUBLISHED,") == 1 and "IMAGE_OPEN,9713" not in log)
+    check("output exists" in log and "START," not in log)
+    check("IMAGE_MANIFEST," not in log and not frames(failure))
     check(blocked.read_bytes() == b"blocked")
-    check(len(frames(failure)) == 1)
-    compare(frames(silent)[0], frames(failure)[0], first)
     for leaf in ("frame.h5", "attempt-1"):
         folder = root / leaf
         blocked = folder / middle / leaf

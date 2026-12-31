@@ -8,7 +8,9 @@
 #include <bit>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <limits>
+#include <map>
 #include <stdexcept>
 
 namespace {
@@ -178,6 +180,117 @@ void example(const fs::path& root) {
   }
   expect(read(left).attempt == base);
 }
+// Small, equal-tiling regression frames only. Decode both through the full
+// reader. Key by position so pack ownership and traversal order do not matter.
+void compare(const fs::path& before, const fs::path& after) {
+  std::map<std::pair<Id, Id>, Tile> tiles;
+  const auto first =
+      read(before, [&](const auto& r, const auto&, const Tile& t) {
+        expect(tiles.emplace(std::pair{r.x, r.y}, t).second);
+      });
+  const auto equal = [](const auto& a, const auto& b) {
+    return a.size() == b.size() &&
+           (a.empty() ||
+            std::memcmp(a.data(), b.data(), a.size() * sizeof(a[0])) == 0);
+  };
+  const auto second = read(after, [&](const auto& r, const auto&,
+                                      const Tile& t) {
+    const auto it = tiles.find({r.x, r.y});
+    expect(it != tiles.end());
+    const auto& original = it->second;
+    if (!equal(original.omega, t.omega) ||
+        !equal(original.unknown, t.unknown) ||
+        !equal(original.causes, t.causes) || !equal(original.means, t.means) ||
+        !equal(original.assessment, t.assessment)) {
+      throw std::runtime_error("Decoded image arrays differ at " +
+                               std::to_string(r.x) + "," + std::to_string(r.y));
+    }
+    tiles.erase(it);
+  });
+  const auto& a = first.image;
+  const auto& b = second.image;
+  expect(tiles.empty() && first.side == second.side && a.width == b.width &&
+         a.height == b.height && a.choices == b.choices && a.run == b.run &&
+         a.sequence == b.sequence && a.camera == b.camera &&
+         a.frame == b.frame && a.exposure == b.exposure && a.pass == b.pass);
+  std::puts("Image identity, choices and decoded pixel arrays match");
+}
+
+void paths(const fs::path& root) {
+  auto p = fixture(7, 1, 7);
+  auto& a = p.image;
+  a.camera = "front";
+  a.frame = 0;
+  expect(manifest_path("images", a) == "images/front/frame-000000/frame.h5");
+  a.frame = 1;
+  expect(manifest_path(root, a) == root / "front/frame-000001/frame.h5");
+  a.frame = base;
+  const auto file = root / "front/frame-9007199254741009/frame.h5";
+  expect(manifest_path(root, a) == file);
+  a.pass = "raw";
+  expect(manifest_path(root, a) ==
+         file.parent_path() / "exposure-instant/pass-raw/frame.h5");
+  a.exposure = "a/b";
+  expect(manifest_path(root, a) ==
+         file.parent_path() / "exposure-a%2Fb/pass-raw/frame.h5");
+  a.pass = "corrected";
+  expect(manifest_path(root, a) ==
+         file.parent_path() / "exposure-a%2Fb/pass-corrected/frame.h5");
+  a.exposure = "instant";
+  a.camera = "/../.%2F\\_A-9\xc3\xa9";
+  expect(manifest_path(root, a).parent_path().parent_path() ==
+         root / "%2F%2E%2E%2F%2E%252F%5C_A-9%C3%A9");
+  fails([&] { validate(p); });  // Image 1.0 text still requires ASCII.
+  for (const auto& bad : {std::string{}, std::string("x\0y", 3),
+                          std::string(86, '.'), std::string(256, 'x')}) {
+    a.camera = bad;
+    fails([&] { manifest_path(root, a); });
+  }
+  a.camera = "front";
+  auto long_root = root;
+  for (int i = 0; i < 45; ++i)
+    long_root /= std::string(100, 'x');
+  fails([&] { manifest_path(long_root, a); });
+
+  // Independently encoded layout of the same six identifiers.
+  const auto old =
+      root /
+      "run-74657374/camera-66726f6e74/sequence-70616972/"
+      "frame-9007199254741009/exposure-696e7374616e74/pass-636f72726563746564";
+  fs::create_directories(old / "attempt-2");
+  fails([&] { check_destination(root, a, 2); });
+  fails([&] { find_manifest(root, a); });
+  check_destination(root, a, p.attempt);
+  const auto dir = file.parent_path();
+  begin(dir, p);
+  fails([&] { check_destination(root, a, p.attempt); });
+  PackWriter left(dir, p, 0), right(dir, p, 1);
+  for (Id i = 0; i < p.owners.size(); ++i) {
+    (p.owners[i] == 0 ? left : right)
+        .submit(p.generation, p.attempt, i, pixels(p, i));
+  }
+  const std::vector<Receipt> receipts{left.finish(), right.finish()};
+  publish(dir, p, receipts);
+  expect(fs::equivalent(file, dir / "attempt-7/pending.h5"));
+  fails([&] { publish(dir, p, receipts); });
+  expect(find_manifest(root, a) == file);
+  stream(file);
+  for (auto field : {&Image::run, &Image::sequence}) {
+    auto conflict = a;
+    conflict.*field += "-other";
+    fails([&] { check_destination(root, conflict, 8); });
+    fails([&] { find_manifest(root, conflict); });
+  }
+  fs::copy(dir, old, fs::copy_options::recursive);
+  fails([&] { find_manifest(root, a); });
+  fs::rename(dir, root / "saved");
+  expect(find_manifest(root, a) == old / "frame.h5");
+  fails([&] { check_destination(root, a, 8); });
+  stream(old / "frame.h5");
+  fs::create_directory_symlink(root / "saved", dir);
+  fails([&] { find_manifest(root, a); });
+  fails([&] { check_destination(root, a, 8); });
+}
 void competitor(const fs::path& root, Id attempt) {
   auto p = fixture(7, 1, attempt);
   begin(root, p);
@@ -192,7 +305,17 @@ int main(int argc, char** argv) try {
   expect(argc >= 3);
   const std::string mode = argv[1];
   const fs::path root = argv[2];
-  if (mode == "write") {
+  if (mode == "compare" && argc == 4) {
+    compare(root, argv[3]);
+  } else if (mode == "paths") {
+    paths(root);
+  } else if (mode == "verify") {
+    const auto plan = read(root);
+    std::printf("Verified frame %llu, attempt %llu, %zu tiles\n",
+                static_cast<unsigned long long>(plan.image.frame),
+                static_cast<unsigned long long>(plan.attempt),
+                plan.owners.size());
+  } else if (mode == "write") {
     example(root);
   } else if (mode == "next") {
     stream(root, base + 2);

@@ -71,6 +71,18 @@ void validate(const Image& image, const Tile& data, Id pixels);
 double strict_mean(double preview, double unknown);
 double flux(double omega, double preview, double unknown);
 
+/// Resolve an Image 1.0 destination below the configured output directory.
+std::filesystem::path manifest_path(const std::filesystem::path& root,
+                                    const Image& image);
+/// Check both layouts before starting work. Exclusive creation still arbitrates
+/// races.
+void check_destination(const std::filesystem::path& root, const Image& image,
+                       Id attempt);
+/// Fully verify the unique current or legacy winner and its six identity
+/// fields.
+std::filesystem::path find_manifest(const std::filesystem::path& root,
+                                    const Image& image);
+
 /// Use a private directory per observation. Serialize ALL process HDF5
 /// users externally, including construction, callbacks and destruction.
 void begin(const std::filesystem::path& root, const Plan& plan);
@@ -93,6 +105,7 @@ class PackWriter {
 void publish(const std::filesystem::path& root, Plan plan,
              const std::vector<Receipt>& receipts);
 enum class Integrity { Quick, Full };
+/// Read a published frame.h5 or its containing directory in either layout.
 /// Data is provisional until read returns. Visitor receives a whole
 /// intersecting tile and its clipped global window, borrowed for this call.
 using Visitor =

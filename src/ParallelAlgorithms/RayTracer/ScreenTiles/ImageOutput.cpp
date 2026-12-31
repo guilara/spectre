@@ -20,38 +20,27 @@ void require(bool valid) {
   }
 }
 }  // namespace
-std::string observation_path(const std::string& root, const image::Image& a) {
-  auto encode = [](const std::string& id) {
-    std::string result;
-    constexpr char digits[] = "0123456789abcdef";
-    for (unsigned char ch : id) {
-      result += digits[ch >> 4];
-      result += digits[ch & 15];
-    }
-    return result;
-  };
-  return (std::filesystem::path(root) / ("run-" + encode(a.run)) /
-          ("camera-" + encode(a.camera)) / ("sequence-" + encode(a.sequence)) /
-          ("frame-" + std::to_string(a.frame)) /
-          ("exposure-" + encode(a.exposure)) / ("pass-" + encode(a.pass)))
-      .string();
+image::Image image_identity(const ImageOptions& settings) {
+  image::Image a{};
+  a.run = settings.run;
+  a.camera = settings.camera;
+  a.sequence = settings.sequence;
+  a.frame = settings.frame;
+  a.exposure = "instant";
+  a.pass = "corrected";
+  return a;
 }
 image::Plan image_plan(const Config& c, std::vector<uint8_t> choices) {
   const auto& f = *c.snapshot.frame;
   const auto& settings = c.snapshot.image.value();
   image::Plan p{};
+  p.image = image_identity(settings);
   auto& a = p.image;
   a.width = c.width;
   a.height = c.height;
-  a.run = settings.run;
-  a.camera = settings.camera;
-  a.sequence = settings.sequence;
-  a.frame = settings.frame;
   a.epoch = f.event.epoch;
   a.proper_time = settings.proper_time;
   a.clock_origin = settings.clock_origin;
-  a.exposure = "instant";
-  a.pass = "corrected";
   a.config = "PhysicalFrame-v1/" + std::to_string(c.frame);
   a.observer = "KerrSchild-v1/" + std::to_string(f.trajectory());
   a.projection = std::string(f.horizontal == 0. ? "FullSphere/"

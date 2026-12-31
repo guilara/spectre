@@ -534,7 +534,7 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.ImageOutput",
       ImageOptions{"root", "run", "camera", "sequence", global, 1};
   auto& settings = *c.snapshot.image;
   auto p = image_plan(c, std::vector<uint8_t>(32));
-  const auto key = observation_path("root", p.image);
+  const auto key = image::manifest_path("root", p.image);
   CHECK_FALSE(p.image.proper_time);
   for (auto origin : {0UL, global - 5}) {
     const auto offset = global - origin;
@@ -544,14 +544,16 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.ImageOutput",
     auto next = image_plan(c, p.image.choices);
     CHECK(next.image.frame == global);
     CHECK(next.image.config == p.image.config);
-    CHECK(observation_path("root", next.image) == key);
+    CHECK(image::manifest_path("root", next.image) == key);
   }
   for (auto field :
        {&image::Image::run, &image::Image::camera, &image::Image::sequence,
         &image::Image::exposure, &image::Image::pass}) {
     auto other = p.image;
     (other.*field) += "x";
-    CHECK(observation_path("root", other) != key);
+    const bool omitted =
+        field == &image::Image::run || field == &image::Image::sequence;
+    CHECK((image::manifest_path("root", other) == key) == omitted);
   }
   settings.proper_time = 4.5;
   settings.clock_origin = "origin";

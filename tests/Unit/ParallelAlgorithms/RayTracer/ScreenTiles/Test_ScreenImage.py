@@ -185,6 +185,22 @@ def run(exe, mode, path, status=0):
 
 
 def test(exe, root):
+    paths = root / "paths"
+    run(exe, "paths", paths)
+    old = (
+        paths
+        / "run-74657374/camera-66726f6e74/sequence-70616972"
+        / f"frame-{BASE}/exposure-696e7374616e74/pass-636f72726563746564"
+    )
+    for directory in (paths / "saved", old):
+        run(exe, "verify", directory / "frame.h5")
+        verify(directory, 7, 1, 7, camera=b"front")
+    subprocess.run(
+        [exe, "compare", old / "frame.h5", paths / "saved/frame.h5"],
+        check=True,
+    )
+    (old / "attempt-7/pack-0.h5").unlink()
+    run(exe, "verify", old / "frame.h5", 2)
     run(exe, "write", root)
     for name, side, n, attempt in [
         ("left", 32, 1, BASE),

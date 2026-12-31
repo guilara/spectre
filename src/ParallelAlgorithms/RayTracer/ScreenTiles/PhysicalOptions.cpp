@@ -13,6 +13,7 @@
 #include "ParallelAlgorithms/RayTracer/RaySources/CameraSequence.hpp"
 
 #include "ParallelAlgorithms/RayTracer/PerspectiveFilter.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/ImageOutput.hpp"
 #include "ParallelAlgorithms/RayTracer/SharedSampling.hpp"
 
 namespace screen_tiles::OptionTags {
@@ -445,6 +446,9 @@ void validate_image_options(const Config& c) {
       throw std::invalid_argument(
           "Image Run, Camera and Sequence require 1..100 identifier "
           "characters");
+  if (c.verify) {
+    image::check_destination(i.directory, image_identity(i), s.attempt);
+  }
 }
 void validate_sequence(const PhysicalFrame& f,
                        std::vector<ray_tracing::ObserverState> events) {

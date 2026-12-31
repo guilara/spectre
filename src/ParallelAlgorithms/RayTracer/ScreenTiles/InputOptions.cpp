@@ -9,7 +9,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <filesystem>
 #include <iomanip>
 #include <limits>
 #include <memory>
@@ -689,27 +688,6 @@ void point(PhysicalFrame& f, const Aim& aim) {
   orient(f, aim.target, aim.up, velocity);
 }
 
-std::string path_for(const ImageOptions& id, size_t attempt, bool publish) {
-  image::Image a{};
-  a.run = id.run;
-  a.camera = id.camera;
-  a.sequence = id.sequence;
-  a.frame = id.frame;
-  a.exposure = "instant";
-  a.pass = "corrected";
-  const std::filesystem::path dir = observation_path(id.directory, a);
-  if (publish) {
-    for (const auto& path :
-         {dir / "frame.h5", dir / ("attempt-" + std::to_string(attempt))}) {
-      const auto status = std::filesystem::symlink_status(path);
-      require(status.type() == std::filesystem::file_type::not_found,
-              "Frame " + std::to_string(id.frame) +
-                  " output exists: " + path.string());
-    }
-  }
-  return (dir / "frame.h5").string();
-}
-
 Config resolve(const Parser<Fields>& parser, bool diagnostic, bool bytes) {
   Config c{};
   c.mode = 6;
@@ -899,8 +877,9 @@ Config resolve(const Parser<Fields>& parser, bool diagnostic, bool bytes) {
       show("Top", f.event.up);
       show("Right", f.event.right);
       report << " trajectory=" << f.trajectory() << " sampling=" << f.sampling()
-             << " decision=" << c.frame
-             << " path=" << path_for(id, s.attempt, c.verify) << "\n";
+             << " decision=" << c.frame << " path="
+             << image::manifest_path(id.directory, image_identity(id)).string()
+             << "\n";
     } catch (const std::exception& error) {
       throw std::invalid_argument(
           "Camera event " + std::to_string(i) + " Frame " +
