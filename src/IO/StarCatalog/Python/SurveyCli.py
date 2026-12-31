@@ -9,6 +9,7 @@ from pathlib import Path
 import click
 import numpy as np
 
+from .Package import package
 from .Survey import need
 from .SurveySource import validate_source_manifest
 
@@ -16,6 +17,9 @@ from .SurveySource import validate_source_manifest
 @click.group()
 def survey():
     """Verify, import or acquire a Gaia DR4 survey."""
+
+
+survey.add_command(package)
 
 
 def source(f):

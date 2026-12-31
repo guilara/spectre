@@ -810,6 +810,100 @@ in linear g on each log channel, then includes log amplitude and log
 mu before exponentiation. No file opens or mutable shared scratch are
 needed per image. See the photometry credits and data terms above.
 
+## Portable Gaia DR4 D1 catalogues
+
+Build StarCheckD1 with Python enabled and Boost 1.90 or newer. Put the
+same build's bin directory on PATH. Run
+`spectre star-catalog package --help`. The following commands assemble
+the pinned complete deep and ranked selections. Use a private output
+directory on the same filesystem as its parent, one writer, immutable
+sources and no concurrent changes to the destination. Use an absent
+destination for the first stage. Do not feed unpublished files to clients.
+
+~~~bash
+pkg() { spectre star-catalog package "$@"; }
+a=(--base "$I/Original" --fits "$J/Original" --response "$XYZ"
+   --notices "$J")
+pkg plan "${a[@]}"
+pkg stage "$root" "${a[@]}"
+# Only after independent verification and lookup for the exact index.
+pkg complete "$root" --index "$AIndex" --index-pin "$AIndexSHA" \
+  --verified-lookup
+# Retain the printed inventory SHA256 separately as LMC_SHA.
+pkg verify "$root/LMC.yaml" --pin "$LMC_SHA"
+pkg list "$root/LMC.yaml" --pin "$LMC_SHA"
+e=(--base "$I/Exterior" --fits "$J/Exterior" --index "$EIndex")
+pkg plan --population Exterior "${e[@]}"
+# Apply the same approval requirement to Exterior.
+pkg extend "$root" "${e[@]}" --index-pin "$EIndexSHA" \
+  --verified-lookup --lmc-pin "$LMC_SHA"
+pkg verify "$root/AllSky.yaml" --pin "$ALL_SHA"
+~~~
+
+I and J hold the verified bases and fits respectively. J also supplies
+LICENSE.txt, extinction.LICENSE and upstream.md. XYZ is the absolute
+shifted table local.bin. Plan counts inputs and estimates 4 KiB rounding.
+Allow extra space for directories, inventory, descriptor and filesystem
+metadata. Input verification occurs during assembly. The lookup option
+is an operator attestation. Retain independent verification and query
+receipts for each tree pin. The packaging command additionally reopens
+the copied tree and validates its base and D1 bindings natively.
+
+### StarCatalog-1
+
+The wire format is canonical JSON in YAML 1.2, UTF-8, sorted object
+keys, two-space indentation and one final LF. See Package.descriptor.
+Only the exact schema and values for these two views are supported.
+Reject duplicate keys, duplicate or reordered assignments, unknown
+fields, paths and versions. Never interpret an arbitrary path from the
+file. Generate the allowed relative names from the descriptor name.
+Paths start at its containing directory. Require independent regular
+files and directories without symbolic links within the view.
+
+The kind is GaiaDR4 and model D1-CK04-F19-v1.3. Frame ICRS, degrees
+[81.28, -69.78, 12] give RA, Dec and closed cone radius. A null epoch means no
+override. Read J2017.5 TCB from the authenticated import.json schema.
+Rates are electrons per
+second. Original includes foreground and all fit statuses at G < 20.5.
+Exterior covers the complement at a different depth, ranked by stored G
+with signed source ID breaking ties. LMC alone has no coverage outside
+the cone. Empty results within coverage have a different meaning.
+Native import envelopes alone cannot express these selection limits.
+
+Populations are Original in LMC and Original then Exterior in AllSky.
+Each binds its name, row count and coverage to the fixed complete
+selection pins. Base and fits pairs contain the relative manifest and
+its SHA256. The index pair authenticates the entire tree. GSC11LE!
+uses manifest, import.json, locations, rows and its own block index.
+GSCFit1 uses manifest.json, plan.json and zero-based 1024-row .fit
+chunks including the short tail. The DR4KD1LE tree is separate.
+The response array binds relative filename, file SHA256, GSCXYZ1 and
+Y units. The runtime requires neither the writer lease nor the fitting
+grid, raw sources, original machine, masks or other search paths.
+
+Checksums/VIEW.sha256 is sorted by relative pathname. Each line is
+lowercase SHA256, two spaces, path and LF. It covers the descriptor,
+all dependencies and notices, excluding itself. AllSky additionally
+covers the unchanged LMC descriptor and inventory. The independent
+external trust anchor is SHA256 of the inventory bytes. Verify that
+pin, the exact descriptor, native seals and all file hashes before
+using a view. The verified list includes its own inventory. Only copy
+listed paths. Extension never changes an existing name. Each file is
+published exclusively from a flushed temporary file outside the tree.
+The descriptor is last. Repeat with identical arguments to verify and
+reuse matching files. Preserve conflicts for investigation and use a
+fresh root if needed. Do not delete or replace an earlier winner.
+
+Run `StarCheckD1 --help` for the native open and optional cone probes.
+Input lines give label, RA, declination and radius in degrees. Output
+gives label, signed ID, ordinal, Membership, fit status, flags, shape,
+log amplitude, residual, excess, ID CRC, strict and explicit preview
+ResponseStatus and strict XYZ when available. Probe small fields.
+The availability check requests preview only for diagnostics. No
+preview colour is substituted. Open one population at a time.
+A future ScreenTiles StarCatalog File option could select a descriptor.
+No rendering input or simultaneous runtime is implemented here.
+
 ## Generate a synthetic point sky offline
 
 The real observation workflow above uses `spectre prepare-star-catalog`.
@@ -1098,7 +1192,8 @@ Build target StarSpatial with the same StarCatalog library. Run
 `StarSpatial --help` for positional arguments. Supply trusted SHA256
 pins for each manifest and for the tree. Build prints the new tree
 pin once. Preserve it externally. Verify opens the tree and optionally
-prints candidate ordinals (C) and KD hits (K) per field. Use query
+prints candidate ordinals (C), exact inside ordinals (K) and, only
+when present, unresolved ordinals (U) per field. Use query
 with a pinned D1 product for exact membership including unresolved
 rows. Pass two dashes as separate arguments in place of index path
 and hash for a base block scan. Use small cones since query buffers
@@ -1112,3 +1207,68 @@ S on first visits gives base ordinal, ID, Membership, GState, strict
 and preview eligibility, amplitude bits, shape, status, flags, residual,
 excess and ID checksum. Enum numbers follow Lookup.hpp and its
 includes. Check exit status and unresolved counts before use.
+
+### Catalogue preparation and independent verification
+
+Use a normal SpECTRE build with Python enabled, Boost 1.90 or newer
+and the desired site dependencies already available. Build the
+catalogue targets and put that build's bin first on PATH.
+
+~~~bash
+cmake --build "$B" -j1 --target StarSpatial StarCheckD1 \
+  StarImportCatalog StarVerifyCatalog StarFitCatalog
+export PATH="$B/bin:$PATH"
+StarSpatial --help
+spectre star-catalog --help
+spectre star-catalog package --help
+~~~
+
+Only for a separately authorized future acquisition, plan with
+`spectre star-catalog plan policy.json` and use
+`spectre star-catalog acquire policy.json --root new-survey --live`.
+Use the correct policy and a distinct root per survey. New surveys
+have their own pins. The packaged profile above is specific to the
+already authenticated complete bases and D1 fits.
+
+The following historical creation sequence uses the full acquisition
+inputs described above. Use a fresh output per operation. The mask
+is retained as sensitivity metadata only. Never rebuild a sealed tree.
+
+~~~bash
+spectre star-catalog import "$CONE" --pin "$CPIN" --evidence "$SUMSPIN" \
+  --mask "$MASK" --mask-pin "$MPIN" --store "$STORE" --complete \
+  --chunk 32768 --fan 4 --output "$I/Original" --native-dir "$B/bin"
+spectre star-catalog import "$OUTER" --pin "$EPIN" --complete \
+  --chunk 32768 --fan 4 --output "$I/Exterior" --native-dir "$B/bin"
+~~~
+
+For each population separately set BASE to its output, BASE_PIN to
+the returned manifest digest, FITS and INDEX to absent directories
+and D1 to the pinned unity calibration directory. Keep the resulting
+fit and tree digests outside their products.
+
+~~~bash
+python-spectre -m spectre.IO.StarCatalog.Photometry "$D1" \
+  --native "$B/bin/StarFitCatalog" --base "$BASE" --pin "$BASE_PIN" \
+  --block 1024 --output "$FITS"
+StarSpatial build "$BASE" "$BASE_PIN" "$INDEX"
+~~~
+
+For existing products run only read operations. The tree pin is the
+SHA256 of the complete tree file. Verify the base and spatial binding
+before querying. Use the portable commands above after separate
+lookup acceptance. No index construction needs D1 or XYZ.
+
+~~~bash
+StarVerifyCatalog "$BASE" "$BASE_PIN"
+StarSpatial verify "$BASE" "$BASE_PIN" "$INDEX" "$TREE_PIN"
+printf 'field 81.28 -69.78 0.06 1\n' > fields.txt
+StarSpatial query "$BASE" "$BASE_PIN" "$INDEX" "$TREE_PIN" \
+  "$FITS" "$FIT_PIN" fields.txt
+~~~
+
+With a verified package, use the same commands with Base, Index
+and Fits under the selected population. Take the three digests
+from the corresponding manifest and tree pairs in the authenticated
+descriptor. Native loading needs neither the acquisition directories
+nor the unity fitting calibration.

@@ -19,6 +19,7 @@ spectre_python_add_module(
   Python/SurveyImport.py
   Python/SurveyJobs.py
   Python/SurveyCli.py
+  Python/Package.py
   Python/SyntheticCatalog.py
   Python/SyntheticPreview.py
   Python/SyntheticSky.py
@@ -63,6 +64,8 @@ if (Boost_VERSION VERSION_GREATER_EQUAL 1.90)
     VerifyCatalog.cpp
     )
   target_link_libraries(StarVerifyCatalog PRIVATE StarCatalog)
+  add_executable(StarCheckD1 CheckD1.cpp)
+  target_link_libraries(StarCheckD1 PRIVATE StarCatalog)
   add_executable(StarFitCatalog
     FitCatalog.cpp
     )

@@ -2,7 +2,7 @@
 # See LICENSE.txt for details.
 
 if (ENABLE_PYTHON)
-  foreach(module Acquisition Esa Gaia PageStream Prepare SyntheticSky)
+  foreach(module Acquisition Esa Gaia Package PageStream Prepare SyntheticSky)
     spectre_add_python_test(
       "Unit.IO.StarCatalog.${module}"
       "Test_${module}.py"
@@ -57,6 +57,12 @@ if (TARGET StarCatalog)
         ${CMAKE_CURRENT_SOURCE_DIR}/Test_Photometry.py
       $<TARGET_FILE:StarFitCatalog> $<TARGET_FILE:TestStarCatalog>)
     set_tests_properties(Unit.IO.StarCatalog.FitCatalog
+      PROPERTIES ENVIRONMENT "PYTHONPATH=${PYTHONPATH}"
+      LABELS "unit;io" TIMEOUT 30)
+    add_test(NAME Unit.IO.StarCatalog.Spatial
+      COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/Test_Spatial.py
+      $<TARGET_FILE:StarSpatial> $<TARGET_FILE:TestStarCatalog>)
+    set_tests_properties(Unit.IO.StarCatalog.Spatial
       PROPERTIES ENVIRONMENT "PYTHONPATH=${PYTHONPATH}"
       LABELS "unit;io" TIMEOUT 30)
     add_test(NAME Unit.IO.StarCatalog.KdTree
