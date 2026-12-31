@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdint>
 #include <fstream>
+#include <istream>
 #include <limits>
 #include <stdexcept>
 #include <string_view>
@@ -20,6 +21,8 @@ namespace fs = std::filesystem;
 using Hash = boost::hash2::sha2_256;
 using Clock = std::chrono::steady_clock;
 constexpr size_t stride = 56;
+constexpr std::string_view import_magic = "GSC11LE!";
+constexpr size_t location_bytes = 9;
 constexpr size_t max_stripes = 1024;
 constexpr std::string_view magic = "GSC10LE!";
 static_assert(sizeof(size_t) >= 8);
@@ -116,29 +119,29 @@ struct Cursor {
   std::string row{};
   int64_t id = -1;
 
-  void advance() {
+  void advance(size_t width) {
     if (left == 0) {
       check(boost::hash2::to_string(state.result()) == run.hash, "Damaged run");
       row.clear();
       return;
     }
-    row = read_bytes(stream, stride);
+    row = read_bytes(stream, width);
     state.update(row.data(), row.size());
     std::string_view data = row;
     id = take<int64_t>(data);
-    left -= stride;
+    left -= width;
   }
 };
 
 Run merge(const fs::path& path, const std::vector<Run>& runs, size_t begin,
-          size_t end) {
+          size_t end, size_t width) {
   Writer out(path);
   std::vector<Cursor> inputs;
   inputs.reserve(end - begin);
   for (size_t i = begin; i < end; ++i) {
     const auto& r = runs[i];
     inputs.push_back({input(r.path, r.bytes), r, r.bytes});
-    inputs.back().advance();
+    inputs.back().advance(width);
   }
   int64_t previous = -1;
   while (true) {
@@ -154,7 +157,7 @@ Run merge(const fs::path& path, const std::vector<Run>& runs, size_t begin,
     check(best->id > previous, "Duplicate global ID");
     previous = best->id;
     out.append(best->row);
-    best->advance();
+    best->advance(width);
   }
 }
 
@@ -190,7 +193,9 @@ Header verify(const fs::path& root, const fs::path& seal,
         "Invalid manifest file");
   auto file = input(seal, fs::file_size(seal));
   const auto data = read_bytes(file, fs::file_size(seal));
-  check(digest(data) == pin and data.starts_with(magic), "Manifest identity");
+  const bool imported = data.starts_with(import_magic);
+  check(digest(data) == pin and (imported or data.starts_with(magic)),
+        "Manifest identity");
   std::string_view meta = data;
   meta.remove_prefix(magic.size());
   const auto n = take<uint64_t>(meta);
@@ -198,9 +203,12 @@ Header verify(const fs::path& root, const fs::path& seal,
   const auto h = take<uint64_t>(meta);
   const auto p = take<uint64_t>(meta);
   const auto l = take<uint64_t>(meta);
-  check(b > 0 and b <= max_rows and h > 0 and h <= 32 and p > 0 and
-            p <= max_stripes and l > 0 and l <= 128 and n <= p * max_rows and
-            data.size() == 200 + l + 16 * h + 72 * p,
+  check(b > 0 and b <= max_rows and h > 0 and h <= 32 and l > 0 and l <= 128 and
+            (imported ? (p == 0 and h == 1 and n > 0 and
+                         n <= max_stripes * max_rows and
+                         data.size() == 200 + l + 16 + 128)
+                      : (p > 0 and p <= max_stripes and n <= p * max_rows and
+                         data.size() == 200 + l + 16 * h + 72 * p)),
         "Invalid dimensions");
   Cone cone{{take<double>(meta), take<double>(meta)}, take<double>(meta)};
   validate(cone);
@@ -231,7 +239,24 @@ Header verify(const fs::path& root, const fs::path& seal,
     lower = upper;
     meta.remove_prefix(64);
   }
-  check(lower == 360, "Missing stripe");
+  if (imported) {
+    // Bind the exact import description and each sorted row's parent locator.
+    const auto size = fs::file_size(root / "import.json");
+    check(size > 0 and size <= (4u << 20), "Invalid import length");
+    auto description = input(root / "import.json", size);
+    auto locations = input(root / "locations", n * location_bytes);
+    Hash mapping;
+    for (size_t i = 0; i < n; i += max_rows) {
+      const auto bytes =
+          read_bytes(locations, location_bytes * std::min(n - i, max_rows));
+      mapping.update(bytes.data(), bytes.size());
+    }
+    check(meta == digest(read_bytes(description, size)) +
+                      boost::hash2::to_string(mapping.result()),
+          "Import provenance mismatch");
+  } else {
+    check(lower == 360, "Missing stripe");
+  }
   auto rows = input(root / "rows", n * stride);
   auto index = input(root / "index", 24 * ((n + b - 1) / b));
   Hash row_hash, index_hash;
@@ -262,6 +287,84 @@ Header verify(const fs::path& root, const fs::path& seal,
         "Payload digest");
   return {n, b, cone, counts};
 }
+BuildResult finish_catalog(const fs::path& root, std::vector<Run> runs,
+                           size_t total, size_t block, size_t fan,
+                           size_t stripe_count, const std::string& revision,
+                           const std::string& cone,
+                           const std::vector<double>& limits,
+                           const std::vector<size_t>& counts,
+                           std::string provenance) {
+  const auto merge_start = Clock::now();
+  const bool imported = stripe_count == 0;
+  const size_t width = imported ? stride + location_bytes : stride;
+  size_t serial = 0;
+  const auto temp = [&]() {
+    return root / ("merged" + std::to_string(serial++));
+  };
+  size_t peak = total * width;
+  const size_t inputs = std::min(fan, runs.size());
+  while (runs.size() > 1) {
+    std::vector<Run> next;
+    for (size_t i = 0; i < runs.size(); i += fan) {
+      const size_t end = std::min(i + fan, runs.size());
+      next.push_back(merge(temp(), runs, i, end, width));
+      peak = std::max(peak, total * width + next.back().bytes);
+      for (size_t j = i; j < end; ++j) {
+        fs::remove(runs[j].path);
+      }
+    }
+    runs = std::move(next);
+  }
+  auto final = runs.front();
+  if (imported) {
+    auto combined = input(final.path, total * width);
+    Writer rows_out(root / "rows"), locations(root / "locations");
+    Hash combined_hash;
+    for (size_t i = 0; i < total; ++i) {
+      const auto record = read_bytes(combined, width);
+      combined_hash.update(record.data(), record.size());
+      rows_out.append(std::string_view(record).substr(0, stride));
+      locations.append(std::string_view(record).substr(stride));
+    }
+    check(boost::hash2::to_string(combined_hash.result()) == final.hash,
+          "Damaged final run");
+    combined.close();
+    fs::remove(final.path);
+    peak = std::max(peak, 2 * total * width);
+    final = rows_out.finish();
+    provenance += locations.finish().hash;
+  } else {
+    fs::rename(final.path, root / "rows");
+  }
+  auto rows = input(root / "rows", total * stride);
+  Writer index(root / "index");
+  for (size_t first = 0; first < total; first += block) {
+    index.append(entry(
+        first, read_bytes(rows, stride * std::min(block, total - first))));
+  }
+  rows.close();
+  std::string manifest =
+      std::string(imported ? import_magic : magic) + pack<uint64_t>(total) +
+      pack<uint64_t>(block) + pack<uint64_t>(counts.size()) +
+      pack<uint64_t>(stripe_count) + pack<uint64_t>(revision.size()) + cone +
+      final.hash + index.finish().hash + revision;
+  for (size_t i = 0; i < counts.size(); ++i) {
+    manifest += pack(limits[i]) + pack<uint64_t>(counts[i]);
+  }
+  manifest += provenance;
+  Writer pending(root / "pending");
+  pending.append(manifest);
+  const auto seal = pending.finish();
+  const auto start = Clock::now();
+  verify(root, seal.path, seal.hash);
+  const std::chrono::duration<double> elapsed = Clock::now() - start;
+  fs::rename(seal.path, root / "manifest");
+  return {
+      seal.hash, elapsed.count(),
+      peak,      inputs,
+      0,         std::chrono::duration<double>(start - merge_start).count()};
+}
+
 }  // namespace
 
 BuildResult build_catalog(const fs::path& root, std::vector<Stripe> stripes,
@@ -320,46 +423,60 @@ BuildResult build_catalog(const fs::path& root, std::vector<Stripe> stripes,
     }
     runs.push_back(run.finish());
   }
-  size_t peak = total * stride;
-  const size_t inputs = std::min(fan, runs.size());
-  while (runs.size() > 1) {
-    std::vector<Run> next;
-    for (size_t i = 0; i < runs.size(); i += fan) {
-      const size_t end = std::min(i + fan, runs.size());
-      next.push_back(merge(temp(), runs, i, end));
-      peak = std::max(peak, total * stride + next.back().bytes);
-      for (size_t j = i; j < end; ++j) {
-        fs::remove(runs[j].path);
-      }
+  return finish_catalog(root, std::move(runs), total, block, fan,
+                        stripes.size(), revision, cone, limits, counts,
+                        provenance);
+}
+
+BuildResult import_catalog(const fs::path& root, std::istream& stream,
+                           size_t total, size_t chunk, size_t fan,
+                           const std::string& description_pin) {
+  check(total > 0 and total <= max_stripes * max_rows and chunk > 0 and
+            chunk <= max_rows and fan >= 2 and fan <= 32,
+        "Unsupported import");
+  check(fs::is_directory(root) and not fs::is_symlink(root),
+        "Expected private import directory");
+  for (const auto& entry : fs::directory_iterator(root)) {
+    check(entry.path().filename() == "import.json" and not entry.is_symlink(),
+          "Import directory in use");
+  }
+  const auto size = fs::file_size(root / "import.json");
+  check(size > 0 and size <= (4u << 20), "Invalid import length");
+  auto description = input(root / "import.json", size);
+  check(digest(read_bytes(description, size)) == description_pin,
+        "Import description mismatch");
+  const auto width = stride + location_bytes;
+  double sorting = 0;
+  std::vector<Run> runs;
+  for (size_t first = 0; first < total; first += chunk) {
+    const auto count = std::min(chunk, total - first);
+    std::string bytes(count * width, '\0');
+    check(static_cast<bool>(stream.read(bytes.data(), bytes.size())),
+          "Truncated input");
+    const auto begin = Clock::now();
+    std::vector<std::pair<int64_t, size_t>> keys;
+    for (size_t i = 0; i < count; ++i) {
+      auto view = std::string_view(bytes).substr(i * width, width);
+      keys.emplace_back(take<int64_t>(view), i);
     }
-    runs = std::move(next);
+    std::sort(keys.begin(), keys.end());
+    Writer writer(root / ("run" + std::to_string(runs.size())));
+    int64_t previous = -1;
+    for (const auto& [id, i] : keys) {
+      check(id > previous, "Duplicate or invalid ID");
+      previous = id;
+      writer.append(std::string_view(bytes).substr(i * width, width));
+    }
+    runs.push_back(writer.finish());
+    sorting += std::chrono::duration<double>(Clock::now() - begin).count();
   }
-  const auto& final = runs.front();
-  fs::rename(final.path, root / "rows");
-  auto rows = input(root / "rows", total * stride);
-  Writer index(root / "index");
-  for (size_t first = 0; first < total; first += block) {
-    index.append(entry(
-        first, read_bytes(rows, stride * std::min(block, total - first))));
-  }
-  rows.close();
-  std::string manifest = std::string(magic) + pack<uint64_t>(total) +
-                         pack<uint64_t>(block) + pack<uint64_t>(counts.size()) +
-                         pack<uint64_t>(stripes.size()) +
-                         pack<uint64_t>(revision.size()) + cone + final.hash +
-                         index.finish().hash + revision;
-  for (size_t i = 0; i < counts.size(); ++i) {
-    manifest += pack(limits[i]) + pack<uint64_t>(counts[i]);
-  }
-  manifest += provenance;
-  Writer pending(root / "pending");
-  pending.append(manifest);
-  const auto seal = pending.finish();
-  const auto start = Clock::now();
-  verify(root, seal.path, seal.hash);
-  const std::chrono::duration<double> elapsed = Clock::now() - start;
-  fs::rename(seal.path, root / "manifest");
-  return {seal.hash, elapsed.count(), peak, inputs};
+  check(stream.peek() == std::istream::traits_type::eof() and not stream.bad(),
+        "Trailing input");
+  auto result = finish_catalog(
+      root, std::move(runs), total, 256, fan, 0, "GaiaDR4-import-v1",
+      cone_bytes({{0., 0.}, 180.}), {99.0}, {total}, description_pin);
+  result.sorting_seconds = sorting;
+  return result;
 }
 
 Catalog::Catalog(const fs::path& directory, const std::string& pin)

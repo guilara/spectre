@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <functional>
+#include <iosfwd>
 #include <string>
 #include <vector>
 
@@ -26,12 +27,20 @@ struct BuildResult {
   double verification_seconds;
   size_t peak_run_bytes;
   size_t peak_merge_inputs;
+  double sorting_seconds = 0;
+  double merge_seconds = 0;
 };
 
 /// Publish to an absent directory. Pin the returned digest separately.
 BuildResult build_catalog(const std::filesystem::path& destination,
                           std::vector<Stripe> stripes, size_t expected_count,
                           size_t block_rows, size_t fan_in);
+
+/// Internal helper for authenticated import streams in a fresh staging area.
+/// Each row carries its parent partition, offset and mask byte.
+BuildResult import_catalog(const std::filesystem::path& root,
+                           std::istream& stream, size_t total, size_t chunk,
+                           size_t fan, const std::string& description_pin);
 
 struct QueryStats {
   Coverage coverage;

@@ -953,3 +953,141 @@ domain checks and branch identity. The optional `sky.png`, `landmarks.png`,
 `camera-replay.json` and v2-family `spiral.png` are for inspection.
 Sample previews weight light by 100, which preserves the expected scale
 but increases visible shot noise.
+
+## Separate deep and ranked Gaia DR4 surveys
+
+Use the sibling `spectre star-catalog` group for a deep LMC cone or a
+ranked exterior. Keep using `prepare-star-catalog` for ordinary fields
+and RA stripes. The two survey bases stay separate. Use a POSIX local
+filesystem with reliable flock, fsync, hard links and atomic rename.
+Use the standard SpECTRE Python environment with Click and NumPy, the
+CLI and a C++20 build with Boost 1.90 or later for native tools.
+
+From a configured build and the repository root, these commands prepare
+the tools and two example JSON policies. Planning is offline.
+
+~~~bash
+B=build-release-debug
+cmake --build "$B" --target cli StarImportCatalog StarVerifyCatalog \
+  StarFitCatalog -j 2
+export PATH="$PWD/$B/bin:$PATH"
+printf '%s\n' '{"population":"Original","limit":20.5}' > cone.json
+printf '%s\n' '{"population":"Exterior","target":20000000}' > outer.json
+spectre star-catalog plan cone.json
+spectre star-catalog plan outer.json
+~~~
+
+The inclusive 12 degree cone is centred on ICRS (81.28, -69.78)
+degrees. Original retains G below 20.5. Exterior uses the exact
+complement and selects the first target rows by stored binary32 G
+and signed integer source ID. The target can be 1 through 20 million.
+Keep decimal ID strings intact. Do not use a spreadsheet to edit IDs.
+
+### Offline use
+
+Obtain the authoritative SHA-256 of each manifest independently.
+For a new campaign use its manifest.json and omit the evidence option.
+For an archived ranked campaign use its sealed manifest.json. For a
+historical cone use manifests/catalogue.json with the additional
+trusted digest of the acquisition root SHA256SUMS. Keep the source
+trees stationary and read-only. For the historical cone also supply
+the authenticated G3C1a1 selection, its external digest and the
+corresponding cold store. The mask is optional for a new cone.
+Exterior refuses masks.
+
+~~~bash
+spectre star-catalog verify-source "$CONE" --pin "$CPIN" \
+  --evidence "$SUMSPIN" --other "$OUTER" --other-pin "$EPIN"
+spectre star-catalog import "$CONE" --pin "$CPIN" --evidence "$SUMSPIN" \
+  --mask "$MASK" --mask-pin "$MPIN" --store "$STORE" \
+  --selection "$CSV" --selection-pin "$SPIN" --output cone-base \
+  --native-dir "$B/bin"
+spectre star-catalog import "$OUTER" --pin "$EPIN" \
+  --selection "$OTHER_CSV" --selection-pin "$OTHER_SPIN" \
+  --output outer-base --native-dir "$B/bin"
+~~~
+
+The selection is a UTF-8 CSV. Use header `file,start,stop` with
+manifest-relative filenames and nonempty zero-based half-open ranges
+or `file,row,id,sha` with a zero-based offset and SHA-256 of the
+56-byte row. Extra annotations are ignored. All selected offsets must
+be distinct. The pilot limit is 250,000 rows. For a separately planned
+complete import replace both selection options by `--complete`.
+The reader authenticates the entire parent and checks ownership,
+calibration units, nulls, ID uniqueness and coverage even for a pilot.
+It checks cached wire hashes, controls and both edge groups where
+available. `verify-source --replay all` reselects every cached group.
+Archived cone response hashes have no corresponding science bodies.
+The cone reader verifies the selected NPY rows and archived controls.
+
+Record each returned base pin separately. Repeat its import command
+with `--verify "$BASE_PIN"` for read-only parent and locator checks.
+A fresh import requires an absent output and an existing private
+parent directory. A crash may leave a hidden or temporary staging
+directory. Preserve it for diagnosis and start in a fresh destination.
+Never promote an interrupted directory manually.
+
+~~~bash
+StarVerifyCatalog cone-base "$BASE_PIN"
+python-spectre -m spectre.IO.StarCatalog.Photometry d1 --init D1
+ln -s "$ABSOLUTE_D1_RESPONSE" d1/response
+python-spectre -m spectre.IO.StarCatalog.Photometry d1 \
+  --native "$B/bin/StarFitCatalog" --base cone-base --pin "$BASE_PIN" \
+  --output cone-fit
+~~~
+
+Repeat the last command with `--verify "$FIT_PIN"` to reopen. Use the
+other base, pin and a new output for the exterior. Verify the response
+and retain its D1, passband and model notices. Use status 1 for strict
+colour, require explicit preview permission for status 2, and keep
+colour unknown for 3 and 4. Do not replace measurements with fitted or
+recovered G. Keep ESA, Gaia, DPAC, CIE and upstream notices and follow
+the release terms, SpECTRE license and publication policy.
+
+### Formats and recovery
+
+GaiaSurvey1 envelopes contain canonical JSON state and its SHA-256.
+The policy fixes schema and ownership. Bands carry half-open bounds
+and histogram scales. Wire maps query keys to body digests and parts
+maps partition keys to JSON receipt digests. Receipts bind limits,
+histogram, control and science queries, selected and available counts,
+endpoint IDs, boundary probes and payload SHA-256. Groups are capped
+at 44,000 rows below MAXREC 50,000. Separate ID, G and epoch controls
+check membership. Empty bands still require controls. A single bin
+over capacity stops the campaign. Recheck release and schema before
+sealing and retain the externally recorded manifest digest.
+
+GaiaImport1 in import.json binds the parent pins, scope, selection,
+ordered file inventory with counts and hashes, mask digest and the
+Gaia DR4 ICRS J2017.5 TCB schema. Native GSC11LE! uses zero stripes,
+an all-sky bounding envelope and the SHA-256 values of import.json
+and locations. Its envelope implies no sky completeness. Each sorted
+row has a nine-byte little-endian locator (uint32 inventory index,
+uint32 offset, uint8 mask or 255 for absent). Both indices start at
+zero. Preserve every cone row. Conservative B keeps mask & 4 equal
+to zero and HighContrast C keeps mask & 12 equal to zero. Legacy
+GSC10LE! retains its stripe requirements. The base ceiling remains
+33,554,432 rows. Sort runs use at most 32,768 rows each and fan-in
+2 to 32. Allow 130 bytes per row during merge plus index, inventory,
+existing outputs and headroom. Verification retains sorted int64
+keys and maps the base and locations.
+
+### Future network use only
+
+Only after separate authorization use
+`spectre star-catalog acquire cone.json --root new-cone --live`.
+Use the other policy with a separate root for Exterior.
+`spectre star-catalog status new-cone` reads local progress.
+For a recoverable interruption use
+`spectre star-catalog resume cone.json --root new-cone --live`.
+No credentials are needed or accepted. Only the official HTTPS
+service is used. A single writer records intent before submission,
+reattaches to known jobs, honours Retry-After and skips verified work.
+Connect failures before sending and explicit rejections can back off.
+A confirmed aggregate timeout can subdivide a bounded band. Changed
+policy, access denial, uncertain submission, expired job, integrity
+failure or sealed manifest precludes automatic resubmission. Preserve
+the root for operator review. Never delete intent to force a retry.
+Plan reports job, call, byte and time ceilings. The clock continues
+while paused. Live operation depends on unchanged provider limits,
+data model, release and service behaviour.

@@ -23,6 +23,11 @@ if (TARGET StarCatalog)
   set_tests_properties(Unit.IO.StarCatalog.Photometry
     PROPERTIES LABELS "unit;io" TIMEOUT 30)
   if (ENABLE_PYTHON)
+    add_test(NAME Unit.IO.StarCatalog.Survey
+      COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/Test_Survey.py
+        $<TARGET_FILE_DIR:StarImportCatalog>)
+    set_tests_properties(Unit.IO.StarCatalog.Survey PROPERTIES
+      ENVIRONMENT "PYTHONPATH=${PYTHONPATH}" LABELS "unit;io" TIMEOUT 300)
     add_test(NAME Unit.IO.StarCatalog.Response
       COMMAND ${Python_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/Test_Response.py

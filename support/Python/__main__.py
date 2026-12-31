@@ -65,6 +65,7 @@ class Cli(click.Group):
             "interpolate-to-points",
             "plot",
             "prepare-star-catalog",
+            "star-catalog",
             "render-1d",
             "render-3d",
             "render-black-hole",
@@ -210,6 +211,10 @@ class Cli(click.Group):
             from spectre.Visualization import plot_command
 
             return plot_command
+        elif name == "star-catalog":
+            from spectre.IO.StarCatalog.SurveyCli import survey
+
+            return survey
         elif name == "prepare-star-catalog":
             from spectre.IO.StarCatalog.Prepare import (
                 prepare_star_catalog_command,

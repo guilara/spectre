@@ -14,6 +14,11 @@ spectre_python_add_module(
   Python/Pages.py
   Python/Photometry.py
   Python/Prepare.py
+  Python/Survey.py
+  Python/SurveySource.py
+  Python/SurveyImport.py
+  Python/SurveyJobs.py
+  Python/SurveyCli.py
   Python/SyntheticCatalog.py
   Python/SyntheticPreview.py
   Python/SyntheticSky.py
@@ -52,6 +57,8 @@ if (Boost_VERSION VERSION_GREATER_EQUAL 1.90)
       PROPERTIES
       COMPILE_OPTIONS "-ffp-contract=off")
   endif()
+  add_executable(StarImportCatalog ImportCatalog.cpp)
+  target_link_libraries(StarImportCatalog PRIVATE StarCatalog)
   add_executable(StarVerifyCatalog
     VerifyCatalog.cpp
     )

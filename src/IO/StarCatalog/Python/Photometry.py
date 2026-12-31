@@ -135,7 +135,7 @@ def prepare(
     if (
         len(manifest) < 200
         or digest(manifest) != pin
-        or manifest[:8] != b"GSC10LE!"
+        or manifest[:8] not in (b"GSC10LE!", b"GSC11LE!")
     ):
         raise IntegrityError("Wrong base or release")
     count = struct.unpack_from("<Q", manifest, 8)[0]
