@@ -53,6 +53,7 @@ spectre_python_add_module(
   Render1D.py
   RenderBeams.py
   RenderBlackHole.py
+  RenderImage.py
 )
 
 add_subdirectory(Render3D)

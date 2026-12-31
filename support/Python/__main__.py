@@ -69,6 +69,7 @@ class Cli(click.Group):
             "render-1d",
             "render-3d",
             "render-black-hole",
+            "render-image",
             "resubmit",
             "run-next",
             "schedule",
@@ -235,6 +236,10 @@ class Cli(click.Group):
             )
 
             return render_black_hole_command
+        elif name == "render-image":
+            from spectre.Visualization.RenderImage import render_image_command
+
+            return render_image_command
         elif name == "resubmit":
             from spectre.support.Resubmit import resubmit_command
 

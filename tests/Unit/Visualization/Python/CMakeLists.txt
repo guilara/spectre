@@ -109,6 +109,15 @@ spectre_add_python_bindings_test(
   None
   TIMEOUT 10)
 
+if(TARGET TestScreenImage)
+  spectre_add_python_bindings_test(
+    "Unit.Visualization.Python.RenderImage"
+    Test_RenderImage.py
+    "unit;visualization;python"
+    TestScreenImage
+    TIMEOUT 30)
+endif()
+
 # The ray tracer is only built with Kokkos
 set(RENDER_BEAMS_DEPENDENCY None)
 if (TARGET Kokkos::kokkos)
