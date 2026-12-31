@@ -3,6 +3,7 @@
 
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ImageTransport.hpp"
 #include <atomic>
+#include <chrono>
 #include <utility>
 #include "ScreenService.decl.h"
 
@@ -13,13 +14,18 @@ namespace {
 CProxy_ScreenWriter service;
 std::function<void(writer::Reply)> route;
 size_t service_slots = 0;
-std::atomic<bool> active{false};
+std::atomic<bool> active{false}, stopped{false};
 void drained(void*, void* message) {
   if (message != nullptr)
     CkFreeMsg(message);
   if (active)
     CkAbort("ScreenTiles quiesced before HDF5 terminal status");
-  std::printf("IMAGE_DRAINED\n");
+  if (stopped) {
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    std::printf("CENTERS_QUIESCENCE,%.12f\n",
+                std::chrono::duration<double>(now).count());
+  }
+  std::puts(stopped ? "CENTERS_DRAINED" : "IMAGE_DRAINED");
 }
 void receive(void*, void* message) {
   route(writer::Reply::take(static_cast<CkDataMsg*>(message)));
@@ -31,6 +37,11 @@ void monitor() {
   CkStartQD(CkCallback(drained, nullptr));
 }
 void terminal() { active = false; }
+void checkpoint_terminal() {
+  if (!active || route || stopped.exchange(true))
+    throw std::logic_error("Unexpected checkpoint terminal");
+  terminal();
+}
 void register_module() { _registerScreenService(); }
 void open(const Config& c, std::vector<uint8_t> choices,
           std::function<void(writer::Reply)> receive_reply) {

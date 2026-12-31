@@ -21,6 +21,12 @@ void collect_tile(const Parallel::GlobalCache<M>& cache, Controller& state,
                   const Config& c, const Message& msg) {
   const bool opening = c.snapshot.image && state.stage == Kind::Rays;
   auto next = state.accept(c, msg, M::provider.finish);
+  if (state.stage == Kind::Centers && !state.owners.empty() &&
+      state.completed == state.owners.size()) {
+    // Only a verified checkpoint can return a latched Centers join.
+    transport::checkpoint_terminal();
+    return;
+  }
   if (!state.output) {
     dispatch_round(cache, state, std::move(next));
     return;

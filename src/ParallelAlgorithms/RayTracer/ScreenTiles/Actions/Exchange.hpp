@@ -16,6 +16,7 @@
 #include "Parallel/Reduction.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Actions/Output.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Actions/Select.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/CentersCheckpoint.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenProtocol.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Tags.hpp"
 #include "Utilities/Functional.hpp"
@@ -133,15 +134,18 @@ struct Start {
             throw std::logic_error("Duplicate screen initialization");
           }
           c.check_binding();
-          state->pending = std::exchange(c.upcoming, {});
+          const auto& excluded = cache.get_resource_info().procs_to_ignore();
+          const Ids reserved(excluded.begin(), excluded.end());
           if (c.snapshot.image && cache.number_of_nodes() != 1)
             throw std::invalid_argument("HDF5 requires one Charm node");
           if (c.snapshot.image && c.snapshot.operation != Operation::Validate)
             transport::monitor();
-          const auto& ignored = cache.get_resource_info().procs_to_ignore();
+          checkpoint::initialize(
+              c, static_cast<size_t>(cache.number_of_procs()), reserved);
+          state->pending = std::exchange(c.upcoming, {});
           for (auto& out :
                state->begin(c, static_cast<size_t>(cache.number_of_procs()),
-                            count, Ids(ignored.begin(), ignored.end())))
+                            count, reserved))
             send(cache, std::move(out));
         },
         make_not_null(&box));

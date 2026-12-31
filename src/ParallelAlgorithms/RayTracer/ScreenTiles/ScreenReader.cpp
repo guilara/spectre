@@ -4,6 +4,7 @@
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenStorage.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <stdexcept>
 
 namespace screen_tiles::image {
@@ -96,7 +97,14 @@ void check_destination(const fs::path& root, const Image& a, Id attempt) {
   for (const auto& path : candidates(root, a)) {
     const auto staging =
         path.parent_path() / ("attempt-" + std::to_string(attempt));
-    if (occupied(root, path) || occupied(root, staging)) {
+    const bool winner_exists = occupied(root, path);
+    if (winner_exists && (std::getenv("SPECTRE_SCREEN_RESTART_CENTERS") ||
+                          std::getenv("SPECTRE_SCREEN_STOP_AFTER_CENTERS"))) {
+      const auto winner = find_manifest(root, a);
+      throw std::runtime_error("Verified existing frame " + winner.string() +
+                               ". Refusing checkpoint operation.");
+    }
+    if (winner_exists || occupied(root, staging)) {
       throw std::runtime_error(
           "Frame " + std::to_string(a.frame) +
           " output exists: " + path.parent_path().string() +

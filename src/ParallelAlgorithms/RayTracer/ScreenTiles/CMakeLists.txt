@@ -5,6 +5,7 @@ add_spectre_library(ScreenTileProtocol)
 spectre_target_sources(ScreenTileProtocol PRIVATE
   Admission.cpp
   Capture.cpp
+  CentersCheckpoint.cpp
   CompactImage.cpp
   GroupedImage.cpp
   ImageOutput.cpp
@@ -25,6 +26,7 @@ spectre_target_headers(ScreenTileProtocol
   HEADERS
   Admission.hpp
   Capture.hpp
+  CentersCheckpoint.hpp
   CompactImage.hpp
   GroupedImage.hpp
   ImageOutput.hpp
@@ -47,6 +49,14 @@ target_link_libraries(ScreenTileProtocol PUBLIC RayTracerCore Parallel Options)
 
 set_property(SOURCE GroupedImage.cpp CompactImage.cpp PhysicalFrame.cpp AnalyticLaunch.cpp LiveFrame.cpp Radix.cpp ScreenProtocol.cpp ScreenResults.cpp
   APPEND PROPERTY COMPILE_OPTIONS -fno-reciprocal-math -ffp-contract=off)
+
+# Keep ordinary renders available on systems without libcrypto.
+find_package(OpenSSL QUIET COMPONENTS Crypto)
+if(TARGET OpenSSL::Crypto)
+  target_link_libraries(ScreenTileProtocol PRIVATE OpenSSL::Crypto)
+  target_compile_definitions(ScreenTileProtocol PRIVATE
+    SPECTRE_SCREEN_CHECKPOINT)
+endif()
 
 add_subdirectory(Actions)
 add_subdirectory(Diagnostics)

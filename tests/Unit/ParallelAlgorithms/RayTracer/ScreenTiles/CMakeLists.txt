@@ -24,8 +24,15 @@ set(LIBRARY_SOURCES
   Test_ScreenResults.cpp
   Test_ScreenTilesTags.cpp
   )
+find_package(OpenSSL QUIET COMPONENTS Crypto)
+if(TARGET OpenSSL::Crypto)
+  list(APPEND LIBRARY_SOURCES Test_CentersCheckpoint.cpp)
+endif()
 add_test_library(Test_ScreenTiles "${LIBRARY_SOURCES}")
 target_link_libraries(Test_ScreenTiles PRIVATE ScreenTileDiagnostics Options Parallel HDF5::HDF5)
+if(TARGET OpenSSL::Crypto)
+  target_link_libraries(Test_ScreenTiles PRIVATE OpenSSL::Crypto)
+endif()
 add_dependencies(Test_ScreenTiles ScreenTiles)
 
 add_executable(TestScreenImage Test_ScreenImage.cpp)

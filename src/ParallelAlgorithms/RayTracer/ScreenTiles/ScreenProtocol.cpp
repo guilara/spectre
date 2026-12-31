@@ -29,6 +29,7 @@
 #include "ParallelAlgorithms/RayTracer/EventTrace.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenMath.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Admission.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/CentersCheckpoint.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/CompactImage.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/GroupedImage.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/LiveFrame.hpp"
@@ -1271,6 +1272,23 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
       auto& a = *live;
       check(c.direct == a.plan.budget, "Stale direct budget");
       c.direct.check_request(c.keys(), a.plan.count);
+      const auto* snapshot_file =
+          next == Kind::Centers ? checkpoint::current() : nullptr;
+      if (snapshot_file && snapshot_file->restarting()) {
+        check(msg.kind == next && msg.source == 0 && !msg.ordinal &&
+              !msg.count && msg.ids.empty() && msg.data.empty() && pe >= 0);
+        snapshot_file->restore(*this, tile, static_cast<size_t>(pe));
+        return {c,
+                generation,
+                tile,
+                0,
+                static_cast<size_t>(Kind::Centers),
+                a.records.size(),
+                Kind::Done,
+                Stream::Direct,
+                pe,
+                node};
+      }
       if (msg.kind == next)
         a.authorize(msg, tile);
       else
@@ -1366,6 +1384,11 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
       if (next == Kind::Rays)
         a.replay.reset();
       next = next == Kind::Centers ? Kind::Publish : Kind::Correct;
+      if (snapshot_file) {
+        check(pe >= 0);
+        snapshot_file->save(*this, tile, static_cast<size_t>(pe));
+        done.count = a.records.size();
+      }
       if (!c.snapshot.quiet)
         sample(*this, tile, next == Kind::Publish ? "centers" : "ordinary");
       return done;
@@ -1737,6 +1760,10 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
     check(owners[id] == pe && slots[pe] == id &&
           msg.stream ==
               (stage == Kind::Publish ? Stream::Boundary : Stream::Direct));
+    if (stage == Kind::Centers && checkpoint::current()) {
+      check(msg.node == 0 && msg.count == c.layout().owned(id).size(),
+            "Invalid completed center set");
+    }
     if (stage == Kind::Install)
       check(ranking && msg.destination == 0 && msg.ids.empty() &&
             msg.data.empty() && msg.decisions.empty() &&
@@ -1787,6 +1814,14 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
       std::printf("END,%d,%.12f\n", int(stage), now());
     for (auto i : slots)
       check(i == n);
+    if (stage == Kind::Centers) {
+      const auto* snapshot_file = checkpoint::current();
+      if (snapshot_file && !snapshot_file->restarting()) {
+        snapshot_file->publish(*this);
+        // Keep the completed barrier latched. No Publish command is issued.
+        return {};
+      }
+    }
     completed = 0;
     std::fill(seen.begin(), seen.end(), 0);
     if (stage == (c.mode >= 3 ? Kind::Release : Kind::Render)) {
