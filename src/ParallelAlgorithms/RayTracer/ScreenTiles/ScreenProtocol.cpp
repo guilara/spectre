@@ -1840,6 +1840,8 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
     for (auto i : slots)
       check(i == n);
     if (auto* file = checkpoint::current()) {
+      if (stage == Kind::Centers && file->restarting())
+        std::printf("CENTERS_RESTORED_TOTAL,%zu\n", c.layout().cells());
       if (stage == Kind::Centers && !file->restarting()) {
         file->publish(*this);
         if (!file->rays())

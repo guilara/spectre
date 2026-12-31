@@ -5,6 +5,7 @@
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/PhysicalFrame.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <stdexcept>
 #include "ParallelAlgorithms/RayTracer/BackgroundSpacetimes/WrappedGr.hpp"
@@ -23,6 +24,7 @@ Launch analytic_launch(const ray_tracing::ObserverState& observer, double spin,
   return analytic_launch(f, kind, key);
 }
 namespace {
+std::atomic<size_t> primary_starts{0}, ordinary_starts{0};
 using namespace ray_tracing;
 namespace d = ray_tracing::screen::diffuse;
 screen::PerspectiveFilter plane(const PhysicalFrame& f) {
@@ -75,6 +77,10 @@ std::array<double, 21> initial_data(const PhysicalFrame& f, size_t id) {
   }
   return data;
 }
+LaunchCounts launch_counts() {
+  return {primary_starts.load(std::memory_order_relaxed),
+          ordinary_starts.load(std::memory_order_relaxed)};
+}
 Launch analytic_launch(const PhysicalFrame& f, d::Kind kind, size_t key) {
   if (f.horizontal != 0.) {
     if (kind != d::Kind::Center && kind != d::Kind::Direct)
@@ -104,6 +110,8 @@ Launch analytic_launch(const PhysicalFrame& f, d::Kind kind, size_t key) {
   policy.max_queries = f.queries;
   policy.max_root_work = f.roots;
   policy.restart_center = false;
+  auto& starts = kind == d::Kind::Center ? primary_starts : ordinary_starts;
+  starts.fetch_add(1, std::memory_order_relaxed);
   return {p.point,
           trace_event_sample(p.background, p.camera, p.point, t,
                              LightBeamOptions{f.target, f.target}, policy)};

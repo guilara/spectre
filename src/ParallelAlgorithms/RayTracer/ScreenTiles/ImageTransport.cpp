@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <utility>
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/AnalyticLaunch.hpp"
 #include "ScreenService.decl.h"
 
 namespace screen_tiles::transport {
@@ -20,6 +21,8 @@ void drained(void*, void* message) {
     CkFreeMsg(message);
   if (active)
     CkAbort("ScreenTiles quiesced before HDF5 terminal status");
+  const auto counts = launch_counts();
+  std::printf("SOLVER_STARTS,%zu,%zu\n", counts.primary, counts.ordinary);
   if (stopped) {
     const auto now = std::chrono::steady_clock::now().time_since_epoch();
     std::printf("%s_QUIESCENCE,%.12f\n", rays_stop ? "RAYS" : "CENTERS",

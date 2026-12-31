@@ -16,6 +16,7 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.ScreenLaunchBounds",
   // event_pixel must reject both out-of-range keys before camera setup.
   const ray_tracing::ObserverState unused{};
   ray_tracing::EventDispatch monitor(false);
+  const auto before = screen_tiles::launch_counts();
   const auto error = Catch::Matchers::ContainsSubstring(
       "Invalid screen geometry, identity or input");
   CHECK_THROWS_WITH(
@@ -40,4 +41,7 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.ScreenLaunchBounds",
                   std::invalid_argument);
   CHECK(monitor.start == 0.);
   CHECK(monitor.end == 0.);
+  const auto after = screen_tiles::launch_counts();
+  CHECK(after.primary == before.primary);
+  CHECK(after.ordinary == before.ordinary);
 }

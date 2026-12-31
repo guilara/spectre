@@ -174,6 +174,7 @@ def exercise(launcher, exe, reader, directory, root):
         )
         check(len(frames(silent)) == count)
         for text in (quiet, comparison):
+            check(text.splitlines().count("SOLVER_STARTS,0,0") == 1)
             check(
                 [
                     line

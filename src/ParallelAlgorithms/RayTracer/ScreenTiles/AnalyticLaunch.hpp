@@ -14,6 +14,11 @@
 namespace screen_tiles {
 struct PhysicalFrame;
 struct Record;
+struct LaunchCounts {
+  size_t primary, ordinary;
+};
+/// Process totals at the solver boundary, independent of checkpoint records.
+LaunchCounts launch_counts();
 struct Launch {
   ray_tracing::screen::Point point;
   ray_tracing::EventSample sample;
