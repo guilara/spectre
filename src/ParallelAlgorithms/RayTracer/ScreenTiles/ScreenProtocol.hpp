@@ -63,7 +63,8 @@ enum class Kind {
   Rays,
   Correct,
   Install,
-  Select
+  Select,
+  RestoreRays
 };
 enum class Stream { Boundary, Forward, Reverse, Direct };
 struct Totals {

@@ -14,7 +14,7 @@ namespace {
 CProxy_ScreenWriter service;
 std::function<void(writer::Reply)> route;
 size_t service_slots = 0;
-std::atomic<bool> active{false}, stopped{false};
+std::atomic<bool> active{false}, stopped{false}, rays_stop{false};
 void drained(void*, void* message) {
   if (message != nullptr)
     CkFreeMsg(message);
@@ -22,10 +22,11 @@ void drained(void*, void* message) {
     CkAbort("ScreenTiles quiesced before HDF5 terminal status");
   if (stopped) {
     const auto now = std::chrono::steady_clock::now().time_since_epoch();
-    std::printf("CENTERS_QUIESCENCE,%.12f\n",
+    std::printf("%s_QUIESCENCE,%.12f\n", rays_stop ? "RAYS" : "CENTERS",
                 std::chrono::duration<double>(now).count());
   }
-  std::puts(stopped ? "CENTERS_DRAINED" : "IMAGE_DRAINED");
+  std::puts(stopped ? (rays_stop ? "RAYS_DRAINED" : "CENTERS_DRAINED")
+                    : "IMAGE_DRAINED");
 }
 void receive(void*, void* message) {
   route(writer::Reply::take(static_cast<CkDataMsg*>(message)));
@@ -37,9 +38,10 @@ void monitor() {
   CkStartQD(CkCallback(drained, nullptr));
 }
 void terminal() { active = false; }
-void checkpoint_terminal() {
+void checkpoint_terminal(bool rays) {
   if (!active || route || stopped.exchange(true))
     throw std::logic_error("Unexpected checkpoint terminal");
+  rays_stop = rays;
   terminal();
 }
 void register_module() { _registerScreenService(); }

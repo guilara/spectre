@@ -10,7 +10,7 @@
 namespace screen_tiles::transport {
 void monitor();
 void terminal();
-void checkpoint_terminal();
+void checkpoint_terminal(bool rays);
 void register_module();
 void open(const Config& config, std::vector<uint8_t> choices,
           std::function<void(writer::Reply)> receive);

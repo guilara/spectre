@@ -11,6 +11,7 @@
 #include <iterator>
 #include <memory>
 #include <openssl/evp.h>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -51,10 +52,10 @@ std::string seal(const std::string& bytes) {
   return result;
 }
 
-Config fixture() {
+Config fixture(size_t numerator = 1) {
   Options::Parser<tmpl::list<screen_tiles::OptionTags::ScreenTiles>> parser{
       "Test"};
-  parser.parse(R"(ScreenTiles:
+  std::string input = R"(ScreenTiles:
   Task: Render
   Background: {KerrSchild: {Mass: 1, SpinZ: 0}}
   Camera:
@@ -76,7 +77,9 @@ Config fixture() {
     EscapeRadius: None
     Numerics: Standard
   Output: {Directory: images, Run: demo, Camera: front, Sequence: still}
-)");
+)";
+  input.replace(input.find("[1, 10]") + 1, 1, std::to_string(numerator));
+  parser.parse(input);
   return parser.get<screen_tiles::OptionTags::ScreenTiles>();
 }
 }  // namespace
@@ -232,4 +235,230 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.CentersCheckpoint",
   replace_bytes(manifest, committed);
   CHECK_NOTHROW(open());
   fs::remove_all(root);
+}
+
+namespace {
+void rays_checkpoint(size_t numerator) {
+  const auto c = fixture(numerator);
+  const auto target = c.direct.limit(c.keys());
+  const auto plan = FramePlan::read(c);
+  const auto layout = c.layout();
+  const auto cells = layout.cells();
+  REQUIRE(c.keys() < 8 * cells);
+  const fs::path root = "rays-" + std::to_string(numerator);
+  Centers writer(root, false, c, 2, {}, "exe", "input", true);
+  const auto open = [&]() {
+    return Centers(root, true, c, 2, {}, "exe", "input", true);
+  };
+  Controller barrier;
+  barrier.stage = Kind::Centers;
+  barrier.owners = {0, 1};
+  barrier.slots = {2, 2};
+  barrier.seen = {1, 1};
+  barrier.completed = 2;
+  barrier.generation = c.generation;
+  for (size_t t = 0; t < 2; ++t) {
+    TileState tile;
+    tile.next = Kind::Publish;
+    tile.generation = c.generation;
+    tile.live = std::make_shared<LiveFrame>(plan);
+    for (auto key : layout.owned(t)) {
+      auto& record = tile.live->records[key];
+      record.begin();
+      std::vector<double> fields(21);
+      fields[0] = fields[1] = fields[20] = 3.;
+      record.commit(std::move(fields), {1, 1, 0});
+    }
+    writer.save(tile, t, t);
+  }
+  writer.publish(barrier);
+  const auto parent = [&]() {
+    return Centers(root, true, c, 2, {}, "exe", "input");
+  };
+  CHECK_NOTHROW(parent());
+  CHECK_THROWS_WITH(open(), "Centers checkpoint: missing Rays manifest");
+  Round round{c.frame, c.generation, c.keys(), target};
+  round.digit = round.prefix.size();
+  const Score equal{false, 1., 0.};
+  // q=1 is a hole. All present scores tie, so the last included q is K.
+  if (target && target < c.keys())
+    round.prefix = priority(equal, target);
+  std::array<std::vector<Score>, 2> scores{};
+  auto prepare = [&](size_t t) {
+    TileState tile;
+    tile.next = Kind::Rays;
+    tile.generation = c.generation;
+    tile.live = std::make_shared<LiveFrame>(plan);
+    const auto owned = layout.owned(t);
+    tile.live->completed_centers = owned.size();
+    auto& local = scores[t];
+    local.clear();
+    for (auto key : owned)
+      for (size_t q = 8 * key; q < 8 * key + 8; ++q)
+        local.push_back(q != 1 && q <= c.keys() ? equal : Score{});
+    scan(round, layout, t, local, tile.live->mask);
+    return tile;
+  };
+  barrier.stage = Kind::Rays;
+  barrier.selected_target = target;
+  barrier.choices.resize(cells);
+  for (size_t t = 0; t < 2; ++t) {
+    auto tile = prepare(t);
+    const auto& mask = *tile.live->mask;
+    CHECK_THROWS_WITH(writer.save_rays(tile, t, t),
+                      "Centers checkpoint: owner not at Rays join");
+    writer.bind_selection(t, round, scores[t], mask);
+    CHECK_THROWS_WITH(writer.bind_selection(t, round, scores[t], mask),
+                      "Centers checkpoint: stale selection");
+    for (size_t i = 0; i < mask.bytes().size(); ++i) {
+      const auto key = mask.center_at(i);
+      barrier.choices[key] = mask.bytes()[i];
+      for (size_t q = 8 * key; q < 8 * key + 8; ++q) {
+        if (!mask.selected(q))
+          continue;
+        auto& r = tile.live->records[cells + q];
+        r.begin();
+        r.commit({3., 1., -0., 0., 0.}, {q, 1, 0});
+        ++barrier.committed;
+      }
+    }
+    tile.next = Kind::Correct;
+    writer.save_rays(tile, t, t);
+  }
+  REQUIRE(barrier.committed == target);
+  barrier.slots[0] = 0;
+  CHECK_THROWS_WITH(writer.finish_rays(barrier),
+                    "Centers checkpoint: Rays barrier not drained");
+  CHECK_FALSE(fs::exists(root / "rays-manifest"));
+  CHECK_NOTHROW(parent());
+  barrier.slots[0] = 2;
+  writer.finish_rays(barrier);
+  auto reader = open();
+  CHECK_THROWS_WITH(reader.finish_rays(barrier),
+                    "Centers checkpoint: missing Rays restore");
+  for (size_t t = 0; t < 2; ++t) {
+    auto tile = prepare(t);
+    const auto& mask = *tile.live->mask;
+    CHECK_THROWS_WITH(reader.restore_rays(tile, t, t),
+                      "Centers checkpoint: stale Rays restore");
+    reader.bind_selection(t, round, scores[t], mask);
+    CHECK_THROWS_WITH(reader.restore_rays(tile, t, 1 - t),
+                      "Centers checkpoint: stale Rays restore");
+    ++tile.generation;
+    CHECK_THROWS_WITH(reader.restore_rays(tile, t, t),
+                      "Centers checkpoint: stale Rays restore");
+    --tile.generation;
+    reader.restore_rays(tile, t, t);
+    CHECK(tile.next == Kind::Correct);
+    auto repeated = prepare(t);
+    CHECK_THROWS_WITH(reader.restore_rays(repeated, t, t),
+                      "Centers checkpoint: stale Rays restore");
+    if (mask.count() > 0) {
+      CHECK_THROWS_WITH(
+          tile.live->authorize(Message{c, c.generation, 0, t, 0, 0, Kind::Rays},
+                               t),
+          "Invalid analytic frame transaction");
+    }
+    CHECK_THROWS_WITH(reader.restore_rays(tile, t, t),
+                      "Centers checkpoint: stale Rays restore");
+    CHECK(tile.live->records.size() == mask.count());
+    for (const auto& [id, r] : tile.live->records) {
+      CHECK(r.work.queries == id - cells);
+      CHECK(std::bit_cast<uint64_t>(r.fields[2]) == 1ULL << 63);
+    }
+  }
+  reader.finish_rays(barrier);
+  barrier.choices[0] ^= 1;
+  CHECK_THROWS_WITH(reader.finish_rays(barrier),
+                    "Centers checkpoint: changed Choices");
+
+  if (numerator == 1) {
+    const auto index = root / "rays-manifest";
+    const auto shard = root / "ray-0";
+    const auto original = read_bytes(shard);
+    const auto committed = read_bytes(index);
+    const auto old_hash = original.substr(original.size() - 64);
+    REQUIRE(old_hash.size() == 64);
+    auto tile = prepare(0);
+    const auto& mask = *tile.live->mask;
+    const auto data = original.size() - 64 - 72 * mask.count();
+    REQUIRE(mask.count() >= 2);
+    auto reseal = [&](std::string bytes) {
+      bytes.resize(bytes.size() - 64);
+      const auto hash = seal(bytes);
+      replace_bytes(shard, bytes + hash);
+      auto updated = committed;
+      updated.replace(updated.find(old_hash), 64, hash);
+      replace_bytes(index, updated);
+    };
+    for (auto id :
+         {cells + 1, cells + 2, cells + 8 * size_t{32}, cells + 8 * cells}) {
+      auto bytes = original;
+      bytes.replace(data, 8, std::bit_cast<std::array<char, 8>>(id).data(), 8);
+      reseal(bytes);
+      CHECK_THROWS_WITH(open(),
+                        "Centers checkpoint: wrong ordinary ID or attempt");
+    }
+    auto bytes = original;
+    bytes.replace(data + 72, 72, original.substr(data, 72));
+    reseal(bytes);
+    CHECK_THROWS_WITH(open(),
+                      "Centers checkpoint: wrong ordinary ID or attempt");
+    bytes = original;
+    bytes.erase(data, 72);
+    reseal(bytes);
+    CHECK_THROWS_WITH(open(),
+                      "Centers checkpoint: wrong ordinary ID or attempt");
+    bytes = original;
+    bytes.insert(data, 72, 'x');
+    reseal(bytes);
+    CHECK_THROWS_WITH(open(),
+                      "Centers checkpoint: wrong ordinary ID or attempt");
+    bytes = original;
+    bytes[data + 39] = 0x7f;
+    reseal(bytes);
+    CHECK_THROWS_WITH(open(), "Centers checkpoint: invalid ordinary terminal");
+    const auto first = data - mask.bytes().size();
+    bytes = original;
+    bytes[first] ^= 3;
+    reseal(bytes);
+    CHECK_THROWS_WITH(open(),
+                      "Centers checkpoint: wrong ordinary ID or attempt");
+    for (auto offset : {first - 64, first - 89}) {
+      bytes = original;
+      bytes[offset] ^= 1;
+      reseal(bytes);
+      auto invalid = open();
+      CHECK_THROWS_WITH(invalid.bind_selection(0, round, scores[0], mask),
+                        "Centers checkpoint: changed ordinary selection");
+    }
+    replace_bytes(index, committed);
+    replace_bytes(shard, original.substr(0, data));
+    CHECK_THROWS_WITH(open(), "Centers checkpoint: truncated Rays shard");
+    fs::remove(shard);
+    CHECK_THROWS_WITH(open(), "Centers checkpoint: missing Rays shard");
+    replace_bytes(shard, original);
+    bytes = committed;
+    bytes[bytes.find("Rays")] = 'X';
+    replace_bytes(index, bytes);
+    CHECK_THROWS_AS(open(), std::runtime_error);
+    bytes = committed;
+    bytes[bytes.find('\n') + 1] ^= 1;
+    replace_bytes(index, bytes);
+    CHECK_THROWS_AS(open(), std::runtime_error);
+    CHECK_NOTHROW(parent());
+    replace_bytes(index, committed);
+    fs::rename(root / "manifest", root / "hidden");
+    CHECK_THROWS_WITH(open(), "Centers checkpoint: missing manifest");
+    fs::rename(root / "hidden", root / "manifest");
+    CHECK_NOTHROW(open());
+  }
+  fs::remove_all(root);
+}
+}  // namespace
+
+SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.RaysCheckpoint",
+                  "[Unit][Parallel]") {
+  for (size_t numerator : {0ul, 1ul, 10ul})
+    rays_checkpoint(numerator);
 }

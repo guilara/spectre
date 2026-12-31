@@ -14,9 +14,14 @@
 #include <cstring>
 #include <fcntl.h>
 #include <fstream>
+#include <limits>
 #include <memory>
+#ifdef __linux__
+#include <link.h>
+#endif
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <sys/file.h>
 #include <unistd.h>
 #include <utility>
@@ -42,8 +47,8 @@ void require(bool ok, const char* reason) {
 }
 
 // Installed once by Start before any Prepare message. No live tile pointers.
-std::unique_ptr<const Centers> session;
-std::atomic<const Centers*> active{nullptr};
+std::unique_ptr<Centers> session;
+std::atomic<Centers*> active{nullptr};
 
 class Digest {
  public:
@@ -87,6 +92,27 @@ std::string hash_file(const fs::path& name) {
     digest.add(buffer.data(), static_cast<size_t>(in.gcount()));
   }
   require(in.eof() && !in.bad(), "cannot hash file");
+  return digest.finish();
+}
+
+std::string runtime_hash() {
+  Digest digest;
+#ifdef __linux__
+  std::vector<std::string> paths;
+  dl_iterate_phdr(
+      [](dl_phdr_info* info, size_t, void* data) {
+        if (info->dlpi_name[0] != 0 &&
+            !std::string_view(info->dlpi_name).starts_with("linux-vdso"))
+          static_cast<std::vector<std::string>*>(data)->emplace_back(
+              info->dlpi_name);
+        return 0;
+      },
+      &paths);
+  for (const auto& path : paths) {
+    const auto hash = hash_file(path);
+    digest.add(hash.data(), hash.size());
+  }
+#endif
   return digest.finish();
 }
 
@@ -142,14 +168,23 @@ void validate(const Row& row, size_t expected) {
 }
 }  // namespace
 
-const Centers* current() { return active.load(); }
+Centers* current() { return active.load(); }
 
 void initialize(const Config& c, size_t workers, const Ids& reserved) try {
   const char* stop = std::getenv("SPECTRE_SCREEN_STOP_AFTER_CENTERS");
   const char* restart = std::getenv("SPECTRE_SCREEN_RESTART_CENTERS");
-  if (!stop && !restart)
+  const auto* save_rays = std::getenv("SPECTRE_SCREEN_STOP_AFTER_RAYS");
+  const auto* read_rays = std::getenv("SPECTRE_SCREEN_RESTART_RAYS");
+  const int count = int(stop != nullptr) + int(restart != nullptr) +
+                    int(save_rays != nullptr) + int(read_rays != nullptr);
+  if (!count)
     return;
-  require(!session && !(stop && restart), "conflicting controls");
+  require(!session && count == 1, "conflicting controls");
+  if (save_rays)
+    stop = save_rays;
+  if (read_rays)
+    restart = read_rays;
+  require(*(stop ? stop : restart) != 0, "empty checkpoint path");
   // Linux multicore v1 binds the actual file supplied to the main parser.
   std::ifstream args("/proc/self/cmdline", std::ios::binary);
   std::string arg, input;
@@ -166,7 +201,8 @@ void initialize(const Config& c, size_t workers, const Ids& reserved) try {
   std::printf("CENTERS_EXECUTION,%s,%d\n", epoch.c_str(), getpid());
   session = std::make_unique<Centers>(
       stop ? stop : restart, restart != nullptr, c, workers, reserved,
-      hash_file("/proc/self/exe"), hash_file(input));
+      hash_file("/proc/self/exe"), hash_file(input), save_rays || read_rays,
+      runtime_hash());
   // Process-lifetime lease, released by the kernel even after a hard kill.
   if (restart) {
     static const int lease = ::open(restart, O_RDONLY | O_DIRECTORY);
@@ -183,7 +219,8 @@ void initialize(const Config& c, size_t workers, const Ids& reserved) try {
 Centers::Centers(const fs::path& directory, bool restart, const Config& config,
                  size_t workers, const Ids& reserved,
                  const std::string& executable_hash,
-                 const std::string& input_hash)
+                 const std::string& input_hash, bool rays,
+                 const std::string& runtime)
     : root_(fs::absolute(directory)),
       restart_(restart),
       config_(config),
@@ -209,6 +246,13 @@ Centers::Centers(const fs::path& directory, bool restart, const Config& config,
   auto bytes = serialize(config);
   Digest digest;
   digest.add(bytes.data(), bytes.size());
+  digest.add(runtime.data(), runtime.size());
+  if (rays) {
+    require(!owners_.empty() &&
+                s.frame->centers() <= std::numeric_limits<size_t>::max() / 9,
+            "invalid Rays population");
+    proofs_.resize(owners_.size());
+  }
   std::ostringstream id;
   id << "ScreenTiles 1 Centers LE64 25\n"
      << executable_hash << '\n'
@@ -223,6 +267,10 @@ Centers::Centers(const fs::path& directory, bool restart, const Config& config,
     auto expected = manifest(&digests_);
     verify(root_ / "manifest", expected);
     std::printf("CENTERS_VERIFIED,%zu,%.9f\n", owners_.size(), elapsed(start));
+    if (rays) {
+      parent_ = hash_file(root_ / "manifest");
+      verify_rays();
+    }
   } else {
     require(fs::create_directory(root_), "checkpoint directory already exists");
     sync_directory(root_.parent_path());
@@ -340,7 +388,23 @@ std::string Centers::manifest(std::vector<std::string>* hashes) const {
   return result;
 }
 
-void Centers::publish(const Controller& controller) const {
+namespace {
+void commit_manifest(const fs::path& root, const char* file,
+                     const std::string& expected) {
+  auto tmp = root / (std::string(file) + ".pending");
+  Output out(tmp);
+  out.write(expected.data(), expected.size());
+  out.close();
+  verify(tmp, expected);
+  sync_directory(root);
+  fs::create_hard_link(tmp, root / file);
+  fs::remove(tmp);
+  sync_directory(root);
+  verify(root / file, expected);
+}
+}  // namespace
+
+void Centers::publish(const Controller& controller) {
   auto start = Clock::now();
   require(!restart_ && controller.stage == Kind::Centers &&
               controller.generation == config_.generation &&
@@ -352,17 +416,281 @@ void Centers::publish(const Controller& controller) const {
               controller.slots == Ids(controller.slots.size(), owners_.size()),
           "Centers barrier not drained");
   auto expected = manifest(nullptr);
-  auto tmp = root_ / "pending";
-  Output out(tmp);
-  out.write(expected.data(), expected.size());
-  out.close();
-  verify(tmp, expected);
-  sync_directory(root_);
-  fs::create_hard_link(tmp, root_ / "manifest");
-  fs::remove(tmp);
-  sync_directory(root_);
-  verify(root_ / "manifest", expected);
+  commit_manifest(root_, "manifest", expected);
+  if (rays())
+    parent_ = hash_file(root_ / "manifest");
   std::printf("CENTERS_COMMITTED,%zu,%.9f,%s\n", owners_.size(), elapsed(start),
+              root_.c_str());
+}
+
+namespace {
+using RayRow = std::array<uint64_t, 9>;
+std::string mask_hash(const std::vector<uint8_t>& bytes) {
+  Digest digest;
+  digest.add(bytes.data(), bytes.size());
+  return digest.finish();
+}
+std::string child_prefix(const std::string& parent) {
+  require(parent.size() == 64, "uncommitted parent");
+  return "ScreenTiles 1 Rays LE64 9\n" + parent + "\n";
+}
+std::string receipt(size_t tile, size_t pe, size_t count,
+                    const std::string& checksum) {
+  return std::to_string(tile) + " " + std::to_string(pe) + " " +
+         std::to_string(count) + " " + checksum + "\n";
+}
+
+template <class Visit>
+void selected_ids(const OwnerMask& mask, size_t population, Visit visit) {
+  for (size_t i = 0; i < mask.bytes().size(); ++i)
+    for (size_t bit = 0; bit < 8; ++bit)
+      if ((mask.bytes()[i] >> bit) & 1)
+        visit(population + 8 * mask.center_at(i) + bit);
+}
+
+void validate_ray(const RayRow& row, size_t id) {
+  require(row[0] == id && row[2] == 1, "wrong ordinary ID or attempt");
+  const double assessment = std::bit_cast<double>(row[4]);
+  const double stop = std::bit_cast<double>(row[5]);
+  require(assessment >= 0 && assessment <= 3 &&
+              assessment == std::floor(assessment) && stop >= 0 && stop <= 11 &&
+              stop == std::floor(stop) && (assessment == 0) == (stop == 0),
+          "invalid ordinary terminal");
+  double norm = 0;
+  for (size_t i = 6; i < row.size(); ++i) {
+    const double x = std::bit_cast<double>(row[i]);
+    norm += x * x;
+  }
+  require(assessment == 0 ? std::abs(norm - 1) < 1.e-9 : norm == 0,
+          "invalid ordinary sky");
+}
+
+RayRow encode_ray(const Record& r, size_t id) {
+  require(r.state == Record::State::Complete && r.fields.size() == 5 &&
+              r.remaining.empty(),
+          "unfinished ordinary ray");
+  RayRow row{id, r.work.queries, r.work.attempts, r.work.probes};
+  std::memcpy(row.data() + 4, r.fields.data(), 5 * sizeof(double));
+  validate_ray(row, id);
+  return row;
+}
+}  // namespace
+
+std::string Centers::ray_header(size_t tile) const {
+  return child_prefix(parent_) + header(tile).substr(identity_.size());
+}
+
+void Centers::bind_selection(size_t tile, const Round& round,
+                             std::span<const Score> scores,
+                             const OwnerMask& mask) {
+  auto& proof = proofs_.at(tile);
+  const auto owned = config_.layout().owned(tile);
+  require(!proof.bound && !parent_.empty() && round.frame == config_.frame &&
+              round.generation == config_.generation &&
+              round.population == config_.keys() &&
+              round.target == config_.direct.limit(round.population) &&
+              round.digit == round.prefix.size() &&
+              mask.bytes().size() == owned.size() &&
+              scores.size() == 8 * owned.size(),
+          "stale selection");
+  OwnerMask::Bytes eligible(owned.size());
+  for (size_t i = 0; i < scores.size(); ++i) {
+    const auto q = 8 * owned[i / 8] + i % 8;
+    const bool present = scores[i].influence > 0;
+    if (present)
+      eligible[i / 8] |= static_cast<uint8_t>(1U << (i % 8));
+    const bool selected = present && round.target &&
+                          (round.target == round.population ||
+                           priority(scores[i], q) <= round.prefix);
+    require(mask.selected(q) == selected, "incorrect cutoff decision");
+  }
+  const std::string cutoff(round.prefix.begin(), round.prefix.end());
+  auto selection = cutoff + mask_hash(eligible);
+  auto hash = mask_hash(mask.bytes());
+  if (restart_) {
+    require(selection == proof.selection && hash == proof.mask_hash,
+            "changed ordinary selection");
+  } else {
+    proof.selection = std::move(selection);
+    proof.mask_hash = std::move(hash);
+    proof.count = mask.count();
+  }
+  proof.bound = true;
+}
+
+void Centers::save_rays(const TileState& state, size_t tile, size_t pe) {
+  auto start = config_.snapshot.quiet ? Clock::time_point{} : Clock::now();
+  auto& proof = proofs_.at(tile);
+  require(!restart_ && proof.bound && owners_.at(tile) == pe &&
+              state.generation == config_.generation &&
+              state.next == Kind::Correct && state.live && state.live->mask &&
+              state.live->pending.empty() && !state.live->cursor &&
+              state.live->completed_centers ==
+                  config_.layout().owned(tile).size() &&
+              state.live->records.size() == proof.count &&
+              mask_hash(state.live->mask->bytes()) == proof.mask_hash,
+          "owner not at Rays join");
+  const auto path = root_ / ("ray-" + std::to_string(tile));
+  Output out(path);
+  Digest digest;
+  const auto write = [&](const void* data, size_t size) {
+    out.write(data, size);
+    digest.add(data, size);
+  };
+  const auto prefix = ray_header(tile) + proof.selection;
+  write(prefix.data(), prefix.size());
+  const auto& mask = *state.live->mask;
+  write(mask.bytes().data(), mask.bytes().size());
+  selected_ids(mask, config_.layout().cells(), [&](size_t id) {
+    auto row = encode_ray(state.live->records.at(id), id);
+    write(row.data(), sizeof(row));
+  });
+  const auto checksum = digest.finish();
+  out.write(checksum.data(), checksum.size());
+  out.close();
+  proof.checksum = checksum;
+  if (!config_.snapshot.quiet)
+    std::printf("RAYS_SAVED,%zu,%zu,%zu,%zu,%.9f,%s\n", tile, pe, proof.count,
+                fs::file_size(path), elapsed(start), checksum.c_str());
+}
+
+Centers::Proof Centers::read_rays(size_t tile, LiveFrame* target) const {
+  const auto path = root_ / ("ray-" + std::to_string(tile));
+  require(fs::is_regular_file(fs::symlink_status(path)), "missing Rays shard");
+  std::ifstream in(path, std::ios::binary);
+  Digest digest;
+  const auto prefix = ray_header(tile);
+  match(in, prefix);
+  digest.add(prefix.data(), prefix.size());
+  const auto read = [&](void* data, size_t size) {
+    require(bool(in.read(static_cast<char*>(data),
+                         static_cast<std::streamsize>(size))),
+            "truncated Rays shard");
+    digest.add(data, size);
+  };
+  Proof result;
+  result.selection.resize(Priority{}.size() + 64);
+  read(result.selection.data(), result.selection.size());
+  const auto layout = config_.layout();
+  OwnerMask::Bytes bytes(OwnerMask::payload_size(layout, tile));
+  read(bytes.data(), bytes.size());
+  result.mask_hash = mask_hash(bytes);
+  OwnerMask mask(layout, tile, std::move(bytes));
+  result.count = mask.count();
+  if (target)
+    require(result.selection == proofs_.at(tile).selection &&
+                target->mask->bytes() == mask.bytes(),
+            "changed Rays proof");
+  selected_ids(mask, layout.cells(), [&](size_t id) {
+    RayRow row{};
+    read(row.data(), sizeof(row));
+    validate_ray(row, id);
+    if (target) {
+      std::vector<double> fields(5);
+      std::memcpy(fields.data(), row.data() + 4, 5 * sizeof(double));
+      auto& record = target->records[id];
+      record.begin();
+      record.commit(std::move(fields), {row[1], row[2], row[3]});
+      require(encode_ray(record, id) == row, "ordinary restore mismatch");
+    }
+  });
+  result.checksum = digest.finish();
+  match(in, result.checksum);
+  end(in);
+  return result;
+}
+
+void Centers::verify_rays() {
+  const auto start = Clock::now();
+  const auto path = root_ / "rays-manifest";
+  require(fs::is_regular_file(fs::symlink_status(path)),
+          "missing Rays manifest");
+  std::ifstream in(path, std::ios::binary);
+  match(in, child_prefix(parent_));
+  size_t remaining = config_.direct.limit(config_.keys());
+  for (size_t tile = 0; tile < owners_.size(); ++tile) {
+    auto& proof = proofs_[tile];
+    proof = read_rays(tile, nullptr);
+    require(proof.count <= remaining, "excess ordinary records");
+    remaining -= proof.count;
+    match(in, receipt(tile, owners_[tile], proof.count, proof.checksum));
+  }
+  choices_.resize(64);
+  require(!remaining && bool(in.read(choices_.data(), 64)),
+          "incomplete Rays manifest");
+  match(in, "\n");
+  end(in);
+  std::printf("RAYS_VERIFIED,%zu,%.9f\n", owners_.size(), elapsed(start));
+}
+
+void Centers::restore_rays(TileState& state, size_t tile, size_t pe) {
+  const auto start =
+      config_.snapshot.quiet ? Clock::time_point{} : Clock::now();
+  auto& proof = proofs_.at(tile);
+  require(
+      restart_ && proof.bound && !proof.restored && owners_.at(tile) == pe &&
+          state.generation == config_.generation && state.next == Kind::Rays &&
+          state.live && state.live->mask && state.live->records.empty() &&
+          !state.live->cursor && state.live->pending.empty() &&
+          state.live->completed_centers ==
+              config_.layout().owned(tile).size() &&
+          mask_hash(state.live->mask->bytes()) == proof.mask_hash,
+      "stale Rays restore");
+  const auto restored = read_rays(tile, state.live.get());
+  require(restored.checksum == proof.checksum &&
+              state.live->records.size() == proof.count,
+          "changed Rays shard");
+  proof.restored = true;
+  state.next = Kind::Correct;
+  if (!config_.snapshot.quiet)
+    std::printf("RAYS_RESTORED,%zu,%zu,%zu,%.9f,%s\n", tile, pe, proof.count,
+                elapsed(start), proof.checksum.c_str());
+}
+
+void Centers::finish_rays(const Controller& c) const {
+  const auto start = Clock::now();
+  require(rays() && c.stage == Kind::Rays &&
+              c.generation == config_.generation && c.owners == owners_ &&
+              c.completed == owners_.size() && !c.output && c.pending.empty() &&
+              !c.published && !c.selection &&
+              c.seen == Ids(owners_.size(), 1) &&
+              c.slots == Ids(c.slots.size(), owners_.size()) &&
+              c.committed == config_.direct.limit(config_.keys()) &&
+              c.selected_target == c.committed &&
+              c.choices.size() == config_.layout().cells(),
+          "Rays barrier not drained");
+  const auto choices = mask_hash(c.choices);
+  if (restart_) {
+    for (const auto& proof : proofs_)
+      require(proof.restored, "missing Rays restore");
+    require(choices == choices_, "changed Choices");
+    std::printf("RAYS_VALIDATED,%zu,%.9f\n", c.committed, elapsed(start));
+    return;
+  }
+  verify(root_ / "manifest", manifest(nullptr));
+  require(hash_file(root_ / "manifest") == parent_, "changed parent");
+  auto index = child_prefix(parent_);
+  size_t remaining = c.committed;
+  for (size_t i = 0; i < owners_.size(); ++i) {
+    const auto& expected = proofs_[i];
+    const auto actual = read_rays(i, nullptr);
+    OwnerMask::Bytes local;
+    for (auto id : config_.layout().owned(i))
+      local.push_back(c.choices.at(id));
+    require(expected.bound && actual.checksum == expected.checksum &&
+                expected.selection == actual.selection &&
+                expected.mask_hash == actual.mask_hash &&
+                actual.mask_hash == mask_hash(local) &&
+                actual.count <= remaining &&
+                actual.selection.substr(0, 25) ==
+                    proofs_[0].selection.substr(0, 25),
+            "inconsistent Rays proof");
+    remaining -= actual.count;
+    index += receipt(i, owners_[i], actual.count, actual.checksum);
+  }
+  require(!remaining, "missing ordinary records");
+  commit_manifest(root_, "rays-manifest", index + choices + "\n");
+  std::printf("RAYS_COMMITTED,%zu,%.9f,%s\n", c.committed, elapsed(start),
               root_.c_str());
 }
 }  // namespace screen_tiles::checkpoint

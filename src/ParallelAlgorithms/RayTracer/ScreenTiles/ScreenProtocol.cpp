@@ -1124,6 +1124,8 @@ Histogram TileState::contribute(const Config& c, size_t tile, const Round& r) {
   if (!c.snapshot.quiet && (work->digit == 1 || live->mask))
     sample(*this, tile, live->mask ? "validated" : "radix");
   if (live->mask) {
+    if (auto* file = checkpoint::current(); file && file->rays())
+      file->bind_selection(tile, r, work->scores, *live->mask);
     next = Kind::Rays;
     if (!c.snapshot.quiet)
       std::printf("LOCAL,%zu,%zu,%zu,%zu,%lu,%lu\n", generation, tile,
@@ -1277,22 +1279,26 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
       auto& a = *live;
       check(c.direct == a.plan.budget, "Stale direct budget");
       c.direct.check_request(c.keys(), a.plan.count);
-      const auto* snapshot_file =
-          next == Kind::Centers ? checkpoint::current() : nullptr;
-      if (snapshot_file && snapshot_file->restarting()) {
-        check(msg.kind == next && msg.source == 0 && !msg.ordinal &&
-              !msg.count && msg.ids.empty() && msg.data.empty() && pe >= 0);
-        snapshot_file->restore(*this, tile, static_cast<size_t>(pe));
-        return {c,
-                generation,
-                tile,
-                0,
-                static_cast<size_t>(Kind::Centers),
-                a.records.size(),
-                Kind::Done,
-                Stream::Direct,
-                pe,
-                node};
+      auto* file = checkpoint::current();
+      if (file && file->restarting() &&
+          (next == Kind::Centers || file->rays())) {
+        const bool rays = next == Kind::Rays;
+        check(msg.kind == (rays ? Kind::RestoreRays : Kind::Centers) &&
+              msg.source == 0 && !msg.ordinal && !msg.count &&
+              msg.ids.empty() && msg.data.empty() && msg.decisions.empty() &&
+              pe >= 0 && node == 0);
+        Message done{
+            c, generation, tile,           0,  static_cast<size_t>(next),
+            0, Kind::Done, Stream::Direct, pe, node};
+        if (rays) {
+          file->restore_rays(*this, tile, static_cast<size_t>(pe));
+          done.decisions = a.mask->bytes();
+          done.checksum = a.mask->checksum(c.frame, generation);
+        } else {
+          file->restore(*this, tile, static_cast<size_t>(pe));
+        }
+        done.count = a.records.size();
+        return done;
       }
       if (msg.kind == next)
         a.authorize(msg, tile);
@@ -1391,10 +1397,13 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
       if (next == Kind::Rays)
         a.replay.reset();
       next = next == Kind::Centers ? Kind::Publish : Kind::Correct;
-      if (snapshot_file) {
+      if (file && next == Kind::Publish) {
         check(pe >= 0);
-        snapshot_file->save(*this, tile, static_cast<size_t>(pe));
+        file->save(*this, tile, static_cast<size_t>(pe));
         done.count = a.records.size();
+      } else if (file && file->rays()) {
+        check(pe >= 0);
+        file->save_rays(*this, tile, static_cast<size_t>(pe));
       }
       if (!c.snapshot.quiet)
         sample(*this, tile, next == Kind::Publish ? "centers" : "ordinary");
@@ -1830,12 +1839,16 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
       std::printf("END,%d,%.12f\n", int(stage), now());
     for (auto i : slots)
       check(i == n);
-    if (stage == Kind::Centers) {
-      const auto* snapshot_file = checkpoint::current();
-      if (snapshot_file && !snapshot_file->restarting()) {
-        snapshot_file->publish(*this);
-        // Keep the completed barrier latched. No Publish command is issued.
-        return {};
+    if (auto* file = checkpoint::current()) {
+      if (stage == Kind::Centers && !file->restarting()) {
+        file->publish(*this);
+        if (!file->rays())
+          return {};
+      }
+      if (stage == Kind::Rays && file->rays()) {
+        file->finish_rays(*this);
+        if (!file->restarting())
+          return {};
       }
     }
     completed = 0;
@@ -1892,7 +1905,11 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
       if (c.snapshot.image && c.snapshot.operation == Operation::Replay)
         std::printf("REPLAY_DENIED,%zu,%zu,0\n", c.snapshot.frame->centers(),
                     committed);
-      std::printf("DIRECT_COMMITTED,%zu,%zu\n", generation, committed);
+      const auto* file = checkpoint::current();
+      const bool restored = file && file->rays() && file->restarting();
+      std::printf("%s,%zu,%zu\n",
+                  restored ? "DIRECT_RESTORED" : "DIRECT_COMMITTED", generation,
+                  committed);
       if (c.snapshot.image)
         output = std::make_shared<ImageFlow>(c);
       stage = Kind::Correct;
@@ -1955,7 +1972,12 @@ std::vector<Message> Controller::schedule(const Config& c) {
       if (writing)
         busy[owners[i] % 64] = true;
       slots[owners[i]] = i;
-      out.push_back({c, generation, 0, i, 0, 0, stage});
+      const auto* file = checkpoint::current();
+      const auto command =
+          stage == Kind::Rays && file && file->restarting() && file->rays()
+              ? Kind::RestoreRays
+              : stage;
+      out.push_back({c, generation, 0, i, 0, 0, command});
       if (stage == Kind::Install) {
         const Partition layout(c.width, c.height, c.side);
         OwnerMask local(layout, i,

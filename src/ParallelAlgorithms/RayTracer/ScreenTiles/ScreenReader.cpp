@@ -99,6 +99,8 @@ void check_destination(const fs::path& root, const Image& a, Id attempt) {
         path.parent_path() / ("attempt-" + std::to_string(attempt));
     const bool winner_exists = occupied(root, path);
     if (winner_exists && (std::getenv("SPECTRE_SCREEN_RESTART_CENTERS") ||
+                          std::getenv("SPECTRE_SCREEN_RESTART_RAYS") ||
+                          std::getenv("SPECTRE_SCREEN_STOP_AFTER_RAYS") ||
                           std::getenv("SPECTRE_SCREEN_STOP_AFTER_CENTERS"))) {
       const auto winner = find_manifest(root, a);
       throw std::runtime_error("Verified existing frame " + winner.string() +
