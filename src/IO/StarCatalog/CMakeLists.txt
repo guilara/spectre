@@ -67,4 +67,5 @@ if (Boost_VERSION VERSION_GREATER_EQUAL 1.90)
     FitCatalog.cpp
     )
   target_link_libraries(StarFitCatalog PRIVATE StarCatalog)
+  add_subdirectory(Spatial)
 endif()

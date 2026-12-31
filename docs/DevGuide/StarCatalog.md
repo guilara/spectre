@@ -1091,3 +1091,24 @@ the root for operator review. Never delete intent to force a retry.
 Plan reports job, call, byte and time ceilings. The clock continues
 while paused. Live operation depends on unchanged provider limits,
 data model, release and service behaviour.
+
+### StarSpatial command
+
+Build target StarSpatial with the same StarCatalog library. Run
+`StarSpatial --help` for positional arguments. Supply trusted SHA256
+pins for each manifest and for the tree. Build prints the new tree
+pin once. Preserve it externally. Verify opens the tree and optionally
+prints candidate ordinals (C) and KD hits (K) per field. Use query
+with a pinned D1 product for exact membership including unresolved
+rows. Pass two dashes as separate arguments in place of index path
+and hash for a base block scan. Use small cones since query buffers
+hits. Query files contain whitespace-separated name, RA, declination,
+closed radius in degrees and repeat count from 1 to 1000 per line.
+
+O gives open nanoseconds, ProductAccess value, mapping count and
+mapped product bytes. Q gives field, zero-based visit, nanoseconds,
+inside, unresolved, chunk reads, requested bytes and Coverage.
+S on first visits gives base ordinal, ID, Membership, GState, strict
+and preview eligibility, amplitude bits, shape, status, flags, residual,
+excess and ID checksum. Enum numbers follow Lookup.hpp and its
+includes. Check exit status and unresolved counts before use.
