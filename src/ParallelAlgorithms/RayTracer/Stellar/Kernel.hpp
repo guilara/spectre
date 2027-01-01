@@ -77,10 +77,13 @@ struct Deposit {
   Vector xyz;
   bool interior;
 };
+// Maximum in-memory run. The scratch allowance applies per merge file.
 inline constexpr size_t pair_limit = 65536;
+inline constexpr size_t pair_scratch_bytes = 512UL << 20;
 struct HybridBeam {
   std::function<Primary(Id)> primary;
   std::function<void(const Deposit&)> observe{};
+  size_t batch = pair_limit;
 };
 struct Settings {
   int width, height;
@@ -90,7 +93,7 @@ struct Settings {
   double fwhm = 1.5;
   int radius = 4;
   size_t max_sites = 1000000, max_cells = 2000000, max_pixels = 4194304,
-         max_candidates = 100000;
+         max_candidates = 20000000;
   bool split_exterior = false;
   std::optional<HybridBeam> hybrid{};
   std::function<void(const Discovery&)> discover{};
@@ -115,7 +118,7 @@ struct Result {
   bool hybrid = false;
   bool elliptical = false;
   bool incomplete = false;
-  size_t images = 0;
+  size_t images = 0, pending_pairs = 0, pair_peak = 0, pair_passes = 0;
   Vector retained{}, adjacent{}, clipped{}, tail{};
 };
 Transfer inverse(const Settings&, int x, int y, const Primary&,

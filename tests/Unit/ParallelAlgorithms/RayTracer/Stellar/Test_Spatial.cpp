@@ -36,9 +36,9 @@ Vector unit(Vector v) {
   return v;
 }
 void compare(const Spatial& sky, const std::vector<Source>& rows,
-             const Rotation& field, Vector center, double r,
-             Statistics& counts) {
-  Scratch scratch(rows.size());
+             const Rotation& field, Vector center, double r, Statistics& counts,
+             size_t batch = 0) {
+  Scratch scratch(batch ? batch : rows.size());
   std::vector<Id> actual, expected, inside;
   for (const auto& row : rows) {
     Vector d{};
@@ -100,7 +100,7 @@ int main() {
   for (double r : {0., std::nextafter(boundary, 0.), boundary,
                    std::nextafter(boundary, 2.), 2.}) {
     compare(*sky, rows, identity_rotation, x, r, counts);
-    compare(*disk, rows, identity_rotation, x, r, other);
+    compare(*disk, rows, identity_rotation, x, r, other, 17);
   }
   for (int i = 512; i < 518; ++i)
     compare(*sky, rows, identity_rotation, rows[i].direction, 1.e-13, counts);
@@ -133,18 +133,40 @@ int main() {
   std::cout << "brute comparisons " << counts.queries << " visits "
             << counts.visits << " examined " << counts.examined << " peak "
             << counts.high_water << "\n";
-  Scratch exact(512), small(511);
+  Scratch exact(512);
   auto query = [&](Scratch& work, auto emit) {
     return sky->visit(identity_rotation, x, 0, work, counts, emit);
   };
   auto yes = [](const auto&) { return true; };
   size_t callbacks = 0;
-  rejects([&] {
-    query(small, [&](const auto&) {
-      ++callbacks;
-      return true;
-    });
-  });
+  for (size_t n : {1, 2, 7, 511, 512}) {
+    Scratch batch(n);
+    for (auto& tree : {sky, disk}) {
+      Statistics log{};
+      size_t next = 0;
+      auto visit = [&](auto callback) {
+        return tree->visit(identity_rotation, x, 0, batch, log, callback);
+      };
+      check(!visit([&](const Source&) { return ++next < 510; }));
+      next = 0;
+      rejects([&] {
+        visit([&](const Source&) {
+          if (++next == 511)
+            throw std::runtime_error("late");
+          return true;
+        });
+      });
+      check(next == 511);
+      next = 0;
+      check(visit([&](const Source& star) {
+        check(star.id == rows.at(next++).id);
+        return true;
+      }));
+      check(next == 512 && log.high_water == n && log.max_hits == 512);
+    }
+  }
+  Scratch zero(0);
+  rejects([&] { query(zero, yes); });
   check(callbacks == 0);
   check(!query(exact, [&](const auto&) {
     ++callbacks;

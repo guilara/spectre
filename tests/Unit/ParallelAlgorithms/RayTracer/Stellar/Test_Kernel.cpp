@@ -2,6 +2,7 @@
 // See LICENSE.txt for details.
 
 #include "Kernel.hpp"
+#include "OrderedRuns.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -221,6 +222,26 @@ void hybrid() {
   };
   s.hybrid = HybridBeam{primary};
   auto whole = render(s, sites, cells, query);
+  const size_t count = whole.pending_pairs;
+  for (size_t n : {size_t{1}, size_t{2}, size_t{5}, count - 1, count}) {
+    auto varied = s;
+    varied.hybrid->batch = n;
+    size_t observed = 0;
+    varied.hybrid->observe = [&](const Deposit&) { ++observed; };
+    const auto result = render(varied, sites, cells, query);
+    check(result.pair_peak == n && observed == count &&
+          result.pixels == whole.pixels && result.retained == whole.retained &&
+          result.mask == whole.mask && result.beam_counts == whole.beam_counts);
+    varied.hybrid->observe = [&](const Deposit&) {
+      if (--observed == 0)
+        throw std::runtime_error("late");
+    };
+    fails([&] { render(varied, sites, cells, query); });
+    check(observed == 0);
+  }
+  s.hybrid->batch = pair_limit + 1;
+  fails([&] { render(s, sites, cells, query); });
+  s.hybrid->batch = 1;
   check(whole.images == 2 && !whole.incomplete &&
         std::abs(whole.pixels[144][0] - 2 * beam_weight(0, 0)) < 1.e-12);
   for (int j = 0; j < 17; ++j)
@@ -489,8 +510,23 @@ void exercise() {
 }
 }  // namespace
 int main() {
+  using namespace stellar;
   rejected_support();
   exercise();
+  // An omitted or duplicated key fails the independent ordered oracle.
+  std::vector<Id> buffer;
+  buffer.reserve(2);
+  auto oracle = [&](std::vector<Id> input) {
+    stellar::detail::OrderedRuns runs(buffer, 2, 5, std::less<Id>{});
+    for (auto id : input)
+      runs.push(id);
+    Id next = 0;
+    check(runs.finish([&](Id id) { return id == ++next; }) && next == 5);
+  };
+  fails([&] { oracle({3, 1, 4, 2}); });
+  fails([&] { oracle({3, 1, 4, 2, 3}); });
+  fails([&] { oracle({3, 1, 4, 2, 5, 6}); });
+  oracle({3, 1, 4, 2, 5});
   hybrid();
   std::cout << "Stellar kernel checks passed\n";
 }

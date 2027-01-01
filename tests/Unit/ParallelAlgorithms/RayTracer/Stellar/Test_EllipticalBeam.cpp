@@ -122,7 +122,8 @@ void edges() {
                              identity_rotation);
   };
   check(render(5).statistics.delivered == 3);
-  refuses([&] { render(2); });
+  for (size_t n : {1, 2, 3})
+    check(render(n).light.pixels == render(5).light.pixels);
   refuses([] { Scratch scratch(100001); });
   Scratch a(3), other(3);
   Statistics q{}, r{};
@@ -210,10 +211,11 @@ void edges() {
   std::vector<Source> dense(pair_limit + 1, {first, {0, 0, 1}, {1, 1, 1}});
   for (size_t i = 0; i < dense.size(); ++i)
     dense[i].id += i;
-  refuses([&] {
-    render_elliptical(*Spatial::fixture(dense), s, {[&](Id) { return b; }},
-                      dense.size(), identity_rotation);
-  });
+  auto frame =
+      render_elliptical(*Spatial::fixture(dense), s, {[&](Id) { return b; }},
+                        4095, identity_rotation);
+  check(frame.light.beam_counts[0] == dense.size() &&
+        frame.statistics.high_water == 4095);
 }
 void off_axis() {
   Settings two{2, 1, 100, {0, 0, 2, 1}, {}};

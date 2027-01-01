@@ -19,6 +19,7 @@ struct Statistics {
   size_t bytes{}, rows{}, candidates{}, queries{}, delivered{};
   size_t opens{}, authentications{}, passes{}, files{}, metadata_bytes{},
       visits{}, examined{}, high_water{}, tests{}, full_scans{};
+  size_t merge_passes{}, spilled_rows{}, max_hits{};
   double traversal_seconds{}, filter_seconds{}, deposit_seconds{};
 };
 struct Frame {
@@ -42,6 +43,8 @@ struct Startup {
 };
 
 /// One workspace per simultaneous visitor. No recursive reuse.
+/// Capacity bounds one sorted run. Zero allows only empty results.
+/// Additional runs use anonymous temporary files and one final ordered merge.
 class Scratch {
  public:
   explicit Scratch(size_t capacity);
@@ -51,7 +54,7 @@ class Scratch {
  private:
   friend class Spatial;
   size_t limit_;
-  std::vector<Source> hits_;
+  std::vector<std::uint32_t> hits_;
   bool active_ = false;
 };
 

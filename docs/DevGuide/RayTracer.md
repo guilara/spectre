@@ -2739,8 +2739,16 @@ lattice phases can have a different total.
 A candidate within 2.25 pixels must agree in parity and within 0.25 pixel
 of the seed. Purchased vertices of the owning cell must also agree.
 Multiple viable seeds for the same source at one pixel are unresolved.
-The kernel sorts at most 65536 accepted pairs by pixel, unsigned source
-and cell. Overflow fails the frame. The HYBRID_COUNTS line lists deposits,
+HybridBeam orders provisional pairs by pixel, unsigned source and cell
+in runs of up to 65536. It withholds a conflicting pixel/source group
+even if the conflict arrives in a later run. Resident KD queries order
+tree offsets by unsigned source in runs of up to 100000. Both use
+private temporary files only on overflow. Allow two files of up to
+512 MiB each for pairs and two of up to 80 MB per simultaneous visitor
+on the system temporary filesystem. Use disk-backed space. A scratch
+error or exceeded file budget fails the frame. Callbacks are provisional
+until successful return. EllipticalBeam deposits ordered hits directly.
+The HYBRID_COUNTS line lists deposits,
 missing, captured, bad frame, conditioning, chart, parity, residual,
 witness and conflict counts. Support uses the existing missing, capture,
 singular and numerical bits. Strict export excludes these pixels even

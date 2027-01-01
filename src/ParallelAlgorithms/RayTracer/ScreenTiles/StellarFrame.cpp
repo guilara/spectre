@@ -60,8 +60,15 @@ size_t memory_required(size_t workers) {
   constexpr size_t mesh = 96UL << 20, controller = 96UL << 20,
                    output = 128UL << 20, transport = 32UL << 20,
                    margin = 128UL << 20;
-  constexpr size_t scratch = 100000 * sizeof(stellar::Source);
+  // Two independent visitors and one controller reduction. Include merge
+  // blocks, stdio buffers, sort stacks and all three raster planes + mask.
+  constexpr size_t scratch = 100000 * sizeof(uint32_t);
+  constexpr size_t merge = 1UL << 20;
+  constexpr size_t raster =
+      1024 * (3 * sizeof(stellar::Vector) + sizeof(unsigned));
+  static_assert(256 * sizeof(stellar::Deposit) < merge / 2);
   static_assert(mesh + controller + output + transport + margin + 2 * scratch +
+                    3 * merge + raster +
                     stellar::pair_limit * sizeof(stellar::Deposit) +
                     stellar::context_centers * sizeof(stellar::Primary) <=
                 frame_budget);

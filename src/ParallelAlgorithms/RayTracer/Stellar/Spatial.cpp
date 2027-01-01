@@ -1,6 +1,7 @@
 // Distributed under the MIT License.
 // See LICENSE.txt for details.
 
+#include "OrderedRuns.hpp"
 #include "SyntheticSky.hpp"
 
 #include <algorithm>
@@ -18,6 +19,32 @@ void check(bool ok) {
 }
 double dot(const Vector& a, const Vector& b) {
   return std::inner_product(a.begin(), a.end(), b.begin(), 0.);
+}
+Source rotate(const Rotation& field, const Source& row) {
+  Source star = row;
+  for (size_t i = 0; i < 3; ++i)
+    star.direction[i] = dot(field[i], row.direction);
+  auto& d = star.direction;
+  const double length = std::hypot(d[0], d[1], d[2]);
+  for (auto& value : d)
+    value /= length;
+  return star;
+}
+// Retain only tree offsets. Reconstruct the exact rotated row at delivery.
+// Snapshot the rotation before any observer can mutate the caller's field.
+template <class Runs>
+bool deliver(Runs& hits, const Rotation field, const std::vector<Source>& data,
+             Statistics& stats,
+             const std::function<bool(const Source&)>& emit) {
+  const bool complete = hits.finish([&](std::uint32_t offset) {
+    ++stats.delivered;
+    return emit(rotate(field, data.at(offset)));
+  });
+  stats.merge_passes += hits.passes();
+  if (hits.passes())
+    stats.spilled_rows += hits.size();
+  stats.max_hits = std::max(stats.max_hits, hits.size());
+  return complete;
 }
 void validate(const Rotation& r) {
   for (size_t i = 0; i < 3; ++i)
@@ -47,6 +74,7 @@ void partition_rows(std::span<Source> range, size_t axis, size_t& count) {
 Scratch::Scratch(size_t capacity) : limit_(capacity) {
   check(capacity <= 100000);
   hits_.reserve(capacity);
+  check(hits_.capacity() <= 100000);
 }
 Spatial::Spatial(std::vector<Source>&& data, Startup stats, bool prepared)
     : data_(std::move(data)), startup_(stats) {
@@ -86,8 +114,10 @@ bool Spatial::visit(const Rotation& field, const Vector& center, double radius,
     ~Reset() { active = false; }
   } reset{scratch.active_};
   scratch.active_ = true;
-  auto& hits = scratch.hits_;
-  hits.clear();
+  detail::OrderedRuns hits(scratch.hits_, scratch.limit_, data_.size(),
+                           [&](std::uint32_t i, std::uint32_t j) {
+                             return data_.at(i).id < data_.at(j).id;
+                           });
   ++stats.queries;
   const double bound = radius + 1.e-12;
   // Orthogonal inverse of the field box. Each column has L1 <= sqrt(3).
@@ -103,23 +133,13 @@ bool Spatial::visit(const Rotation& field, const Vector& center, double radius,
     for (size_t i = 0; i < 3; ++i)
       if (std::abs(row.direction[i] - p[i]) > width)
         return;
-    Source candidate = row;
-    auto& v = candidate.direction;
-    v = {};
+    const auto candidate = rotate(field, row);
     for (size_t i = 0; i < 3; ++i)
-      for (size_t k = 0; k < 3; ++k)
-        v[i] += field[i][k] * row.direction[k];
-    const double n = std::hypot(v[0], v[1], v[2]);
-    for (size_t i = 0; i < 3; ++i) {
-      v[i] /= n;
-      if (std::abs(v[i] - center[i]) > bound)
+      if (std::abs(candidate.direction[i] - center[i]) > bound)
         return;
-    }
-    if (hits.size() == scratch.limit_)
-      throw std::length_error("Spatial candidate capacity exhausted");
-    hits.push_back(candidate);
+    hits.push(static_cast<std::uint32_t>(&row - data_.data()));
     ++stats.candidates;
-    stats.high_water = std::max(stats.high_water, hits.size());
+    stats.high_water = std::max(stats.high_water, hits.peak());
   };
   auto search = [&](auto&& self, std::span<const Source> range,
                     size_t axis) -> void {
@@ -139,14 +159,7 @@ bool Spatial::visit(const Rotation& field, const Vector& center, double radius,
       self(self, range.subspan(mid + 1), (axis + 1) % 3);
   };
   search(search, data_, 0);
-  std::sort(hits.begin(), hits.end(),
-            [](const auto& a, const auto& b) { return a.id < b.id; });
-  for (const auto& s : hits) {
-    ++stats.delivered;
-    if (!emit(s))
-      return false;
-  }
-  return true;
+  return deliver(hits, field, data_, stats, emit);
 }
 Frame render_synthetic(const Spatial& sky, const Settings& settings,
                        const std::vector<Site>& sites,
@@ -238,8 +251,10 @@ bool Spatial::ellipse(const Rotation& field, const Settings& s, int x, int y,
     ~Reset() { active = false; }
   } reset{scratch.active_};
   scratch.active_ = true;
-  auto& hits = scratch.hits_;
-  hits.clear();
+  detail::OrderedRuns hits(scratch.hits_, scratch.limit_, data_.size(),
+                           [&](std::uint32_t i, std::uint32_t j) {
+                             return data_.at(i).id < data_.at(j).id;
+                           });
   ++stats.queries;
   const auto box = bounds(s, x, y, b, field, cap_control, stats);
   auto examine = [&](const Source& row) {
@@ -249,22 +264,15 @@ bool Spatial::ellipse(const Rotation& field, const Settings& s, int x, int y,
         return;
     const auto tick = Clock::now();
     ++stats.candidates;
-    Source star = row;
-    for (size_t i = 0; i < 3; ++i)
-      star.direction[i] = dot(field[i], row.direction);
-    auto& d = star.direction;
-    const double length = std::hypot(d[0], d[1], d[2]);
-    for (auto& value : d)
-      value /= length;
+    const auto star = rotate(field, row);
+    const auto& d = star.direction;
     if (!cap_control || box.width[0] == 2 ||
         std::hypot(d[0] - b.sky.direction[0], d[1] - b.sky.direction[1],
                    d[2] - b.sky.direction[2]) <= box.width[0]) {
       ++stats.tests;
       if (member(s, x, y, b, d)) {
-        if (hits.size() == scratch.limit_)
-          throw std::length_error("EllipticalBeam hit capacity");
-        hits.push_back(star);
-        stats.high_water = std::max(stats.high_water, hits.size());
+        hits.push(static_cast<std::uint32_t>(&row - data_.data()));
+        stats.high_water = std::max(stats.high_water, hits.peak());
       }
     }
     stats.filter_seconds += elapsed(tick);
@@ -286,15 +294,8 @@ bool Spatial::ellipse(const Rotation& field, const Settings& s, int x, int y,
       self(self, range.subspan(mid + 1), (axis + 1) % 3);
   };
   search(search, data_, 0);
-  std::sort(hits.begin(), hits.end(),
-            [](const Source& a, const Source& b) { return a.id < b.id; });
   stats.traversal_seconds += elapsed(start) - (stats.filter_seconds - prior);
-  for (const auto& star : hits) {
-    ++stats.delivered;
-    if (!emit(star))
-      return false;
-  }
-  return true;
+  return deliver(hits, field, data_, stats, emit);
 }
 
 Frame render_elliptical(const Spatial& sky, const Settings& s,
@@ -332,8 +333,8 @@ Frame render_elliptical(const Spatial& sky, const Settings& s,
           field, s, x, y, b, scratch, frame.statistics,
           [&](const Source& star) {
             const auto start = Clock::now();
-            if (out.beam_counts[0] >= pair_limit)
-              throw std::length_error("EllipticalBeam pair limit");
+            if (out.beam_counts[0] == SIZE_MAX)
+              throw std::overflow_error("EllipticalBeam count overflow");
             ++out.beam_counts[0];
             const auto r = inverse(s, x, y, b, star.direction);
             const double weight = beam_weight(r.dx, r.dy);

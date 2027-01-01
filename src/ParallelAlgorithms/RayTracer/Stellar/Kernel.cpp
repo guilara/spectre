@@ -2,6 +2,7 @@
 // See LICENSE.txt for details.
 
 #include "Kernel.hpp"
+#include "OrderedRuns.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -193,9 +194,13 @@ void unresolved(Result& out, size_t k, Failure f) {
                  : f == Failure::condition ? singular
                                            : numerical;
 }
+constexpr auto by_pair = [](const Deposit& a, const Deposit& b) {
+  return std::tie(a.pixel, a.source, a.cell) <
+         std::tie(b.pixel, b.source, b.cell);
+};
+using Pending = detail::OrderedRuns<Deposit, decltype(by_pair)>;
 void receive(const Settings& s, const Discovery& d, const Triangle& t,
-             const std::vector<Site>& sites, Result& out,
-             std::vector<Deposit>& pending) {
+             const std::vector<Site>& sites, Result& out, Pending& pending) {
   constexpr double tolerance = .25;
   int i = int(std::floor(d.x)), j = int(std::floor(d.y));
   for (int y = std::max(j - 3, s.tile.top);
@@ -234,26 +239,18 @@ void receive(const Settings& s, const Discovery& d, const Triangle& t,
       double weight = beam_weight(r.dx, r.dy);
       if (weight == 0)
         continue;
-      if (pending.size() >= pair_limit)
-        throw std::length_error("HybridBeam pair limit");
-      pending.push_back({pixel, d.star.id, d.cell, r, weight, residual,
-                         d.star.xyz, contains(s.tile, i, j)});
+      pending.push({pixel, d.star.id, d.cell, r, weight, residual, d.star.xyz,
+                    contains(s.tile, i, j)});
     }
 }
-void deposit(const Settings& s, Result& out, std::vector<Deposit>& pending) {
-  std::sort(pending.begin(), pending.end(),
-            [](const Deposit& a, const Deposit& b) {
-              return std::tie(a.pixel, a.source, a.cell) <
-                     std::tie(b.pixel, b.source, b.cell);
-            });
-  for (size_t i = 0; i < pending.size();) {
-    const auto& p = pending[i];
-    size_t end = i + 1;
-    while (end < pending.size() && pending[end].pixel == p.pixel &&
-           pending[end].source == p.source)
-      ++end;
+void deposit(const Settings& s, Result& out, Pending& pending) {
+  // A group may span every run. Only its first value and ambiguity matter.
+  std::optional<Deposit> first;
+  bool conflict = false;
+  auto commit = [&] {
+    const auto& p = *first;
     size_t k = index(s.tile, int(p.pixel % s.width), int(p.pixel / s.width));
-    if (end != i + 1)
+    if (conflict)
       unresolved(out, k, Failure::conflict);
     else {
       ++out.beam_counts[0];
@@ -265,8 +262,23 @@ void deposit(const Settings& s, Result& out, std::vector<Deposit>& pending) {
       if (s.hybrid->observe)
         s.hybrid->observe(p);
     }
-    i = end;
-  }
+  };
+  pending.finish([&](const Deposit& p) {
+    if (first && first->pixel == p.pixel && first->source == p.source) {
+      conflict = true;
+    } else {
+      if (first)
+        commit();
+      first = p;
+      conflict = false;
+    }
+    return true;
+  });
+  if (first)
+    commit();
+  out.pending_pairs = pending.size();
+  out.pair_peak = pending.peak();
+  out.pair_passes = pending.passes();
 }
 }  // namespace
 Result render(const Settings& s, const std::vector<Site>& sites,
@@ -283,12 +295,16 @@ Result render(const Settings& s, const std::vector<Site>& sites,
           static_cast<size_t>(b.right - b.left) <=
               s.max_pixels / (b.bottom - b.top));
   Result out;
-  std::vector<Deposit> pending;
+  const auto batch = s.hybrid ? s.hybrid->batch : 0;
+  std::vector<Deposit> buffer;
   if (s.hybrid) {
     require(s.radius >= 3 && bool(s.hybrid->primary));
-    pending.reserve(pair_limit);
+    require(batch > 0 && batch <= pair_limit);
+    buffer.reserve(batch);
+    require(buffer.capacity() <= pair_limit);
     out.hybrid = true;
   }
+  Pending pending(buffer, batch, pair_scratch_bytes / sizeof(Deposit), by_pair);
   const size_t count =
       static_cast<size_t>(b.right - b.left) * (b.bottom - b.top);
   out.pixels.resize(count);
