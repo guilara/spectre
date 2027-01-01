@@ -3,6 +3,7 @@
 
 #include "Kernel.hpp"
 #include "OrderedRuns.hpp"
+#include "TileKernel.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -61,7 +62,7 @@ bool contains(Box b, int x, int y) {
 size_t index(Box b, int x, int y) {
   return static_cast<size_t>(y - b.top) * (b.right - b.left) + (x - b.left);
 }
-void stamp(const Settings& s, const Image& image, Result& out) {
+void stamp(const Settings& s, const Image& image, Result& out, Box crop) {
   const double den = s.fwhm / std::sqrt(4 * std::log(2.0));
   const auto integral = [den](int p, double x) {
     return 0.5 * (std::erf((p + 1 - x) / den) - std::erf((p - x) / den));
@@ -76,7 +77,7 @@ void stamp(const Settings& s, const Image& image, Result& out) {
       if (contains(s.tile, i, j)) {
         add(out.pixels[index(s.tile, i, j)], image.flux, w);
         if (s.split_exterior) {
-          auto& split = contains(s.tile, x, y) ? out.interior : out.exterior;
+          auto& split = contains(crop, x, y) ? out.interior : out.exterior;
           add(split[index(s.tile, i, j)], image.flux, w);
         }
         add(out.retained, image.flux, w);
@@ -88,12 +89,7 @@ void stamp(const Settings& s, const Image& image, Result& out) {
   }
   add(out.tail, image.flux, std::max(0., 1 - total));
 }
-struct Triangle {
-  Cell cell;
-  std::array<Vector, 3> v{};
-  double area = 0, det = 0;
-  unsigned reason = 0;
-};
+using tiles::Triangle;
 auto edge(const Triple& t, size_t i) {
   const size_t a = t[(i + 1) % 3], b = t[(i + 2) % 3];
   return std::make_pair(std::min(a, b), std::max(a, b));
@@ -199,8 +195,9 @@ constexpr auto by_pair = [](const Deposit& a, const Deposit& b) {
          std::tie(b.pixel, b.source, b.cell);
 };
 using Pending = detail::OrderedRuns<Deposit, decltype(by_pair)>;
+template <class Sites>
 void receive(const Settings& s, const Discovery& d, const Triangle& t,
-             const std::vector<Site>& sites, Result& out, Pending& pending) {
+             const Sites& sites, Result& out, Pending& pending, Box crop) {
   constexpr double tolerance = .25;
   int i = int(std::floor(d.x)), j = int(std::floor(d.y));
   for (int y = std::max(j - 3, s.tile.top);
@@ -240,7 +237,7 @@ void receive(const Settings& s, const Discovery& d, const Triangle& t,
       if (weight == 0)
         continue;
       pending.push({pixel, d.star.id, d.cell, r, weight, residual, d.star.xyz,
-                    contains(s.tile, i, j)});
+                    contains(crop, i, j)});
     }
 }
 void deposit(const Settings& s, Result& out, Pending& pending) {
@@ -279,6 +276,94 @@ void deposit(const Settings& s, Result& out, Pending& pending) {
   out.pending_pairs = pending.size();
   out.pair_peak = pending.peak();
   out.pair_passes = pending.passes();
+}
+}  // namespace
+namespace {
+template <class Wins, class Emit, class Reject>
+void find_light(const Settings& s, const Triangle& t,
+                const std::vector<Site>& sites, const Query& query, Wins wins,
+                Emit emit, Reject reject) {
+  const auto& ids = t.cell.sites;
+  Vector center{};
+  for (const auto& v : t.v)
+    add(center, v, 1);
+  center = unit(center);
+  // Positive combinations remain in a cap smaller than a hemisphere.
+  double radius = 0;
+  for (const auto& v : t.v)
+    radius = std::max(radius, distance(center, v));
+  radius += 1.e-12;
+  std::optional<Id> last;
+  size_t seen = 0;
+  bool unstable = false;
+  const bool complete = query(center, radius, [&](const Source& star) {
+    if (seen++ >= s.max_candidates)
+      throw std::length_error("Stellar candidate limit");
+    require(!last or star.id > *last);
+    last = star.id;
+    for (double f : star.xyz)
+      require(f >= 0 and std::isfinite(f));
+    const auto n = unit(star.direction);
+    if (distance(center, n) > radius)
+      return;
+    Vector w{};
+    for (size_t i = 0; i < 3; ++i)
+      w[i] = determinant(n, t.v[(i + 1) % 3], t.v[(i + 2) % 3]) / t.det;
+    const double sum = w[0] + w[1] + w[2];
+    if (sum <= 0)
+      return;
+    size_t near = 0;
+    for (auto& a : w) {
+      a /= sum;
+      if (a < -1.e-10)
+        return;
+      if (a <= 1.e-10)
+        ++near;
+    }
+    const auto low =
+        static_cast<size_t>(std::min_element(w.begin(), w.end()) - w.begin());
+    const auto high =
+        static_cast<size_t>(std::max_element(w.begin(), w.end()) - w.begin());
+    if ((near == 1 and !wins(low)) or (near == 2 and !wins(high + 3)))
+      return;
+    Vector v{};
+    double x = 0, y = 0;
+    for (size_t i = 0; i < 3; ++i) {
+      add(v, t.v[i], w[i]);
+      x += sites[ids[i]].x * w[i];
+      y += sites[ids[i]].y * w[i];
+    }
+    if (distance(unit(v), n) > 1.e-9) {
+      unstable = true;
+      return;
+    }
+    if (x < -1.e9 or x > 1.e9 or y < -1.e9 or y > 1.e9) {
+      unstable = true;
+      return;
+    }
+    const Discovery discovery{
+        {star.id, n, star.xyz}, t.cell.id, x, y, t.area * t.det > 0 ? 1 : -1};
+    if (s.discover)
+      s.discover(discovery);
+
+    if (s.hybrid) {
+      emit(discovery, Image{});
+      return;
+    }
+    const double length =
+        std::hypot(s.focal, x - s.width * 0.5, y - s.height * 0.5);
+    // Source solid angle per pixel is |det V / det D| / |Vw|^3.
+    const double mu = s.focal / std::pow(length, 3) * std::abs(t.area / t.det) *
+                      std::pow(norm(v), 3);
+    require(mu > 0 and std::isfinite(mu));
+    Image image{star.id, t.cell.id, x, y, mu, t.area * t.det > 0 ? 1 : -1, {}};
+    add(image.flux, star.xyz, mu);
+    emit(discovery, image);
+  });
+  if (!complete)
+    reject(query_failure);
+  if (unstable)
+    reject(numerical);
 }
 }  // namespace
 Result render(const Settings& s, const std::vector<Site>& sites,
@@ -385,93 +470,133 @@ Result render(const Settings& s, const std::vector<Site>& sites,
       reject(t.reason);
       continue;
     }
-    Vector center{};
-    for (const auto& v : t.v)
-      add(center, v, 1);
-    center = unit(center);
-    // Positive combinations remain in a cap smaller than a hemisphere.
-    double radius = 0;
-    for (const auto& v : t.v)
-      radius = std::max(radius, distance(center, v));
-    radius += 1.e-12;
-    std::optional<Id> last;
-    size_t seen = 0;
-    bool unstable = false;
-    const bool complete = query(center, radius, [&](const Source& star) {
-      if (seen++ >= s.max_candidates)
-        throw std::length_error("Stellar candidate limit");
-      require(!last or star.id > *last);
-      last = star.id;
-      for (double f : star.xyz)
-        require(f >= 0 and std::isfinite(f));
-      const auto n = unit(star.direction);
-      if (distance(center, n) > radius)
-        return;
-      Vector w{};
-      for (size_t i = 0; i < 3; ++i)
-        w[i] = determinant(n, t.v[(i + 1) % 3], t.v[(i + 2) % 3]) / t.det;
-      const double sum = w[0] + w[1] + w[2];
-      if (sum <= 0)
-        return;
-      size_t near = 0;
-      for (auto& a : w) {
-        a /= sum;
-        if (a < -1.e-10)
-          return;
-        if (a <= 1.e-10)
-          ++near;
-      }
-      const auto low =
-          static_cast<size_t>(std::min_element(w.begin(), w.end()) - w.begin());
-      const auto high =
-          static_cast<size_t>(std::max_element(w.begin(), w.end()) - w.begin());
-      if ((near == 1 and edges.at(edge(ids, low)) != t.cell.id) or
-          (near == 2 and vertices.at(ids[high]) != t.cell.id))
-        return;
-      Vector v{};
-      double x = 0, y = 0;
-      for (size_t i = 0; i < 3; ++i) {
-        add(v, t.v[i], w[i]);
-        x += sites[ids[i]].x * w[i];
-        y += sites[ids[i]].y * w[i];
-      }
-      if (distance(unit(v), n) > 1.e-9) {
-        unstable = true;
-        return;
-      }
-      if (x < -1.e9 or x > 1.e9 or y < -1.e9 or y > 1.e9) {
-        unstable = true;
-        return;
-      }
-      const Discovery discovery{
-          {star.id, n, star.xyz}, t.cell.id, x, y, t.area * t.det > 0 ? 1 : -1};
-      if (s.discover)
-        s.discover(discovery);
-      ++out.images;
-      if (s.hybrid) {
-        receive(s, discovery, t, sites, out, pending);
-        return;
-      }
-      const double length =
-          std::hypot(s.focal, x - s.width * 0.5, y - s.height * 0.5);
-      // Source solid angle per pixel is |det V / det D| / |Vw|^3.
-      const double mu = s.focal / std::pow(length, 3) *
-                        std::abs(t.area / t.det) * std::pow(norm(v), 3);
-      require(mu > 0 and std::isfinite(mu));
-      Image image{star.id, t.cell.id, x, y, mu, t.area * t.det > 0 ? 1 : -1,
-                  {}};
-      add(image.flux, star.xyz, mu);
-      stamp(s, image, out);
-      if (observe)
-        observe(image);
-    });
-    if (!complete)
-      reject(query_failure);
-    if (unstable)
-      reject(numerical);
+    find_light(
+        s, t, sites, query,
+        [&](size_t k) {
+          return k < 3 ? edges.at(edge(ids, k)) == t.cell.id
+                       : vertices.at(ids[k - 3]) == t.cell.id;
+        },
+        [&](const Discovery& discovery, const Image& image) {
+          ++out.images;
+          if (s.hybrid)
+            receive(s, discovery, t, sites, out, pending, b);
+          else {
+            stamp(s, image, out, b);
+            if (observe)
+              observe(image);
+          }
+        },
+        reject);
   }
   if (s.hybrid)
     deposit(s, out, pending);
   return out;
 }
+
+namespace tiles {
+Triangle assess(const Settings& s, Cell c, const std::vector<Site>& sites) {
+  for (auto i : c.sites)
+    require(i < sites.size());
+  return prepare(c, sites, 2 * std::sin(s.edge_radians / 2));
+}
+void search(const Settings& s, const Triangle& t,
+            const std::vector<Site>& sites,
+            const std::function<bool(size_t)>& winners, const Query& query,
+            const Send& send) {
+  auto reject = [&](unsigned reason) {
+    int l = 1000000000, h = -l, u = l, d = h;
+    for (auto i : t.cell.sites) {
+      const Site& p = sites.at(i);
+      int x = int(std::floor(p.x)), y = int(std::floor(p.y));
+      l = std::min(l, x);
+      h = std::max(h, x);
+      u = std::min(u, y);
+      d = std::max(d, y);
+    }
+    int r = s.radius;
+    Packet packet{{l - r, u - r, h + r + 1, d + r + 1}, reason};
+    packet.light.cell = t.cell.id;
+    send(packet);
+  };
+  if (t.reason)
+    return reject(t.reason);
+  find_light(
+      s, t, sites, query, [&](size_t k) { return winners(k); },
+      [&](const Discovery& light, const Image& image) {
+        int x = int(std::floor(light.x)), y = int(std::floor(light.y)),
+            r = s.hybrid ? 3 : s.radius;
+        Packet packet{{x - r, y - r, x + r + 1, y + r + 1}, 0, light, image};
+        if (s.hybrid)
+          for (size_t j = 0; j < 3; ++j)
+            packet.witnesses[j] = sites[t.cell.sites[j]];
+        send(packet);
+      },
+      reject);
+}
+Result reduce(const Settings& s, Box crop, std::vector<Packet>& incoming,
+              bool empty) {
+  const Box b = s.tile;
+  require(s.width <= 100000000 and s.height <= 100000000 and b.left >= 0 and
+          b.top >= 0 and b.right <= s.width and b.bottom <= s.height and
+          b.right > b.left and b.bottom > b.top);
+  require(s.focal > 1.e-8 and s.focal < 1.e12 and s.fwhm >= 1.e-6 and
+          s.fwhm <= 1000 and s.radius >= 0 and s.radius <= 64 and
+          s.edge_radians > 0 and s.edge_radians <= 1);
+  require(static_cast<size_t>(b.right - b.left) <=
+          s.max_pixels / (b.bottom - b.top));
+  Result out;
+  const auto batch = s.hybrid ? s.hybrid->batch : 0;
+  std::vector<Deposit> buffer;
+  if (s.hybrid) {
+    require(s.radius >= 3 && bool(s.hybrid->primary));
+    require(batch > 0 && batch <= pair_limit);
+    buffer.reserve(batch);
+    require(buffer.capacity() <= pair_limit);
+    out.hybrid = true;
+  }
+  Pending pending(buffer, batch, pair_scratch_bytes / sizeof(Deposit), by_pair);
+  const size_t count =
+      static_cast<size_t>(b.right - b.left) * (b.bottom - b.top);
+  out.pixels.resize(count);
+  if (s.split_exterior) {
+    out.interior.resize(count);
+    out.exterior.resize(count);
+  }
+  out.mask.resize(count);
+  const int r = s.radius;
+  for (int y = b.top; y < b.bottom; ++y)
+    for (int x = b.left; x < b.right; ++x) {
+      if (empty or !contains(s.coverage, x - r, y - r) or
+          !contains(s.coverage, x + r, y + r)) {
+        out.mask[index(b, x, y)] |= halo;
+        out.incomplete = true;
+        ++out.rejected[5];
+      }
+    }
+
+  std::sort(incoming.begin(), incoming.end(),
+            [](const Packet& a, const Packet& z) {
+              return std::tie(a.light.cell, a.light.star.id, a.reason) <
+                     std::tie(z.light.cell, z.light.star.id, z.reason);
+            });
+  for (const auto& packet : incoming) {
+    if (packet.reason) {
+      auto q = packet.bounds;
+      for (int y = std::max(q.top, b.top); y < std::min(q.bottom, b.bottom);
+           ++y)
+        for (int x = std::max(q.left, b.left); x < std::min(q.right, b.right);
+             ++x)
+          out.mask[index(b, x, y)] |= packet.reason;
+      out.incomplete = true;
+    } else if (s.hybrid) {
+      Triangle t{{packet.light.cell, {0, 1, 2}}};
+      receive(s, packet.light, t, packet.witnesses, out, pending, crop);
+    } else
+      stamp(s, packet.image, out, crop);
+  }
+  if (s.hybrid)
+    deposit(s, out, pending);
+  return out;
+}
+}  // namespace tiles
 }  // namespace stellar

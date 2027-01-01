@@ -1,0 +1,14 @@
+// Distributed under the MIT License.
+// See LICENSE.txt for details.
+mainmodule Test_TileWork {
+ mainchare TileDriver {
+ entry TileDriver(CkArgMsg* msg);
+ entry void done(int epoch,int stage,int sender);
+ entry void quiet();
+ };
+ group TileWorker {
+ entry TileWorker(CProxy_TileDriver driver);
+ entry void start(int epoch,int stage);
+ entry void offer(int epoch,int stage,int sender);
+ };
+};

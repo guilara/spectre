@@ -143,3 +143,26 @@ if(TARGET StellarFrame)
   add_executable(TestStellarCatalog EXCLUDE_FROM_ALL Test_StellarCatalog.cpp)
   target_link_libraries(TestStellarCatalog PRIVATE StellarFrame)
 endif()
+
+if(TARGET StellarSynthetic)
+  add_test(NAME Unit.ParallelAlgorithms.RayTracer.TileMesh COMMAND TestTileWork +p1 mesh)
+  add_custom_command(
+    OUTPUT Test_TileWork.decl.h Test_TileWork.def.h
+    COMMAND ${CHARM_COMPILER} -no-charmrun
+      ${CMAKE_CURRENT_SOURCE_DIR}/Test_TileWork.ci
+    DEPENDS Test_TileWork.ci VERBATIM)
+  add_spectre_executable(TestTileWork EXCLUDE_FROM_ALL Test_TileWork.cpp Test_TileMesh.cpp
+    Test_TileWork.decl.h Test_TileWork.def.h)
+  target_include_directories(TestTileWork PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+  target_link_libraries(TestTileWork PRIVATE ScreenTileProtocol
+    Charmxx::main CharmModuleInit)
+  add_dependencies(unit-tests TestTileWork)
+  foreach(n RANGE 1 2)
+    add_test(NAME Unit.ParallelAlgorithms.RayTracer.TileWork${n}
+      COMMAND TestTileWork +p${n})
+    set_tests_properties(Unit.ParallelAlgorithms.RayTracer.TileWork${n}
+      PROPERTIES PROCESSORS ${n} LABELS "unit;parallel" TIMEOUT 120)
+  endforeach()
+  set_tests_properties(Unit.ParallelAlgorithms.RayTracer.TileMesh
+    PROPERTIES LABELS "unit;parallel" TIMEOUT 120)
+endif()
