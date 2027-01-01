@@ -3,6 +3,9 @@
 
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenProtocol.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ColoredCheckerboard.hpp"
+#ifdef SPECTRE_SCREEN_STELLAR
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/StellarPlan.hpp"
+#endif
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ImageOutput.hpp"
 
 #include <algorithm>
@@ -207,10 +210,27 @@ void serve(const Partition& l, const TileState& state, Message& msg,
 }
 }  // namespace
 Partition Config::layout() const {
+#ifdef SPECTRE_SCREEN_STELLAR
+  if (stellar_request)
+    return Partition(width, height, side, 60., true);
+#endif
   const auto& f = snapshot.frame;
   return Partition(width, height, side, f ? f->horizontal : 0., f && f->margin);
 }
 void Config::check_binding() const {
+#ifdef SPECTRE_SCREEN_STELLAR
+  if (stellar_request) {
+    const auto& r = *stellar_request;
+    check(width == r.detector.width && height == r.detector.height &&
+              side == 32 && capacity == r.budget &&
+              (!r.detector.full || (r.validate && r.inventory.empty())) &&
+              !(r.hybrid && r.elliptical),
+          "Inconsistent stellar detector or reconstruction");
+    check(stars::SamplePlan(r.detector, side).counts().purchases > 0,
+          "Empty stellar selection");
+    return;
+  }
+#endif
   snapshot.check_retention(frame);
   if (snapshot.image)
     check(snapshot.frame->decision(direct.limit(keys())) == frame,
@@ -475,6 +495,9 @@ Ids Config::placement(size_t workers, const Ids& excluded) const {
   if (stellar_request) {
     stars::admit(capacity, workers, 1);
     check(excluded.empty(), "Stellar rendering requires all local PEs");
+    check_binding();
+    if (stellar_request->detector.full)
+      return {0};
     Ids owners(6);
     for (size_t i = 0; i < owners.size(); ++i)
       owners[i] = i % workers;

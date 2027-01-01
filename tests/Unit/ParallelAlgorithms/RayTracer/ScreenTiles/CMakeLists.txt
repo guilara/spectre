@@ -25,6 +25,9 @@ set(LIBRARY_SOURCES
   Test_ScreenResults.cpp
   Test_ScreenTilesTags.cpp
   )
+if(TARGET StellarSynthetic)
+  list(APPEND LIBRARY_SOURCES Test_StellarPlan.cpp)
+endif()
 find_package(OpenSSL QUIET COMPONENTS Crypto)
 if(TARGET OpenSSL::Crypto)
   list(APPEND LIBRARY_SOURCES Test_CentersCheckpoint.cpp)

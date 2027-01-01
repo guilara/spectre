@@ -1,0 +1,79 @@
+# Distributed under the MIT License.
+# See LICENSE.txt for details.
+Executable: ScreenTiles
+Testing:
+  Check: parse
+---
+ScreenTiles:
+  Task: Validate
+  Rendering:
+    PredictedLightStorage: Retain
+    Backgrounds:
+      - StarCatalog:
+          File: /absolute/path/to/indexed-sky/SyntheticSky.yaml
+          DescriptorSHA256:
+            c274efc1c91f37f016ed7f5fd8f4265e6d546053cc8dbd0754345b348e139f38
+          TreeFormat: PersistentKDTree
+          Storage: Resident
+          Preset: v2.1
+          Seed: 728435921
+          ManifestSHA256:
+            5085757f1991a532947cf5e3e85f09ebc6b78a41757c032c44b16b149681e38b
+          PayloadSHA256:
+            cc3551d6541dc9816ba12b10620a4c7fa1286ea862c85fe87f6584993d8f5dad
+          Orientation: SyntheticInertialCameraA
+          FrequencyRatio: 1
+          Reconstruction: HybridBeam
+          MaxEdgeRadians: 0.045
+          IncompleteSupport: Flag
+          PSF:
+            GaussianSigma: 0.6
+            Radius: 2
+            Boundary: Closed
+            Normalization: UnitPhaseMean
+          NativeWindow: FullSensor
+          ContextPixels: 2
+  Background:
+    KerrSchild: {Mass: 1, SpinZ: 0}
+  Camera:
+    Resolution: [256, 144]
+    Projection:
+      Perspective: {HorizontalDegrees: 60, Boundary: Margin}
+    Observer:
+      Frame: 0
+      Epoch: 0
+      Position: [30, 0, 0]
+      FourVelocity: [1.0350983390135313, 0, 0, 0]
+      Forward:
+        [-0.06873217490352687, -0.9622504486493763, 0.0890870806374748, 0]
+      Top: [0, 0, 0, 1]
+      Right: [0.0061475926130276455, 0.08606629658238704, 0.9960238411119947, 0]
+  Refinement:
+    SharedSamples: {Fraction: [1, 10]}
+  Integration:
+    SourceRadius: 100
+    Lookback: 220
+    EnergyLimit: 5
+    EscapeRadius: None
+    Numerics: Standard
+  Output:
+    Logging: Quiet
+    Directory: images
+    Run: experimental
+    Camera: CameraA
+    Sequence: still
+  Parallelization:
+    TileSide: 32
+    WriterSlots: 1
+    StencilPolicy: Regenerate
+    Placement: Cyclic
+    MaxRecordsPerMessage: 512
+    MaxTrajectoriesPerAction: 16
+    Seed: 113
+    Generation: 1
+    Attempt: 1
+    PlanningWorkers: Auto
+    RendererMemoryLimitMiB: 1664
+ResourceInfo:
+  AvoidGlobalProc0: false
+  Singletons: Auto

@@ -64,12 +64,13 @@ if(TARGET OpenSSL::Crypto)
 endif()
 
 if(TARGET StellarSynthetic)
-  spectre_target_sources(ScreenTileProtocol PRIVATE StellarRun.cpp)
+  spectre_target_sources(ScreenTileProtocol PRIVATE
+    StellarRun.cpp StellarSelection.cpp StellarPlan.cpp)
   spectre_target_headers(ScreenTileProtocol INCLUDE_DIRECTORY ${CMAKE_SOURCE_DIR}/src
-    HEADERS StellarFrame.hpp StellarRun.hpp)
+    HEADERS StellarFrame.hpp StellarRun.hpp StellarPlan.hpp)
   target_compile_definitions(ScreenTileProtocol PUBLIC SPECTRE_SCREEN_STELLAR)
   target_link_libraries(ScreenTileProtocol PUBLIC StellarFrame)
-  set_property(SOURCE StellarRun.cpp APPEND PROPERTY COMPILE_OPTIONS
+  set_property(SOURCE StellarRun.cpp StellarSelection.cpp StellarPlan.cpp APPEND PROPERTY COMPILE_OPTIONS
     -fno-reciprocal-math -ffp-contract=off)
 endif()
 

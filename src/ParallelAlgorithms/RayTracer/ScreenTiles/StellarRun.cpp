@@ -3,9 +3,9 @@
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/StellarRun.hpp"
 #include "ParallelAlgorithms/RayTracer/DiffuseTile.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/AnalyticLaunch.hpp"
-#include "ParallelAlgorithms/RayTracer/ScreenTiles/Radix.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenResults.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/StellarFrame.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/StellarPlan.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -19,11 +19,12 @@ namespace d = ray_tracing::screen::diffuse;
 using A = ray_tracing::SourceAssessment;
 struct Run {
   stellar::Spatial::Handle sky;
-  d::Partition layout{3840, 2160, 32, 60., true};
+  SamplePlan samples{Detector{}};
   stellar::Geometry geometry;
   std::map<size_t, d::Center> centers;
-  std::vector<stellar::Reply> predictions, answers;
-  Ids selected;
+  std::vector<stellar::Reply> predictions;
+  std::vector<Ordinary> answers;
+  Purchases selected;
   std::vector<Message> grants;
   size_t cursor{};
 };
@@ -32,10 +33,10 @@ void check(bool ok) {
   if (!ok)
     throw std::runtime_error("Invalid stellar grant, answer or join");
 }
-PhysicalFrame camera() {
+PhysicalFrame camera(Detector detector) {
   PhysicalFrame f{};
-  f.width = 3840;
-  f.height = 2160;
+  f.width = detector.width;
+  f.height = detector.height;
   f.horizontal = 60.;
   f.margin = true;
   f.event = {
@@ -47,72 +48,13 @@ PhysicalFrame camera() {
       {0.0061475926130276455, 0.08606629658238704, 0.9960238411119947, 0.}};
   return f;
 }
-stellar::Answer answer(A a, bool valid, stellar::Vector v) {
-  if (valid && a == A::Crossing)
-    return {stellar::State::valid, v};
-  return {a == A::ModelAbsent ? stellar::State::captured
-                              : stellar::State::unavailable,
-          {}};
-}
 void predict(Run& run) {
   run.predictions.clear();
   for (const auto& site : run.geometry.sites) {
-    const auto p =
-        d::reconstruct(run.layout, site.id, run.centers.at(site.id / 8));
     run.predictions.push_back(
-        {site.id, answer(p.assessment, p.excursion.has_value(), p.sky)});
+        {site.id,
+         prediction(run.samples, site.id, run.centers.at(site.id / 8))});
   }
-}
-// Match the original reverse footprint. Only core q participate in ranking.
-void rank(Run& run) {
-  const auto& l = run.layout;
-  Ids outer;
-  for (size_t j = 2050; j < 2090; ++j)
-    for (size_t i = 3730; i < 3770; ++i)
-      outer.push_back(j * 3840 + i);
-  d::Stencil stencil(l, outer);
-  std::vector<A> classes;
-  for (auto q : stencil.keys())
-    classes.push_back(run.centers.at(q / 8).result.assessment);
-  std::map<size_t, Ids> ownership;
-  for (auto q : run.geometry.eligible)
-    ownership.try_emplace(l.owner(q / 8));
-  std::map<Priority, size_t> order;
-  for (auto& [tile, owned] : ownership) {
-    owned = l.owned(tile);
-    std::vector<d::Score> scores(8 * owned.size());
-    for (size_t i = 0; i < owned.size(); ++i) {
-      auto key = owned[i];
-      if (key % 3840 < 3732 || key % 3840 >= 3768 || key / 3840 < 2052 ||
-          key / 3840 >= 2088)
-        continue;
-      auto neighbors = d::neighbors(l, key);
-      std::array<d::Center, 4> edges;
-      for (size_t k = 0; k < 4; ++k)
-        edges[k] = run.centers.at(neighbors[k]);
-      auto score = d::donor_score(run.centers.at(key), edges);
-      std::fill_n(scores.data() + 8 * i, 8, score);
-    }
-    for (size_t i = 0; i < outer.size(); ++i)
-      d::transpose_row(l, tile, outer[i], stencil.taps(i), stencil.keys(),
-                       stencil.mixture(i, classes), scores, false, owned);
-    for (auto q : run.geometry.eligible)
-      if (l.owner(q / 8) == tile) {
-        const auto it = std::lower_bound(owned.begin(), owned.end(), q / 8);
-        check(it != owned.end() && *it == q / 8);
-        const auto& score =
-            scores.at(8 * static_cast<size_t>(it - owned.begin()) + q % 8);
-        check(score.influence > 0 &&
-              order.emplace(priority(score, q), q).second);
-      }
-  }
-  check(order.size() == 9753);
-  for (const auto& item : order) {
-    if (run.selected.size() == order.size() / 10)
-      break;
-    run.selected.push_back(item.second);
-  }
-  std::sort(run.selected.begin(), run.selected.end());
 }
 void grants(Controller& c, Run& run, const Ids& keys, Kind stage) {
   c.stage = stage;
@@ -133,7 +75,7 @@ void grants(Controller& c, Run& run, const Ids& keys, Kind stage) {
     };
     for (auto key : keys) {
       auto p = stage == Kind::Rays ? key / 8 : key;
-      const size_t owner = (p % 3840 / 32 - 116) + 2 * (p / 3840 / 32 - 63);
+      const size_t owner = run.samples.grant_owner(p);
       if (owner != tile)
         continue;
       next.ids.push_back(key);
@@ -147,26 +89,25 @@ void grants(Controller& c, Run& run, const Ids& keys, Kind stage) {
 void finish(Controller& c, const Request& request) {
   auto& r = *c.stellar_run;
   check(r.centers.size() == 2304 && r.answers.size() == 975 &&
-        r.selected.size() == 975 && r.cursor == r.grants.size());
+        r.selected.keys.size() == 975 && r.cursor == r.grants.size());
   std::sort(r.answers.begin(), r.answers.end(),
             [](auto& a, auto& b) { return a.key < b.key; });
-  if (request.storage == "Regenerate")
-    predict(r);
-  install_answers(r.geometry, r.predictions, r.selected, r.answers);
+  const JoinedSamples joined(
+      r.samples, [&](size_t p) -> const d::Center& { return r.centers.at(p); },
+      r.selected, r.answers);
+  for (size_t i = 0; i < r.geometry.sites.size(); ++i) {
+    auto& site = r.geometry.sites[i];
+    site = joined.site(
+        site.id, request.storage == "Retain" ? &r.predictions.at(i) : nullptr);
+  }
   const auto counts = launch_counts();
   check(counts.primary == 2304 && counts.ordinary == 975);
   std::printf("STELLAR_RAYS_JOIN,%zu,%zu\n", counts.primary, counts.ordinary);
   check_environment();
   std::optional<stellar::HybridBeam> hybrid;
   if (request.hybrid || request.elliptical) {
-    hybrid = stellar::HybridBeam{[&r](stellar::Id pixel) {
-      const auto& center = r.centers.at(pixel);
-      return stellar::Primary{
-          answer(center.result.assessment,
-                 center.reason == ray_tracing::DerivativeReason::Valid,
-                 center.result.sky),
-          center.launch, center.axes, center.columns};
-    }};
+    hybrid = stellar::HybridBeam{
+        [&joined](stellar::Id pixel) { return primary(joined.center(pixel)); }};
   }
   WindowResult result{};
   if (request.elliptical) {
@@ -192,6 +133,14 @@ std::optional<Message> start(Controller& c, const Config& config,
   const auto& request = *config.stellar_request;
   check_environment();
   admit(config.capacity, workers, nodes);
+  check(config.width == request.detector.width &&
+        config.height == request.detector.height && config.side == 32 &&
+        config.capacity == request.budget);
+  if (request.detector.full) {
+    check(request.validate && request.inventory.empty() && count == 1);
+    (void)SamplePlan(request.detector).counts();
+    return {};
+  }
   check(count == 6 && !c.generation && !c.stellar_run);
   c.generation = 1;
   c.owners = config.placement(workers, {});
@@ -217,14 +166,11 @@ std::optional<Message> start(Controller& c, const Config& config,
   auto sky = open_sky(request);
   auto& r = *(c.stellar_run = std::make_shared<Run>());
   r.sky = std::move(sky);
-  r.geometry = stellar::make_window([&](auto q) {
-    auto xy = r.layout.plane()->sample(q);
-    return std::array<double, 2>{xy[0] + .5, xy[1] + .5};
-  });
+  r.geometry =
+      stellar::make_window([&](auto q) { return r.samples.position(q); });
   Ids keys;
-  for (size_t j = 2046; j < 2094; ++j)
-    for (size_t i = 3726; i < 3774; ++i)
-      keys.push_back(j * 3840 + i);
+  r.samples.visit(r.samples.context(),
+                  [&](int, int, auto key) { keys.push_back(key.value()); });
   grants(c, r, keys, Kind::Centers);
   return r.grants.front();
 }
@@ -239,14 +185,14 @@ Message execute(TileState& state, const Config& config, size_t tile, int pe,
   check(std::is_sorted(grant.ids.begin(), grant.ids.end()) &&
         std::adjacent_find(grant.ids.begin(), grant.ids.end()) ==
             grant.ids.end());
+  const SamplePlan samples(config.stellar_request->detector);
+  check(!config.stellar_request->detector.full);
   for (auto key : grant.ids) {
     const auto p = primary ? key : key / 8;
-    check(p % 3840 >= 3726 && p % 3840 < 3774 && p / 3840 >= 2046 &&
-          p / 3840 < 2094 &&
-          tile == p % 3840 / 32 - 116 + 2 * (p / 3840 / 32 - 63));
+    check(tile == samples.grant_owner(p));
   }
   state.generation = grant.ordinal;
-  auto f = camera();
+  auto f = camera(config.stellar_request->detector);
   for (auto key : grant.ids) {
     const auto launch =
         analytic_launch(f, primary ? d::Kind::Center : d::Kind::Direct, key);
@@ -292,7 +238,11 @@ std::optional<Message> collect(Controller& c, const Config& config,
       center.reason = static_cast<ray_tracing::DerivativeReason>(int(v[20]));
       check(r.centers.emplace(key, center).second);
     } else
-      r.answers.push_back({key, answer(a, true, vec(2))});
+      r.answers.push_back(
+          {key,
+           {0, 1, 0},
+           d::Status::Completed,
+           {a, static_cast<ray_tracing::PhotonStop>(int(v[1])), vec(2)}});
   }
   if (++r.cursor < r.grants.size())
     return r.grants[r.cursor];
@@ -300,8 +250,10 @@ std::optional<Message> collect(Controller& c, const Config& config,
     check(r.centers.size() == 2304);
     if (config.stellar_request->storage == "Retain")
       predict(r);
-    rank(r);
-    grants(c, r, r.selected, Kind::Rays);
+    r.selected = select(r.samples, [&](size_t p) -> const d::Center& {
+      return r.centers.at(p);
+    });
+    grants(c, r, r.selected.keys, Kind::Rays);
     return r.grants.front();
   }
   finish(c, *config.stellar_request);

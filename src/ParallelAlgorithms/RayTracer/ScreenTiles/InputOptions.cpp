@@ -1018,9 +1018,10 @@ Config parse_input(const Options::Option& option, bool report) {
         result.side = 32;
         result.capacity = result.stellar_request->budget;
         result.frames = 1;
-        result.width = 3840;
-        result.height = 2160;
-        if (report)
+        result.width = result.stellar_request->detector.width;
+        result.height = result.stellar_request->detector.height;
+        result.check_binding();
+        if (report && !result.stellar_request->detector.full)
           std::puts(!result.stellar_request->inventory.empty()
                         ? "Gaia D1 resident KD lookup validation only."
                         : "Experimental Camera A. Resident stellar catalogue. "

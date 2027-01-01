@@ -41,7 +41,7 @@ struct ScreenTiles {
       "(InMemoryKDTree or PersistentKDTree), Storage (Resident) and "
       "external pins. Synthetic Reconstruction requires Triangulated, "
       "HybridBeam or EllipticalBeam and the matching PSF. See "
-      "ScreenStars.yaml. Gaia D1 is Validate only."};
+      "ScreenStars.yaml. FullSensor and Gaia D1 are Validate only."};
 };
 struct Width {
   using type = size_t;

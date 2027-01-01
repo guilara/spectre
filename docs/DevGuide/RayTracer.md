@@ -2845,6 +2845,34 @@ or select `support`. A clear crop may still miss folds and windings.
 Synthetic colour is approximate, with extinction already applied and
 frequency ratio fixed to unity.
 
+For whole-sensor **planning only**, use
+`tests/InputFiles/RayTracing/ScreenFullSensor.yaml`. Run
+`ScreenTiles +p1 --input-file ScreenFullSensor.yaml --check-options` with
+the path to that file. Keep `Task: Validate`, `NativeWindow: FullSensor`
+and `ContextPixels: 2`. Set `Camera.Resolution` to the actual sensor,
+for example `[256, 144]`, `[1024, 576]` or `[3840, 2160]`. Keep the explicit
+method and matching PSF, catalogue format, storage, orientation and pins.
+The absolute file name is a placeholder. FullSensor validates the
+configuration and counts without opening the sky or verifying file contents.
+It rejects Render until parallel reconstruction and publication are ready.
+The existing renderer memory check cannot certify a full-frame allocation.
+
+`screen_tiles::stars::SamplePlan` uses global detector edges with x right
+and y down. Pixel (i,j) has center (i+0.5,j+0.5). Add half a pixel once
+to each PerspectiveFilter sample coordinate. Square pixels at horizontal
+60 degrees give focal length W sqrt(3)/2 in pixels. Both dimensions must
+be positive and at most 2^21−2, the aspect must resolve in PerspectiveFilter,
+and the padded sensor must fit 2^26 cells. The only crop remains
+`NativeWindow: [3734, 2054, 3766, 2086]` with `ContextPixels: 8` at 4K.
+
+Whole-sensor centers and C8 donors include the two-cell camera margin.
+The single global budget is floor(E/10), where E counts C8 positions
+within a closed two-pixel radius of any visible pixel center, including
+exterior positions. Invalid samples keep their keys. Additional neighbor
+requests can borrow existing samples without changing this budget. The
+camera margin guarantees neither triangle connectivity nor complete PSF
+support. P1 keeps its original stamp rows and crop-based eligibility.
+
 For D1 only, set Task to Validate. Keep the same outer deck and replace
 the entire StarCatalog mapping with File, TreeFormat, Storage and
 InventorySHA256. Set RendererMemoryLimitMiB to 6144. The native

@@ -79,6 +79,7 @@ void admit(size_t bytes, size_t workers, size_t nodes) {
         "Insufficient stellar memory or unsupported node count");
 }
 stellar::Spatial::Handle open_sky(const Request& r) {
+  check(!r.detector.full, "Full-sensor reconstruction unavailable");
   admit(r.budget, 2, 1);
   check(r.catalog_storage == "Resident", "Expected resident catalogue");
   if (r.tree_format == "PersistentKDTree")
@@ -107,6 +108,8 @@ Request parse(const YAML::Node& root) {
   check(sky["Storage"].Scalar() == "Resident",
         "StarCatalog.Storage must be Resident. Buffered is unsupported");
   const bool gaia = sky["InventorySHA256"].IsDefined();
+  const bool full = !gaia && sky["NativeWindow"].IsScalar() &&
+                    sky["NativeWindow"].Scalar() == "FullSensor";
   if (gaia) {
     fields(sky, {"File", "TreeFormat", "Storage", "InventorySHA256"});
     check(task == "Validate" && persistent,
@@ -143,9 +146,9 @@ Request parse(const YAML::Node& root) {
 
               sky["MaxEdgeRadians"].as<double>() == .045 &&
               sky["IncompleteSupport"].Scalar() == "Flag" &&
-              sky["NativeWindow"].as<std::vector<int>>() ==
-                  std::vector<int>{3734, 2054, 3766, 2086} &&
-              sky["ContextPixels"].as<int>() == 8,
+              (full || sky["NativeWindow"].as<std::vector<int>>() ==
+                           std::vector<int>{3734, 2054, 3766, 2086}) &&
+              sky["ContextPixels"].as<int>() == (full ? 2 : 8),
           "Unsupported stellar recipe, orientation or window");
     const auto mode = sky["Reconstruction"].Scalar();
     check(mode == "Triangulated" || mode == "HybridBeam" ||
@@ -169,13 +172,22 @@ Request parse(const YAML::Node& root) {
   fields(camera["Projection"], {"Perspective"});
   fixed(camera["Projection"]["Perspective"],
         {{"HorizontalDegrees", "60"}, {"Boundary", "Margin"}});
+  const auto dimensions = camera["Resolution"].as<std::array<size_t, 2>>();
+  const Detector detector{dimensions[0], dimensions[1], full};
+  check(!full || task == "Validate",
+        "Full-sensor reconstruction and publication unavailable. Use Task "
+        "Validate");
+  static constexpr size_t limit = (1UL << 21) - 2;
+  check(detector.width > 0 && detector.height > 0 && detector.width <= limit &&
+            detector.height <= limit &&
+            (detector.width + 4) * (detector.height + 4) <= (1UL << 26) &&
+            (full || (detector.width == 3840 && detector.height == 2160)),
+        "Invalid Camera A detector extent");
   const auto o = camera["Observer"];
   fields(o, {"Frame", "Epoch", "Position", "FourVelocity", "Forward", "Top",
              "Right"});
   check(
-      camera["Resolution"].as<std::vector<int>>() ==
-              std::vector<int>{3840, 2160} &&
-          o["Frame"].as<size_t>() == 0 && o["Epoch"].as<double>() == 0 &&
+      o["Frame"].as<size_t>() == 0 && o["Epoch"].as<double>() == 0 &&
           o["Position"].as<std::array<double, 3>>() ==
               std::array<double, 3>{30, 0, 0} &&
           o["FourVelocity"].as<std::array<double, 4>>() ==
@@ -245,6 +257,7 @@ Request parse(const YAML::Node& root) {
                   sky["TreeFormat"].Scalar(),
                   sky["Storage"].Scalar(),
                   persistent ? sky["DescriptorSHA256"].Scalar() : ""};
+  request.detector = detector;
   request.elliptical = sky["Reconstruction"].Scalar() == "EllipticalBeam";
   request.hybrid = sky["Reconstruction"].Scalar() == "HybridBeam";
   if (persistent)
@@ -252,6 +265,13 @@ Request parse(const YAML::Node& root) {
               request.descriptor.find_first_not_of("0123456789abcdef") ==
                   std::string::npos,
           "Invalid descriptor pin");
+  if (full && persistent)
+    check(request.manifest == stellar::manifest_pin &&
+              request.descriptor ==
+                  "c274efc1c91f37f016ed7f5fd8f4265e6d546053cc8dbd0754345b348e13"
+                  "9f38",
+          "Expected the pinned Camera A persistent tree for full-sensor "
+          "planning");
   admit(request.budget, 2, 1);
   const std::filesystem::path path(request.file);
   check(path.is_absolute() &&
@@ -309,6 +329,7 @@ void route(const stellar::Result& light, bool reverse,
   }
 }
 image::Plan plan(const Request& request) {
+  check(!request.detector.full, "Full-sensor publication unavailable");
   image::Plan p{};
   p.side = 32;
   p.nodes = 1;

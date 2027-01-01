@@ -10,6 +10,17 @@ namespace YAML {
 class Node;
 }
 namespace screen_tiles::stars {
+struct Detector {
+  size_t width = 3840, height = 2160;
+  bool full = false;
+  bool operator==(const Detector&) const = default;
+  template <class P>
+  void pup(P& p) {
+    p | width;
+    p | height;
+    p | full;
+  }
+};
 struct Request {
   std::string file{}, directory{}, storage{};
   size_t attempt = 1;
@@ -19,6 +30,7 @@ struct Request {
   std::string tree_format{}, catalog_storage{}, descriptor{}, inventory{};
   bool hybrid = false;
   bool elliptical = false;
+  Detector detector{};
   bool operator==(const Request&) const = default;
   template <class P>
   void pup(P& p) {
@@ -36,6 +48,7 @@ struct Request {
     p | inventory;
     p | hybrid;
     p | elliptical;
+    detector.pup(p);
   }
 };
 stellar::Spatial::Handle open_sky(const Request& request);

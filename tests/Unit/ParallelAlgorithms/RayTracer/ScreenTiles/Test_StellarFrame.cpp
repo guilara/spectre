@@ -59,7 +59,7 @@ int main(int argc, char** argv) {
             "EllipticalBeam");
   ModeArchive archive;
   ellipse_request.pup(archive);
-  check(archive.flags == std::vector<bool>{false, false, true});
+  check(archive.flags == std::vector<bool>{false, false, true, false});
   sky["PSF"].remove("Normalization");
   rejects([&] { stars::parse(experiment); });
   for (auto key : {"TreeFormat", "Storage", "Reconstruction", "PSF"}) {
