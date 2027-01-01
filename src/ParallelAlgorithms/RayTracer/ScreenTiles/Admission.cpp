@@ -120,6 +120,21 @@ StoragePlan plan_storage(size_t width, size_t height, size_t side,
        model != StorageModel::Legacy)) {
     throw std::invalid_argument("Invalid ScreenTiles storage plan");
   }
+  if (snapshot && snapshot->light_storage != PredictedLightStorage::Retain &&
+      !snapshot->rebuild_light())
+    throw std::invalid_argument("Invalid PredictedLightStorage");
+  const bool rebuild = snapshot && snapshot->rebuild_light();
+  if (rebuild &&
+      (!plane || !frame->margin || !compact || region || !snapshot->image ||
+       snapshot->image->slots != 1 || snapshot->frame.get() != frame ||
+       snapshot->retention.mask() ||
+       (snapshot->operation != Operation::Render &&
+        snapshot->operation != Operation::Validate) ||
+       policy != StencilPolicy::Regenerate || side != 32 || chunk != 512))
+    throw std::invalid_argument(
+        "PredictedLightStorage: Regenerate requires Margin, StencilPolicy: "
+        "Regenerate, TileSide: 32, MaxRecordsPerMessage: 512, WriterSlots: 1 "
+        "and no diagnostics");
   const size_t n = width * height;
   const size_t donors = plane ? frame->centers() : n;
   const size_t tiles = ((width - 1) / side + 1) * ((height - 1) / side + 1);
@@ -156,9 +171,10 @@ StoragePlan plan_storage(size_t width, size_t height, size_t side,
   const bool colored =
       snapshot && snapshot->image &&
       snapshot->image->rendering.contains(Sky::ColoredCheckerboard);
-  const size_t parked =
-      control + ledger + tiles * halo * 8 * (colored ? 104 : 80) +
-      donors * (8 * 56 + 1 + (plane ? 8 : 0)) + n * (64 + 512);
+  const size_t light = retention::multiply(halo, 8 * (colored ? 104 : 80));
+  const size_t parked = control + ledger + tiles * (rebuild ? 128 : light) +
+                        donors * (8 * 56 + 1 + (plane ? 8 : 0)) +
+                        n * (64 + 512);
   // Up to 200 ordered entries, 112 initially reserved, doubling to 224.
   // Growth overlap is charged to the active construction slot.
   const size_t stencil = n * (224 * 16 + 16) + tiles * (8 + 64 * halo);
@@ -178,6 +194,15 @@ StoragePlan plan_storage(size_t width, size_t height, size_t side,
   plan.render = resident + centers + active * slot + selector;
   plan.selection = resident + centers + selector;
   plan.correction = resident + ordinary + active * slot + selector;
+  if (rebuild) {
+    // No parked light. Render slots overlap, Correct uses one grant.
+    // The service map moves intact. Its nodes overlap every direct answer.
+    // Reserve 128 bytes per tile above for its handle and map header.
+    plan.render =
+        retention::add(plan.render, retention::multiply(active, light));
+    plan.correction =
+        retention::add(plan.correction, retention::add(centers, light));
+  }
   if (compact) {
     auto output = compact_image::plan(width, height, side, active);
     if (region)

@@ -352,12 +352,13 @@ def exercise(launcher, exe, reader, directory, root):
     del validation["ScreenTiles"]["Diagnostic"]
     validation["ScreenTiles"]["Task"] = "Validate"
     validation["ScreenTiles"]["Rendering"] = {
+        "PredictedLightStorage": "Retain",
         "Backgrounds": [
             "UniformWhite",
             "CelestialDirection",
             "BlackWhiteCheckerboard",
             "AnalyticGalacticPlane",
-        ]
+        ],
     }
     validation["ScreenTiles"]["Output"]["Logging"] = "Quiet"
     check("IMAGE_PLAN" in run(root, 1, validation))

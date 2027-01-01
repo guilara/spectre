@@ -2,6 +2,7 @@
 # See LICENSE.txt for details.
 """Verify the real reduction writer and time separate lock probes."""
 
+import os
 import sys
 from pathlib import Path
 
@@ -17,8 +18,10 @@ def exercise(launcher, driver, reader, root):
         "---\n---\nResourceInfo:\n  AvoidGlobalProc0: false\nObservers:\n "
         " VolumeFileName: Vol\n  ReductionFileName: Red\n"
     )
+    pes = min(4, int(os.environ.get("SPECTRE_TEST_MAX_PES", "4")))
+    check(pes >= 2)
     log = capture(
-        [launcher, "++local", "+p4", driver, "--input-file", deck],
+        [launcher, "++local", f"+p{pes}", driver, "--input-file", deck],
         cwd=root,
         trace=True,
         timeout=45,

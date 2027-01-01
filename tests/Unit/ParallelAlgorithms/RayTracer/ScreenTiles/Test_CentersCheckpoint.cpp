@@ -59,6 +59,7 @@ Config fixture(size_t numerator = 1, bool subset = true) {
   std::string input = R"(ScreenTiles:
   Task: Render
   Rendering:
+    PredictedLightStorage: Retain
     Backgrounds:
       - UniformWhite
       - CelestialDirection
@@ -181,6 +182,10 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.CentersCheckpoint",
       Centers(path, true, fixture(1, false), 2, {}, "exe", "input"),
       identity_error);
   auto changed = c;
+  changed.snapshot.light_storage = PredictedLightStorage::Regenerate;
+  CHECK_THROWS_WITH(Centers(path, true, changed, 2, {}, "exe", "input"),
+                    identity_error);
+  changed = c;
   ++changed.generation;
   CHECK_THROWS_WITH(Centers(path, true, changed, 2, {}, "exe", "input"),
                     identity_error);

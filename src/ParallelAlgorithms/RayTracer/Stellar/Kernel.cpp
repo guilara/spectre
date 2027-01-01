@@ -1,0 +1,296 @@
+// Distributed under the MIT License.
+// See LICENSE.txt for details.
+
+#include "Kernel.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <set>
+#include <stdexcept>
+#include <utility>
+
+namespace stellar {
+namespace {
+using Triple = std::array<size_t, 3>;
+void require(bool ok) {
+  if (!ok)
+    throw std::invalid_argument("Invalid stellar kernel input");
+}
+double dot(const Vector& a, const Vector& b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+Vector cross(const Vector& a, const Vector& b) {
+  return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
+          a[0] * b[1] - a[1] * b[0]};
+}
+// Expand about the first vertex to reduce cancellation in small sky caps.
+double determinant(const Vector& a, Vector b, Vector c) {
+  for (size_t i = 0; i < 3; ++i) {
+    b[i] -= a[i];
+    c[i] -= a[i];
+  }
+  return dot(a, cross(b, c));
+}
+double norm(const Vector& a) { return std::sqrt(dot(a, a)); }
+Vector unit(Vector v) {
+  const double n = norm(v);
+  require(n > 0 and std::isfinite(n));
+  for (auto& x : v)
+    x /= n;
+  return v;
+}
+double distance(Vector a, const Vector& b) {
+  for (size_t i = 0; i < 3; ++i)
+    a[i] -= b[i];
+  return norm(a);
+}
+void add(Vector& a, const Vector& b, double weight) {
+  for (size_t i = 0; i < 3; ++i) {
+    a[i] += b[i] * weight;
+    if (!std::isfinite(a[i]))
+      throw std::overflow_error("Stellar flux overflow");
+  }
+}
+bool contains(Box b, int x, int y) {
+  return x >= b.left and x < b.right and y >= b.top and y < b.bottom;
+}
+size_t index(Box b, int x, int y) {
+  return static_cast<size_t>(y - b.top) * (b.right - b.left) + (x - b.left);
+}
+void stamp(const Settings& s, const Image& image, Result& out) {
+  const double den = s.fwhm / std::sqrt(4 * std::log(2.0));
+  const auto integral = [den](int p, double x) {
+    return 0.5 * (std::erf((p + 1 - x) / den) - std::erf((p - x) / den));
+  };
+  const int x = static_cast<int>(std::floor(image.x)),
+            y = static_cast<int>(std::floor(image.y));
+  double total = 0;
+  for (int j = y - s.radius; j <= y + s.radius; ++j) {
+    for (int i = x - s.radius; i <= x + s.radius; ++i) {
+      const double w = integral(i, image.x) * integral(j, image.y);
+      total += w;
+      if (contains(s.tile, i, j)) {
+        add(out.pixels[index(s.tile, i, j)], image.flux, w);
+        if (s.split_exterior) {
+          auto& split = contains(s.tile, x, y) ? out.interior : out.exterior;
+          add(split[index(s.tile, i, j)], image.flux, w);
+        }
+        add(out.retained, image.flux, w);
+      } else if (contains({0, 0, s.width, s.height}, i, j)) {
+        add(out.adjacent, image.flux, w);
+      } else
+        add(out.clipped, image.flux, w);
+    }
+  }
+  add(out.tail, image.flux, std::max(0., 1 - total));
+}
+struct Triangle {
+  Cell cell;
+  std::array<Vector, 3> v{};
+  double area = 0, det = 0;
+  unsigned reason = 0;
+};
+auto edge(const Triple& t, size_t i) {
+  const size_t a = t[(i + 1) % 3], b = t[(i + 2) % 3];
+  return std::make_pair(std::min(a, b), std::max(a, b));
+}
+Triangle prepare(Cell cell, const std::vector<Site>& sites, double limit) {
+  Triangle t{cell};
+  const auto& a = sites[cell.sites[0]];
+  const auto& b = sites[cell.sites[1]];
+  const auto& c = sites[cell.sites[2]];
+  t.area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+  if (std::abs(t.area) < 1.e-10)
+    t.reason |= geometry;
+  for (size_t i = 0; i < 3; ++i) {
+    const auto& p = sites[cell.sites[i]];
+    const auto& q = sites[cell.sites[(i + 1) % 3]];
+    if (std::hypot(p.x - q.x, p.y - q.y) > 1.6)
+      t.reason |= geometry;
+    const auto& r = p.correction ? *p.correction : p.prediction;
+    if (r.state != State::valid)
+      t.reason |= r.state == State::captured ? capture : missing;
+    else
+      t.v[i] = unit(r.direction);
+  }
+  if (t.reason != 0)
+    return t;
+  for (size_t i = 0; i < 3; ++i) {
+    if (distance(t.v[i], t.v[(i + 1) % 3]) > limit)
+      t.reason |= wide;
+  }
+  t.det = determinant(t.v[0], t.v[1], t.v[2]);
+  double longest = 0;
+  for (size_t i = 0; i < 3; ++i)
+    longest = std::max(longest, distance(t.v[i], t.v[(i + 1) % 3]));
+  if (std::abs(t.det) < std::max(1.e-16, 1.e-8 * longest * longest))
+    t.reason |= singular;
+  return t;
+}
+}  // namespace
+Result render(const Settings& s, const std::vector<Site>& sites,
+              const std::vector<Cell>& cells, const Query& query,
+              const std::function<void(const Image&)>& observe) {
+  const Box b = s.tile;
+  require(s.width <= 100000000 and s.height <= 100000000 and b.left >= 0 and
+          b.top >= 0 and b.right <= s.width and b.bottom <= s.height and
+          b.right > b.left and b.bottom > b.top);
+  require(s.focal > 1.e-8 and s.focal < 1.e12 and s.fwhm >= 1.e-6 and
+          s.fwhm <= 1000 and s.radius >= 0 and s.radius <= 64 and
+          s.edge_radians > 0 and s.edge_radians <= 1);
+  require(sites.size() <= s.max_sites and cells.size() <= s.max_cells and
+          static_cast<size_t>(b.right - b.left) <=
+              s.max_pixels / (b.bottom - b.top));
+  Result out;
+  const size_t count =
+      static_cast<size_t>(b.right - b.left) * (b.bottom - b.top);
+  out.pixels.resize(count);
+  if (s.split_exterior) {
+    out.interior.resize(count);
+    out.exterior.resize(count);
+  }
+  out.mask.resize(count);
+  std::set<Id> keys;
+  for (const auto& p : sites)
+    require(keys.insert(p.id).second and std::abs(p.x) < 1.e9 and
+            std::abs(p.y) < 1.e9);
+  std::set<Triple> unique;
+  std::vector<Triangle> mesh;
+  mesh.reserve(cells.size());
+  for (const auto& cell : cells) {
+    auto sorted = cell.sites;
+    std::sort(sorted.begin(), sorted.end());
+    require(sorted[2] < sites.size() and sorted[0] != sorted[1] and
+            sorted[1] != sorted[2] and unique.insert(sorted).second);
+    mesh.push_back(prepare(cell, sites, 2 * std::sin(s.edge_radians / 2)));
+  }
+  std::sort(mesh.begin(), mesh.end(),
+            [](const auto& a, const auto& z) { return a.cell.id < z.cell.id; });
+  std::map<std::pair<size_t, size_t>, Id> edges;
+  std::map<size_t, Id> vertices;
+  std::optional<Id> previous;
+  for (const auto& t : mesh) {
+    require(previous != t.cell.id);
+    previous = t.cell.id;
+    if (t.reason != 0)
+      continue;
+    for (size_t i = 0; i < 3; ++i) {
+      edges.emplace(edge(t.cell.sites, i), t.cell.id);
+      vertices.emplace(t.cell.sites[i], t.cell.id);
+    }
+  }
+  const int r = s.radius;
+  for (int y = b.top; y < b.bottom; ++y)
+    for (int x = b.left; x < b.right; ++x) {
+      if (mesh.empty() or !contains(s.coverage, x - r, y - r) or
+          !contains(s.coverage, x + r, y + r)) {
+        out.mask[index(b, x, y)] |= halo;
+        out.incomplete = true;
+        ++out.rejected[5];
+      }
+    }
+  for (const auto& t : mesh) {
+    const auto& ids = t.cell.sites;
+    auto reject = [&](unsigned reason) {
+      out.incomplete = true;
+      for (size_t i = 0; i < 8; ++i)
+        if (reason & (1u << i))
+          ++out.rejected[i];
+      int l = b.right, h = b.left, u = b.bottom, d = b.top;
+      for (auto k : ids) {
+        const int x = static_cast<int>(std::floor(sites[k].x)),
+                  y = static_cast<int>(std::floor(sites[k].y));
+        l = std::min(l, x - r);
+        h = std::max(h, x + r);
+        u = std::min(u, y - r);
+        d = std::max(d, y + r);
+      }
+      for (int y = std::max(u, b.top); y <= std::min(d, b.bottom - 1); ++y)
+        for (int x = std::max(l, b.left); x <= std::min(h, b.right - 1); ++x)
+          out.mask[index(b, x, y)] |= reason;
+    };
+    if (t.reason != 0) {
+      reject(t.reason);
+      continue;
+    }
+    Vector center{};
+    for (const auto& v : t.v)
+      add(center, v, 1);
+    center = unit(center);
+    // Positive combinations remain in a cap smaller than a hemisphere.
+    double radius = 0;
+    for (const auto& v : t.v)
+      radius = std::max(radius, distance(center, v));
+    radius += 1.e-12;
+    std::optional<Id> last;
+    size_t seen = 0;
+    bool unstable = false;
+    const bool complete = query(center, radius, [&](const Source& star) {
+      if (seen++ >= s.max_candidates)
+        throw std::length_error("Stellar candidate limit");
+      require(!last or star.id > *last);
+      last = star.id;
+      for (double f : star.xyz)
+        require(f >= 0 and std::isfinite(f));
+      const auto n = unit(star.direction);
+      if (distance(center, n) > radius)
+        return;
+      Vector w{};
+      for (size_t i = 0; i < 3; ++i)
+        w[i] = determinant(n, t.v[(i + 1) % 3], t.v[(i + 2) % 3]) / t.det;
+      const double sum = w[0] + w[1] + w[2];
+      if (sum <= 0)
+        return;
+      size_t near = 0;
+      for (auto& a : w) {
+        a /= sum;
+        if (a < -1.e-10)
+          return;
+        if (a <= 1.e-10)
+          ++near;
+      }
+      const auto low =
+          static_cast<size_t>(std::min_element(w.begin(), w.end()) - w.begin());
+      const auto high =
+          static_cast<size_t>(std::max_element(w.begin(), w.end()) - w.begin());
+      if ((near == 1 and edges.at(edge(ids, low)) != t.cell.id) or
+          (near == 2 and vertices.at(ids[high]) != t.cell.id))
+        return;
+      Vector v{};
+      double x = 0, y = 0;
+      for (size_t i = 0; i < 3; ++i) {
+        add(v, t.v[i], w[i]);
+        x += sites[ids[i]].x * w[i];
+        y += sites[ids[i]].y * w[i];
+      }
+      if (distance(unit(v), n) > 1.e-9) {
+        unstable = true;
+        return;
+      }
+      if (x < -1.e9 or x > 1.e9 or y < -1.e9 or y > 1.e9) {
+        unstable = true;
+        return;
+      }
+      const double length =
+          std::hypot(s.focal, x - s.width * 0.5, y - s.height * 0.5);
+      // Source solid angle per pixel is |det V / det D| / |Vw|^3.
+      const double mu = s.focal / std::pow(length, 3) *
+                        std::abs(t.area / t.det) * std::pow(norm(v), 3);
+      require(mu > 0 and std::isfinite(mu));
+      Image image{star.id, t.cell.id, x, y, mu, t.area * t.det > 0 ? 1 : -1,
+                  {}};
+      add(image.flux, star.xyz, mu);
+      stamp(s, image, out);
+      ++out.images;
+      if (observe)
+        observe(image);
+    });
+    if (!complete)
+      reject(query_failure);
+    if (unstable)
+      reject(numerical);
+  }
+  return out;
+}
+}  // namespace stellar

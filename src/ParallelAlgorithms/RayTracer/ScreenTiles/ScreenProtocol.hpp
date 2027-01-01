@@ -21,6 +21,7 @@ class Partition;
 struct Center;
 struct Terminal;
 struct Pixel;
+struct Score;
 }  // namespace ray_tracing::screen::diffuse
 
 namespace screen_tiles {
@@ -66,7 +67,7 @@ enum class Kind {
   Select,
   RestoreRays
 };
-enum class Stream { Boundary, Forward, Reverse, Direct };
+enum class Stream { Boundary, Forward, Reverse, Direct, Rebuild };
 struct Totals {
   size_t pixels = 0, keys = 0, taps = 0, selected = 0, dirty = 0, strict = 0,
          scalar = 0;
@@ -74,7 +75,7 @@ struct Totals {
   long double weight = 0, mixing = 0, area_mixing = 0;
   double compute = 0, elapsed = 0, service = 0;
   size_t storage = 0, request_buffers = 0;
-  std::array<size_t, 4> packets{}, records{}, bytes{}, remote{}, inactive{},
+  std::array<size_t, 5> packets{}, records{}, bytes{}, remote{}, inactive{},
       cross_packets{}, cross_bytes{};
   void pup(PUP::er& p);
 };
@@ -124,6 +125,12 @@ struct Provider {
   void (&solve)(const FramePlan&, size_t, size_t, size_t, int, Record&);
   void (*replay)(std::shared_ptr<Replay>&, size_t, size_t, Record&,
                  const FramePlan*) = nullptr;
+  // Optional synchronous observers for injected-record parity tests.
+  void (*before_correction)(size_t, unsigned char, const double*) = nullptr;
+  void (*owner_scores)(const ray_tracing::screen::diffuse::Score*,
+                       size_t) = nullptr;
+  void (*corrected_pixel)(size_t, bool,
+                          const ray_tracing::screen::diffuse::Pixel&) = nullptr;
 };
 struct Workspace;
 struct Probe;
@@ -141,6 +148,8 @@ struct TileState {
   /// Logical and reserved bytes by category, excluding shared control blocks,
   /// allocator overhead, tree links and transport. Sample once per owner.
   std::array<std::array<size_t, 2>, 15> storage() const;
+  // Failed writer attempts are terminal. Never resume a partial pull.
+  void cancel_correction();
   Histogram contribute(const Config& c, size_t tile, const Round& round);
   Message advance(const Config& c, size_t tile, int pe, int node, Message input,
                   const Provider& provider);

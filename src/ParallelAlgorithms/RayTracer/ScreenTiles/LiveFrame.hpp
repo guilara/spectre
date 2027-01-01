@@ -47,6 +47,7 @@ struct FramePlan {
 struct LiveFrame {
   FramePlan plan;
   Results records{};
+  std::shared_ptr<const Results> centers{};
   std::set<std::tuple<Stream, size_t, size_t>> served{};
   Ids pending{};
   std::optional<OwnerMask> mask{};

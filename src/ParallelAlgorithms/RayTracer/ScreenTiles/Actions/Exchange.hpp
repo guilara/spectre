@@ -63,7 +63,10 @@ struct Deliver {
     Message out{};
     db::mutate<Tags::Local<TileState>>(
         [&](auto state) {
-          const bool correcting = msg.kind == Kind::Correct;
+          const bool correcting =
+              msg.kind == Kind::Correct ||
+              (c.snapshot.rebuild_light() &&
+               (state->next == Kind::Correct || state->next == Kind::Release));
           try {
             out = state->advance(c, static_cast<size_t>(id), cache.my_proc(),
                                  cache.my_node(), std::move(msg), M::provider);
@@ -78,6 +81,8 @@ struct Deliver {
                            c.snapshot.image->frame);
             }
             if (c.snapshot.image && correcting) {
+              if (c.snapshot.rebuild_light())
+                state->cancel_correction();
               transport::cancel({0, c.generation, c.snapshot.attempt});
             }
             throw;

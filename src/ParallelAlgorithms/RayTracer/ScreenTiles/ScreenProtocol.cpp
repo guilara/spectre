@@ -77,6 +77,7 @@ Ids cells(const Ids& keys) {
 }
 size_t stride(Stream s) {
   switch (s) {
+    case Stream::Rebuild:
     case Stream::Forward:
       return 21;
     case Stream::Boundary:
@@ -121,6 +122,13 @@ Center unpack(const double* v, bool physical) {
 // Bind a sparse terminal stream to the complete, ordered subscription.
 uint64_t reply_checksum(const Message& msg) {
   uint64_t hash = mix(msg.config.frame);
+  if (msg.stream == Stream::Rebuild) {
+    hash = mix(hash ^ static_cast<size_t>(Kind::Correct));
+    hash = mix(hash ^ static_cast<size_t>(msg.stream));
+    hash = mix(hash ^ static_cast<size_t>(msg.kind));
+    hash = mix(hash ^ msg.config.snapshot.attempt);
+    hash = mix(hash ^ msg.config.snapshot.retention.binding());
+  }
   for (auto x :
        {msg.generation, msg.source, msg.destination, msg.ordinal, msg.count})
     hash = mix(hash ^ x);
@@ -194,7 +202,7 @@ void serve(const Partition& l, const TileState& state, Message& msg,
   msg.kind = Kind::Reply;
   std::swap(msg.source, msg.destination);
   msg.idle = !state.work;
-  if (direct)
+  if (direct || msg.stream == Stream::Rebuild)
     msg.checksum = reply_checksum(msg);
 }
 }  // namespace
@@ -215,6 +223,7 @@ void Config::check_successor(const Config& next) const {
   check(snapshot.image && next.snapshot.image && next.generation > generation &&
             next.generation - generation == 1 && next.upcoming.empty() &&
             snapshot.operation == next.snapshot.operation &&
+            snapshot.light_storage == next.snapshot.light_storage &&
             snapshot.image->run == next.snapshot.image->run &&
             snapshot.image->camera == next.snapshot.image->camera &&
             snapshot.image->sequence == next.snapshot.image->sequence &&
@@ -291,6 +300,11 @@ void Message::pup(PUP::er& p) {
   p | node;
   p | idle;
   p | service;
+  if (stream == Stream::Rebuild) {
+    check(config.snapshot.rebuild_light() &&
+          (kind == Kind::Pull || kind == Kind::Reply));
+    p | checksum;
+  }
   if (kind == Kind::Install) {
     check(ids.empty() && data.empty());
   } else {
@@ -488,8 +502,16 @@ void retire_centers(TileState& state, size_t tile) {
     check(id < frame.plan.population() &&
           record.state == Record::State::Complete &&
           record.fields.size() == 21);
-  frame.completed_centers = frame.records.size();
-  frame.records.clear();
+  if (frame.plan.snapshot.rebuild_light()) {
+    // Transfer nodes only after the last Reverse join.
+    static_assert(sizeof(Results) + sizeof(frame.centers) + 32 <= 128);
+    auto service = std::make_shared<Results>();
+    service->swap(frame.records);
+    frame.centers = std::move(service);
+  } else {
+    frame.records.clear();
+  }
+  frame.completed_centers = count;
   frame.served.clear();
   Ids{}.swap(state.boundary);
   std::vector<double>{}.swap(state.values);
@@ -530,14 +552,19 @@ struct Workspace {
       std::printf("GEOMETRY,%zu,%s,%.12f,%.12f,%zu,%zu\n", tile, operation,
                   begin, now(), stencil ? stencil->storage() : 0, scratch);
   }
-  void park() {
+  void park(bool rebuild) {
     check(stencil.has_value() && stream == Stream::Reverse && !plan);
     const double begin = !quiet && measuring() ? now() : 0.;
     if (regenerate)
       stencil.reset();
+    if (rebuild) {
+      std::vector<Light>{}.swap(light);
+      std::vector<Vector>{}.swap(colored);
+      check(light.capacity() == 0 && colored.capacity() == 0);
+    }
     interval("park", begin);
   }
-  void restore() {
+  void restore(bool rebuild) {
     check(regenerate == !stencil.has_value());
     if (regenerate) {
       const double begin = !quiet && measuring() ? now() : 0.;
@@ -545,7 +572,8 @@ struct Workspace {
       stencil.emplace(layout, targets);
       interval("rebuild", begin, targets.capacity() * sizeof(size_t));
     }
-    check(geometry().keys().size() == light.size() &&
+    check((rebuild ? light.capacity() == 0
+                   : geometry().keys().size() == light.size()) &&
           geometry().pixels().size() == pixels.size());
   }
   Ids keys{}, halo{};
@@ -624,6 +652,8 @@ struct Workspace {
                 pe,
                 node};
     msg.ids = r.keys;
+    if (stream == Stream::Rebuild)
+      msg.checksum = reply_checksum(msg);
     stats.request_buffers += !msg.ids.empty();
     request_bytes = msg.bytes();
     stats.bytes[static_cast<size_t>(stream)] += request_bytes;
@@ -654,6 +684,8 @@ struct Workspace {
               msg.ids == r.keys && msg.count == r.keys.size() &&
               msg.data.size() == stride(stream) * selected,
           "Unexpected or duplicate screen reply");
+    if (stream == Stream::Rebuild)
+      check(msg.checksum == reply_checksum(msg), "Invalid light reply");
     const size_t i = static_cast<size_t>(stream);
     // Sizing also checks the PUP payload. Keep it independent of logging.
     const auto reply_bytes = msg.bytes();
@@ -728,31 +760,52 @@ struct Workspace {
       std::printf("TEMP,%.12f,%zu,%zu,%zu\n", now(), tile,
                   classes.size() * sizeof(A), classes.capacity() * sizeof(A));
   }
-  void forward(const TileState& state) {
-    auto center = [&](size_t p) {
-      return unpack(values.data() + 21 * index_of(keys, p),
-                    state.live && state.live->plan.snapshot.frame);
-    };
-    std::vector<A> classes;
-    auto& qids = geometry().keys();
-    const bool compact = state.live && state.live->plan.snapshot.compact;
-    if (compact)
-      assessments.reserve(qids.size());
-    predictions.reserve(qids.size());
-    light.reserve(qids.size());
-    if (state.live && state.live->plan.snapshot.image)
-      rendering = state.live->plan.snapshot.image->rendering;
-    signals = {rendering.contains(Sky::CelestialDirection),
-               rendering.contains(Sky::BlackWhiteCheckerboard),
-               rendering.contains(Sky::AnalyticGalacticPlane)};
+  Ids center_union() const {
+    auto ids = cells(geometry().keys());
+    for (auto p : layout.owned(tile)) {
+      ids.push_back(p);
+      for (auto k : neighbors(layout, p))
+        ids.push_back(k);
+    }
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    return ids;
+  }
+  void subscribe(const Config& c, size_t gen, const LiveFrame& live) {
+    const double begin = !quiet && measuring() ? now() : 0.;
+    Ids subscriptions;
+    for (auto q : geometry().keys())
+      if (layout.sample_owner(q) != tile || live.selected(q))
+        subscriptions.push_back(q);
+    prepare(c, gen, Stream::Direct, std::move(subscriptions));
+    interval("subscribe", begin);
+  }
+  Center center(size_t p, bool physical) const {
+    return unpack(values.data() + 21 * index_of(keys, p), physical);
+  }
+  void predict_light(bool physical, bool compact, std::vector<A>* classes) {
+    const auto& ids = geometry().keys();
+    check(light.empty() && !plan);
+    light.reserve(ids.size());
+    static_assert(sizeof(Light) <= 80);
+    if (stream == Stream::Rebuild)
+      check(assessments.size() == ids.size() && classes == nullptr &&
+            light.capacity() <= 8 * 36 * 36);
     if (rendering.contains(Sky::ColoredCheckerboard))
-      colored.resize(qids.size());
-    for (auto q : qids) {
-      auto x = reconstruct(layout, q, center(q / 8));
-      predictions.push_back(x);
-      classes.push_back(x.assessment);
-      if (compact)
-        assessments.push_back(static_cast<unsigned char>(x.assessment));
+      colored.resize(ids.size());
+    if (stream == Stream::Rebuild)
+      check(colored.capacity() <= 8 * 36 * 36);
+    for (auto q : ids) {
+      auto x = reconstruct(layout, q, center(q / 8, physical));
+      if (classes) {
+        predictions.push_back(x);
+        classes->push_back(x.assessment);
+        if (compact)
+          assessments.push_back(static_cast<unsigned char>(x.assessment));
+      } else {
+        check(assessments.at(light.size()) ==
+              static_cast<unsigned char>(x.assessment));
+      }
       if (!colored.empty() && x.excursion)
         colored[light.size()] = colored_checkerboard(x.sky);
       light.push_back(x.excursion ? Light(signals(x.sky))
@@ -760,18 +813,39 @@ struct Workspace {
                           ? Light(Colors{})
                           : Light{});
     }
+    check(light.size() == ids.size());
+  }
+  void forward(const TileState& state) {
+    const bool physical = state.live && state.live->plan.snapshot.frame;
+    auto donor = [&](size_t p) { return center(p, physical); };
+    std::vector<A> classes;
+    auto& qids = geometry().keys();
+    const bool compact = state.live && state.live->plan.snapshot.compact;
+    if (compact)
+      assessments.reserve(qids.size());
+    predictions.reserve(qids.size());
+    if (state.live && state.live->plan.snapshot.image)
+      rendering = state.live->plan.snapshot.image->rendering;
+    signals = {rendering.contains(Sky::CelestialDirection),
+               rendering.contains(Sky::BlackWhiteCheckerboard),
+               rendering.contains(Sky::AnalyticGalacticPlane)};
+    predict_light(physical, compact, &classes);
+    if (state.live && state.live->plan.snapshot.rebuild_light())
+      check(light.capacity() <= 8 * 36 * 36 &&
+            colored.capacity() <= 8 * 36 * 36 &&
+            assessments.capacity() <= 8 * 36 * 36);
     auto& pix = geometry().pixels();
     const auto owned = layout.owned(tile);
     scores.reserve(8 * owned.size());
     for (auto p : owned) {
       auto n = neighbors(layout, p);
       auto s = donor_score(
-          center(p), {center(n[0]), center(n[1]), center(n[2]), center(n[3])});
+          donor(p), {donor(n[0]), donor(n[1]), donor(n[2]), donor(n[3])});
       for (size_t j = 0; j < 8; ++j) {
         auto score = s;
         const auto x = p < layout.width() * layout.height()
                            ? predictions.at(index_of(qids, 8 * p + j))
-                           : reconstruct(layout, 8 * p + j, center(p));
+                           : reconstruct(layout, 8 * p + j, donor(p));
         if (x.excursion)
           score.severity =
               std::max(score.severity.value_or(0.), *x.excursion / .01);
@@ -879,6 +953,12 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
                        TileState& state) {
   const auto* live = state.live.get();
   const auto& ids = geometry().keys();
+  if (provider.owner_scores)
+    provider.owner_scores(scores.data(), scores.size());
+  if (provider.before_correction && c.snapshot.compact)
+    for (size_t i = 0; i < ids.size(); ++i)
+      provider.before_correction(ids[i], assessments.at(i),
+                                 light.at(i) ? light[i]->data() : nullptr);
   std::vector<bool> changed(ids.size());
   for (size_t j = 0; j < keys.size(); ++j) {
     if (live && values[5 * j] == -1.)
@@ -963,6 +1043,8 @@ void Workspace::finish(const Config& c, size_t gen, const Provider& provider,
       }
     auto pixel = dirty ? geometry().filter(i, light) : pixels[i];
     stats.pixels++;
+    if (provider.corrected_pixel)
+      provider.corrected_pixel(p, dirty, pixel);
     stats.dirty += dirty;
     if (live && !quiet)
       dirty_pixels.push_back(dirty ? '1' : '0');
@@ -1117,6 +1199,12 @@ std::array<std::array<size_t, 2>, 15> TileState::storage() const {
     for (const auto& item : live->records)
       add(2, item.second.fields);
     result[3].fill(live->records.size() * sizeof(Results::value_type));
+    if (live->centers) {
+      for (const auto& item : *live->centers)
+        add(2, item.second.fields);
+      result[3].fill(result[3][0] +
+                     live->centers->size() * sizeof(Results::value_type));
+    }
     result[4].fill(live->served.size() *
                    sizeof(decltype(live->served)::value_type));
     if (live->mask)
@@ -1139,6 +1227,14 @@ std::array<std::array<size_t, 2>, 15> TileState::storage() const {
     add(14, work->pixels);
   }
   return result;
+}
+
+void TileState::cancel_correction() {
+  work.reset();
+  live.reset();
+  output = {};
+  // Keep the generation closed, including late requests and replies.
+  next = Kind::Release;
 }
 
 Histogram TileState::contribute(const Config& c, size_t tile, const Round& r) {
@@ -1239,6 +1335,10 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
               msg.generation == (generation ? generation + 1 : c.generation) &&
               msg.generation - c.generation < c.frames,
           "Stale screen generation");
+    // Attribute the last sample to the retiring generation, before any
+    // assignment or reservation can conceal stale backing.
+    if (generation && !c.snapshot.quiet && c.snapshot.image)
+      sample(*this, tile, "before_reuse");
     generation = msg.generation;
     next = Kind::Publish;
     if (c.mode >= 4) {
@@ -1256,17 +1356,30 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
     std::vector<double>{}.swap(values);
   } else {
     check(generation && msg.generation == generation, "Stale screen packet");
+    if (c.snapshot.rebuild_light() ||
+        (live && live->plan.snapshot.rebuild_light()))
+      check(live && live->plan.snapshot == c.snapshot);
     if (msg.kind == Kind::Pull) {
       check(msg.source < l.count() && msg.pe >= 0 && msg.node >= 0);
+      const auto receipt = std::tuple{msg.stream, msg.source, msg.ordinal};
+      const bool rebuild = msg.stream == Stream::Rebuild;
+      // A 36 x 36 union touches at most nine owners. Only the home
+      // owner can need three chunks. Each adjacent strip fits one.
+      if (rebuild)
+        check(c.snapshot.rebuild_light() && live && live->centers &&
+                  msg.count && msg.ordinal < 11 &&
+                  msg.checksum == reply_checksum(msg),
+              "Invalid light pull");
       if (c.mode >= 4) {
-        check(live && (msg.stream == Stream::Direct
+        check(live && (msg.stream == Stream::Direct || rebuild
                            ? (next == Kind::Correct || next == Kind::Release)
                            : !live->completed_centers),
               "Closed screen service");
-        check(live->served.emplace(msg.stream, msg.source, msg.ordinal).second,
-              "Duplicate analytic pull");
+        check(!live->served.contains(receipt), "Duplicate analytic pull");
       }
       serve(l, *this, msg, provider);
+      if (c.mode >= 4)
+        live->served.insert(receipt);
       // Track the producer map separately from the independently owned
       // packet. Local delivery can transfer the same buffers by move.
       if (!c.snapshot.quiet && measuring() && live)
@@ -1374,7 +1487,9 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
           check(denied.start == -1. && denied.end == 0.);
         } else
           provider.solve(a.plan, id, generation, tile, pe, it->second);
-        check(it->second.state == Record::State::Complete &&
+        check((!c.snapshot.rebuild_light() || next != Kind::Centers ||
+               it->second.fields.capacity() <= 32) &&
+              it->second.state == Record::State::Complete &&
               it->second.work.attempts == 1 &&
               (next != Kind::Rays || (it->second.fields.size() == 5 &&
                                       it->second.fields.capacity() <= 8)));
@@ -1529,7 +1644,7 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
               if (!c.snapshot.quiet)
                 work->stats.compute += now() - t;
               std::vector<diffuse::Prediction>{}.swap(work->predictions);
-              work->park();
+              work->park(c.snapshot.rebuild_light());
               if (!c.snapshot.quiet)
                 sample(*this, tile, "parked");
               if (live->plan.distributed) {
@@ -1556,6 +1671,12 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
             work->prepare(c, generation, Stream::Direct, std::move(selected));
             break;
           }
+          case Stream::Rebuild:
+            check(live && next == Kind::Correct && c.snapshot.rebuild_light());
+            work->predict_light(true, true, nullptr);
+            work->discard_inputs();
+            work->subscribe(c, generation, *live);
+            break;
           case Stream::Direct: {
             const double begin = !c.snapshot.quiet && measuring() ? now() : 0.;
             work->finish(c, generation, provider, *this);
@@ -1573,17 +1694,19 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
     } else {
       if (live && next == Kind::Correct) {
         check(work && msg.kind == next && work->stream == Stream::Reverse);
-        work->restore();
+        if (c.snapshot.rebuild_light()) {
+          check(live->centers && msg.source == 0 && !msg.ordinal &&
+                !msg.count && msg.ids.empty() && msg.data.empty());
+        }
+        work->restore(c.snapshot.rebuild_light());
         if (!c.snapshot.quiet)
           sample(*this, tile, "restored");
-        const double subscription_start =
-            !c.snapshot.quiet && measuring() ? now() : 0.;
-        Ids subscriptions;
-        for (auto q : work->geometry().keys())
-          if (l.sample_owner(q) != tile || live->selected(q))
-            subscriptions.push_back(q);
-        work->prepare(c, generation, Stream::Direct, std::move(subscriptions));
-        work->interval("subscribe", subscription_start);
+        if (c.snapshot.rebuild_light()) {
+          work->prepare(c, generation, Stream::Rebuild, work->center_union());
+          check(work->plan->requests().size() <= 11);
+        } else {
+          work->subscribe(c, generation, *live);
+        }
       } else {
         check(msg.kind == next && !work &&
                   (next == Kind::Publish || next == Kind::Render),
@@ -1603,15 +1726,7 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
         } else {
           work = std::make_shared<Workspace>(c.snapshot.quiet, l, tile, pix,
                                              live != nullptr, c.policy);
-          auto ids = cells(work->geometry().keys());
-          for (auto p : l.owned(tile)) {
-            ids.push_back(p);
-            for (auto k : neighbors(l, p))
-              ids.push_back(k);
-          }
-          std::sort(ids.begin(), ids.end());
-          ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
-          work->prepare(c, generation, Stream::Forward, std::move(ids));
+          work->prepare(c, generation, Stream::Forward, work->center_union());
         }
         work->start = t;
       }
@@ -1621,7 +1736,8 @@ Message TileState::advance(const Config& c, size_t tile, int pe, int node,
     if (!complete) {
       if (!c.snapshot.quiet && !work->cursor)
         sample(*this, tile,
-               work->stream == Stream::Forward   ? "render"
+               work->stream == Stream::Rebuild   ? "rebuild"
+               : work->stream == Stream::Forward ? "render"
                : work->stream == Stream::Reverse ? "reverse"
                : work->stream == Stream::Direct  ? "direct"
                                                  : "publish");
@@ -1661,6 +1777,10 @@ std::vector<Message> Controller::begin(const Config& c, size_t workers,
       std::printf("PHYSICAL,1,%lu,%lu,%lu,%zu,%zu,%zu\n", f.trajectory(),
                   f.sampling(), c.frame, f.centers(), c.direct.limit(c.keys()),
                   actual);
+    if (report_startup && s.image && s.quiet &&
+        (s.operation == Operation::Render ||
+         s.operation == Operation::Validate))
+      std::printf("ScreenTiles admitted renderer bound=%zu bytes\n", actual);
     if (report_startup && f.horizontal != 0.) {
       std::printf("PERSPECTIVE,%s,%.17g,%s\n",
                   s.operation == Operation::Render      ? "Render"
@@ -1855,7 +1975,7 @@ std::vector<Message> Controller::accept(const Config& c, const Message& msg,
                   generation, id, msg.pe, msg.node, int(stage), t.compute,
                   t.elapsed, t.storage, t.request_buffers, t.pixels, t.image,
                   t.geometry, t.service);
-      for (size_t j = 0; j < 4; ++j)
+      for (size_t j = 0; j < t.packets.size(); ++j)
         if (t.packets[j])
           std::printf("FLOW,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu\n",
                       generation, id, j, t.packets[j], t.records[j], t.bytes[j],

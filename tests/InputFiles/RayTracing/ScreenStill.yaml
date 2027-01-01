@@ -2,7 +2,8 @@
 # See LICENSE.txt for details.
 
 # One physical still: a lensed diffuse test sky seen by a static observer
-# at r = 10M outside a Schwarzschild black hole, written as HDF5 Image 1.0.
+# at r = 10M outside a Schwarzschild black hole.
+# Output uses grouped HDF5 Image 2.0.
 
 # Select the ray tracing executable.
 Executable: ScreenTiles
@@ -17,6 +18,7 @@ ScreenTiles:
   # and memory admission on one control tile without integrating.
   Task: Render
   Rendering:
+    PredictedLightStorage: Retain
     Backgrounds:
       - UniformWhite
       - CelestialDirection
@@ -86,7 +88,7 @@ ScreenTiles:
     # Tolerances and per-member work ceilings. Standard is the frozen
     # set used here (1e-9, 1e-9, 12000, 90000, 150000).
     Numerics: Standard
-  # Verified HDF5 Image 1.0 observation.
+  # Verified grouped HDF5 Image 2.0 observation.
   Output:
     Logging: Quiet
     # Private root. Identifiers below form a reversible subdirectory.

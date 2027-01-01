@@ -194,7 +194,10 @@ void LiveFrame::authorize(const Message& msg, size_t tile) {
 const std::vector<double>& LiveFrame::payload(size_t key, Stream stream) const {
   const bool direct = stream == Stream::Direct;
   require(direct ? selected(key) : key < plan.population());
-  const auto& r = records.at(direct ? plan.population() + key : key);
+  const bool rebuild = stream == Stream::Rebuild;
+  require(!rebuild || (centers && centers->size() == completed_centers));
+  const auto& r = rebuild ? centers->at(key)
+                          : records.at(direct ? plan.population() + key : key);
   require(r.state == Record::State::Complete &&
           r.fields.size() == (direct ? 5 : 21));
   return r.fields;

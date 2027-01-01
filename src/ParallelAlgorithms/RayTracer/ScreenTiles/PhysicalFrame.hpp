@@ -64,12 +64,18 @@ class RetentionPlan {
   uint64_t descriptor_ = 0, frame_ = 0, decision_ = 0, binding_ = 0;
 };
 
+enum class PredictedLightStorage : uint8_t { Retain, Regenerate };
+
 struct Snapshot {
   std::shared_ptr<const PhysicalFrame> frame{};
   Operation operation = Operation::Validate;
   size_t batch = 1, planning_workers = 0, archive_token = 0;
   bool compact = false;
   bool quiet = true;
+  PredictedLightStorage light_storage = PredictedLightStorage::Retain;
+  bool rebuild_light() const {
+    return light_storage == PredictedLightStorage::Regenerate;
+  }
   template <typename Format>
   void comparison_log(Format&& format) const {
     if (!quiet)

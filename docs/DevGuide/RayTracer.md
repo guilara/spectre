@@ -1170,6 +1170,102 @@ Future analytic providers need separately admitted scratch and a terminal
 service path that cannot wait on a parked consumer. Keep Kokkos lifecycle
 management with the main program.
 
+## Rendering point sources with StellarKernel
+
+Link the offline CPU library `StellarKernel` and include
+`ParallelAlgorithms/RayTracer/Stellar/Kernel.hpp`.
+Call `stellar::render(settings, sites, cells, query, observe)`. The result owns
+a row-major tile, with X fastest. Inputs remain immutable for the call.
+The optional observer receives individual locally admitted images, including
+centres outside the tile. Only publish after inspecting the final mask and
+incomplete flag. On exceptions discard all provisional records.
+
+### Geometry and ownership
+
+Use native edge coordinates, origin at the upper left, x right and y down.
+Boxes are half open. Width, height and focal length describe the entire
+perspective sensor in pixels. Site IDs identify physical samples. Supply a
+globally consistent triangulation by zero-based indices into sites, including
+failed sites. For C8 use the original q order, integer-centred addresses plus
+0.5 and frozen Qbb Qc Qz Q12 simplices. Cell ID is global simplex rank.
+Include all incident neighbors at shared edges and vertices, even across
+partitions. An engaged correction replaces a prediction unconditionally.
+Use an unavailable correction for a missing purchased answer. Never pass a
+withheld result.
+
+Supply coverage as a conservative rectangle of fully meshed image centres.
+This is a caller assertion, independent of whether those triangles are
+admissible. Missing topology inside that rectangle must be represented by
+invalid sites or by reducing coverage. An empty mesh cannot certify a field.
+The kernel checks duplicate keys and simplices, not planarity or global
+coverage. For the default stamp, cover the tile expanded by four pixels,
+plus the sites needed to close incident cells. Even sensor edges can need
+exterior sources. A crop is not a sensor.
+
+Query takes a unit centre, Euclidean chord radius and synchronous sink.
+Return all sources in the closed cap, optionally a superset. Use a spatial
+index or reverse query over verified batches. Normalize before indexing.
+Deliver each uint64 ID once per cell in ascending order across all batches.
+Return false for incomplete coverage. Use one common right-handed inertial
+basis for sites and rows. Apply catalogue and field rotations upstream.
+The kernel renormalizes finite nonzero vectors. It uses no longitude chart.
+The normalized sum defines a cap centre. Its minimum dot with a vertex
+bounds the dot with any normalized positive combination from below, since
+the convex sum has norm at most one and the minimum is positive. Inflate
+maximum chord by 1e-12 as in the benchmark.
+
+### Numerical conventions
+
+D has columns of detector edges and V has the three unit sky columns.
+Reject absolute detector determinant below 1e-10 px², edges above 1.6 px,
+sky edges above edge_radians (default 0.045), absolute sky determinant
+below 1e-16 or below 1e-8 times the squared longest chord. The last test
+adds a skinny-triangle safeguard. Evaluate triple products after subtracting
+the first column from the others. Solve V z = n by determinants and require
+positive sum. Set w = z / sum(z), reject weights below -1e-10. Weights at
+most 1e-10 identify opposite edges. For two, use the remaining vertex.
+Lowest admitted incident cell ID owns the tie. No distance clustering.
+Require normalized forward chord residual at most 1e-9. These empirical
+tests give no error bound at caustics or unresolved folds.
+
+For v = Vw the derivative of normalization projects each derivative onto
+the tangent plane and divides by |v|. Dotting the derivative cross product
+with n removes the projected-out terms. The signed source density is
+det(V)/(det(D) |v|³) sr per pixel². Its sign is the archived parity.
+A launch vector proportional to (x-W/2,H/2-y,f) in right, up, forward
+coordinates has unsigned density f/length³. Divide that by absolute source
+density for local mu. Multiply already attenuated integrated linear XYZ by
+mu once at g = 1. A later response model must receive mu separately.
+No diffuse weight, exposure, extinction or display mapping enters here.
+
+### Deposition and limits
+
+Each pixel receives the product of Gaussian CDF differences at its edges,
+sigma = FWHM/sqrt(8 ln 2). Defaults are 1.5 px and floor(centre) ±4
+inclusive, without renormalization. Retained, adjacent (on sensor outside
+tile), physically clipped and tail vectors partition incident image flux
+up to rounding. Optional interior/exterior rasters separate centre classes.
+Sum disjoint pixel tiles only. Never sum replicated whole-stream diagnostics.
+Assign each image once by cell and ID, replicate contributions to intersected
+tiles, and accumulate in ascending cell then source order. Same arithmetic
+and complete incident neighborhoods give identical split pixels.
+
+Mask bits follow the header. Counts are per rejected cell per reason except
+halo, counted per affected pixel. Rejections mark conservative detector
+bounding boxes expanded by stamp radius. Valid spill survives even over
+capture. Strict use excludes every flagged pixel. An incomplete query may
+already have emitted provisional contributions. A clear mask describes
+only the supplied mesh and candidate contract, never higher winding coverage.
+
+For S sites and C cells including guard, P tile pixels and B candidate rows
+per query, storage is O(S+C+P) plus caller index and batch. The sink uses
+constant row scratch. Pixels cost 28 bytes each on typical platforms, plus
+48 when split. Ordered maps and sorting cost O((S+C) log(S+C)), followed
+by queries, O(B) per cell for filtering and O((2r+1)²) per image and
+rejection footprint. No complete image list is retained. Dimension, site,
+cell and candidate limits throw on overflow or invalid input. Allocation
+failure propagates. No fallback or silent flux cap.
+
 ## Python packages and dependencies
 
 The default installation includes both production and research code.
@@ -1598,6 +1694,7 @@ independent. To migrate an old physical input and keep its science, add
 
 ~~~yaml
   Rendering:
+    PredictedLightStorage: Retain
     Backgrounds:
       - UniformWhite
       - CelestialDirection
@@ -1605,7 +1702,30 @@ independent. To migrate an old physical input and keep its science, add
       - AnalyticGalacticPlane
 ~~~
 
-Set `Logging: Quiet` inside the existing `Output`. Keep the original input
+Use `Rendering.PredictedLightStorage: Retain` for reference jobs, including
+copies of older Urania inputs. The independent `Parallelization.StencilPolicy`
+controls filter geometry and defaults to `Regenerate`. To regenerate C8 light
+as well, change just the light setting in the maintained still example.
+From a fresh directory with the Release bin directory on PATH, run
+
+~~~sh
+sed 's/PredictedLightStorage: Retain/PredictedLightStorage: Regenerate/' \
+  "$S/tests/InputFiles/RayTracing/ScreenStill.yaml" > regen.yaml
+charmrun ++local +p1 ScreenTiles --input-file regen.yaml
+~~~
+
+Regeneration requires one Charm node, Perspective with Margin, regenerated
+stencils, TileSide 32, MaxRecordsPerMessage 512, WriterSlots 1 and no
+diagnostic fields. It supports stills and trajectories with any nonempty
+analytic background selection. After initial filtering it drops light
+including colored samples, keeps primary records through peer service and
+repeats the center exchange under the correction grant. It does no extra
+integration or selection. The managed memory bound includes simultaneous
+primary and ordinary maps. Actual process memory can differ.
+
+Check both policy names on the Parallelization line and the admitted
+renderer bound in bytes at startup. Set `Logging: Quiet` inside the existing
+`Output`. Keep the original input
 sealed. Pin the new YAML and executable separately and start in a fresh
 directory. Even an equivalent reordering changes the exact deck pin for
 both Centers and Rays checkpoints. Never resume an old checkpoint with a
@@ -1617,6 +1737,7 @@ by `Backgrounds: [AnalyticGalacticPlane]`. For a matched pair use
 
 ~~~yaml
   Rendering:
+    PredictedLightStorage: Retain
     Backgrounds: [BlackWhiteCheckerboard, ColoredCheckerboard]
 ~~~
 
@@ -1676,6 +1797,7 @@ This example is **reserved and rejected before dispatch**.
 
 ~~~yaml
   Rendering:
+    PredictedLightStorage: Retain
     Backgrounds:
       - CelestialDirection
       - StarCatalog:

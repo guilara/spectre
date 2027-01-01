@@ -26,7 +26,8 @@ struct ScreenTiles {
   using type = Config;
   static constexpr Options::String help{
       "Task: Render or Validate requires Rendering.Backgrounds, e.g. "
-      "[UniformWhite]. Diagnostic: Synthetic uses its fixed fixture. Supply "
+      "[UniformWhite], and Rendering.PredictedLightStorage: Retain or "
+      "Regenerate. Diagnostic: Synthetic uses its fixed fixture. Supply "
       "Background.KerrSchild, Camera (Projection, Resolution and Observer "
       "or Trajectory), Refinement.SharedSamples, Integration and Output. "
       "Parallelization is optional. MaxRecordsPerMessage limits a packet. "

@@ -41,6 +41,7 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.InputOptions",
   const std::string input = R"(ScreenTiles:
   Task: Validate
   Rendering:
+    PredictedLightStorage: Retain
     Backgrounds:
       - UniformWhite
       - CelestialDirection
@@ -445,13 +446,45 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.InputOptions",
   };
   const auto still = parse(YAML::Dump(deck("Still")));
   CHECK(still.snapshot.quiet);
+  CHECK_FALSE(still.snapshot.rebuild_light());
+  for (const std::string invalid :
+       {"", "PredictedLightStorage: null", "PredictedLightStorage: retain",
+        "PredictedLightStorag: Regenerate", "PredictedLightStorage: Auto",
+        "PredictedLightStorage: Retain\n    PredictedLightStorage: Retain"}) {
+    CHECK_THROWS_WITH(
+        change("PredictedLightStorage: Retain", invalid),
+        Catch::Matchers::ContainsSubstring("PredictedLightStorage: Retain"));
+  }
+  CHECK_THROWS_WITH(change("PredictedLightStorage: Retain",
+                           "PredictedLightStorage: Regenerate"),
+                    Catch::Matchers::ContainsSubstring("requires Margin"));
+  auto regenerated = deck("Still");
+  auto task = regenerated["ScreenTiles"];
+  task["Rendering"]["PredictedLightStorage"] = "Regenerate";
+  const auto regen = serialize_and_deserialize(parse(YAML::Dump(regenerated)));
+  CHECK(regen.snapshot.rebuild_light());
+  CHECK(regen.frame == still.frame);
+  CHECK(regen.snapshot.retention == still.snapshot.retention);
+  CHECK_FALSE(regen == still);
+  task["Task"] = "Validate";
+  CHECK(parse(YAML::Dump(regenerated)).snapshot.rebuild_light());
+  for (const auto* invalid :
+       {"{TileSide: 16}", "{WriterSlots: 2}", "{MaxRecordsPerMessage: 64}",
+        "{StencilPolicy: Retain}"}) {
+    task["Parallelization"] = YAML::Load(invalid);
+    CHECK_THROWS_WITH(parse(YAML::Dump(regenerated)),
+                      Catch::Matchers::ContainsSubstring("requires Margin"));
+  }
   CHECK(still == parse(YAML::Dump(deck("Expert"))));
   auto timed = deck("Sequence");
   auto subset = YAML::Clone(timed);
+  subset["ScreenTiles"]["Rendering"]["PredictedLightStorage"] = "Regenerate";
   subset["ScreenTiles"]["Rendering"]["Backgrounds"] =
       YAML::Load("[ColoredCheckerboard]");
   const auto later = serialize_and_deserialize(parse(YAML::Dump(subset)));
   REQUIRE(later.upcoming.size() == 2);
+  CHECK(later.snapshot.rebuild_light());
+  CHECK(later.upcoming.front().rebuild_light());
   for (const auto& event : later.upcoming)
     CHECK(event.image->rendering.mask == 16);
   const auto sequence = parse(YAML::Dump(timed));

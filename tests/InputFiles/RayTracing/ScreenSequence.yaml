@@ -13,6 +13,7 @@ ScreenTiles:
   # Render integrates photons. Validate checks every event.
   Task: Render
   Rendering:
+    PredictedLightStorage: Retain
     Backgrounds:
       - UniformWhite
       - CelestialDirection
@@ -111,7 +112,7 @@ ScreenTiles:
     EscapeRadius: None
     # Frozen tolerances and work ceilings.
     Numerics: Standard
-  # One observation per event under the same run, camera and sequence.
+  # One grouped HDF5 Image 2.0 observation per event.
   Output:
     Logging: Quiet
     # Private root shared by all frames.

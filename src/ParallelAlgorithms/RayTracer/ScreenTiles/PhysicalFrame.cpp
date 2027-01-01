@@ -154,12 +154,12 @@ void Snapshot::check_retention(uint64_t decision) const {
 }
 
 bool Snapshot::operator==(const Snapshot& other) const {
-  return retention == other.retention && quiet == other.quiet &&
-         image == other.image && region == other.region &&
-         attempt == other.attempt && recover == other.recover &&
-         compact == other.compact && archive_token == other.archive_token &&
-         operation == other.operation && batch == other.batch &&
-         planning_workers == other.planning_workers &&
+  return light_storage == other.light_storage && retention == other.retention &&
+         quiet == other.quiet && image == other.image &&
+         region == other.region && attempt == other.attempt &&
+         recover == other.recover && compact == other.compact &&
+         archive_token == other.archive_token && operation == other.operation &&
+         batch == other.batch && planning_workers == other.planning_workers &&
          (frame == other.frame ||
           (frame && other.frame &&
            frame->decision(0) == other.frame->decision(0)));
@@ -186,13 +186,15 @@ void Snapshot::pup(PUP::er& p) {
   p | planning_workers;
   p | archive_token;
   // Share the existing compact flag byte. Comparison retains values 0/1.
-  uint8_t flags = uint8_t(compact) | (uint8_t(quiet) << 1);
+  uint8_t flags =
+      uint8_t(compact) | (uint8_t(quiet) << 1) | (uint8_t(light_storage) << 2);
   p | flags;
   if (p.isUnpacking()) {
-    if (flags > 3)
+    if (flags > 7)
       throw std::invalid_argument("Invalid snapshot flags");
     compact = (flags & 1) != 0;
     quiet = (flags & 2) != 0;
+    light_storage = static_cast<PredictedLightStorage>(flags >> 2);
   }
   p | region;
   p | attempt;

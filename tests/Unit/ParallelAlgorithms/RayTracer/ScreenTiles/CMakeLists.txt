@@ -15,6 +15,7 @@ set(LIBRARY_SOURCES
   Test_PhysicalOptions.cpp
   Test_DirectBudget.cpp
   Test_AnalyticLaunch.cpp
+  Test_LightRebuild.cpp
   Test_LiveFrame.cpp
   Test_OwnerMask.cpp
   Test_Radix.cpp
@@ -27,6 +28,8 @@ set(LIBRARY_SOURCES
 find_package(OpenSSL QUIET COMPONENTS Crypto)
 if(TARGET OpenSSL::Crypto)
   list(APPEND LIBRARY_SOURCES Test_CentersCheckpoint.cpp)
+  set_property(SOURCE Test_LightRebuild.cpp APPEND PROPERTY
+    COMPILE_DEFINITIONS SPECTRE_SCREEN_CHECKPOINT)
 endif()
 add_test_library(Test_ScreenTiles "${LIBRARY_SOURCES}")
 target_link_libraries(Test_ScreenTiles PRIVATE ScreenTileDiagnostics Options Parallel HDF5::HDF5)

@@ -521,11 +521,17 @@ struct Backgrounds {
       "Select UniformWhite, CelestialDirection, BlackWhiteCheckerboard, "
       "AnalyticGalacticPlane or ColoredCheckerboard once each."};
 };
+struct PredictedLightStorage {
+  using type = std::string;
+  static constexpr Options::String help{
+      "Retain or Regenerate predicted C8 light after selection."};
+};
 struct Rendering {
   using type = Rendering;
-  using options = list<Backgrounds>;
+  using options = list<Backgrounds, PredictedLightStorage>;
   static constexpr Options::String help{"Linear analytic backgrounds."};
   std::vector<std::string> names;
+  std::string storage;
   screen_tiles::Rendering selection() const {
     screen_tiles::Rendering result{};
     for (const auto& name : names) {
@@ -589,8 +595,14 @@ YAML::Node defaults(const Options::Option& option) {
     const auto block = root["Rendering"];
     constexpr auto example =
         "Require ScreenTiles.Rendering.Backgrounds, "
-        "for example Rendering: {Backgrounds: [UniformWhite]}";
-    require(block.IsDefined() && block.IsMap() && block.size() == 1 &&
+        "for example Rendering: {Backgrounds: [UniformWhite], "
+        "PredictedLightStorage: Retain} or use PredictedLightStorage: "
+        "Regenerate";
+    require(block.IsDefined() && block.IsMap() && block.size() == 2 &&
+                block["PredictedLightStorage"].IsDefined() &&
+                block["PredictedLightStorage"].IsScalar() &&
+                (block["PredictedLightStorage"].Scalar() == "Retain" ||
+                 block["PredictedLightStorage"].Scalar() == "Regenerate") &&
                 block["Backgrounds"].IsDefined() &&
                 block["Backgrounds"].IsSequence() &&
                 block["Backgrounds"].size() > 0,
@@ -753,6 +765,10 @@ Config resolve(const Parser<Fields>& parser, bool diagnostic, bool bytes,
                 : task == "Render" ? Operation::Render
                                    : Operation::Validate;
   s.compact = true;
+  if (!diagnostic)
+    s.light_storage = parser.get<Rendering>().storage == "Regenerate"
+                          ? screen_tiles::PredictedLightStorage::Regenerate
+                          : screen_tiles::PredictedLightStorage::Retain;
   c.verify = s.operation != Operation::Validate;
   const auto rendering =
       diagnostic ? historical : parser.get<Rendering>().selection();
@@ -834,6 +850,9 @@ Config resolve(const Parser<Fields>& parser, bool diagnostic, bool bytes,
          << (bytes ? " RendererMemoryLimitBytes=" : " RendererMemoryLimitMiB=")
          << parallel.memory << " aggregate bytes=" << c.capacity
          << " StencilPolicy=" << parallel.stencil
+         << (diagnostic          ? ""
+             : s.rebuild_light() ? " PredictedLightStorage=Regenerate"
+                                 : " PredictedLightStorage=Retain")
          << " Placement=" << parallel.placement << " Seed=" << c.seed
          << " WriterSlots=" << parallel.slots
          << " PlanningWorkers=" << parallel.workers

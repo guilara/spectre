@@ -155,12 +155,13 @@ def exercise(launcher, exe, reader, directory, root):
         del cfg["Diagnostic"]
         cfg["Task"] = "Validate"
         cfg["Rendering"] = {
+            "PredictedLightStorage": "Retain",
             "Backgrounds": [
                 "UniformWhite",
                 "CelestialDirection",
                 "BlackWhiteCheckerboard",
                 "AnalyticGalacticPlane",
-            ]
+            ],
         }
         cfg["Output"]["Logging"] = "Quiet"
         cfg["Background"]["KerrSchild"]["SpinZ"] = spin
@@ -287,12 +288,13 @@ def exercise(launcher, exe, reader, directory, root):
     del settings["Diagnostic"]
     settings["Task"] = "Validate"
     settings["Rendering"] = {
+        "PredictedLightStorage": "Retain",
         "Backgrounds": [
             "UniformWhite",
             "CelestialDirection",
             "BlackWhiteCheckerboard",
             "AnalyticGalacticPlane",
-        ]
+        ],
     }
     settings["Output"]["Logging"] = "Quiet"
     settings["Parallelization"]["PlanningWorkers"] = 2

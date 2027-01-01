@@ -2,6 +2,7 @@
 # See LICENSE.txt for details.
 """Exercise the isolated nonmigrating writer and verify both cameras."""
 
+import os
 import sys
 from pathlib import Path
 
@@ -64,6 +65,8 @@ def exercise(launcher, driver, reader, root, pes, mode):
 
 if __name__ == "__main__":
     with workspace() as d:
+        max_pes = int(os.environ.get("SPECTRE_TEST_MAX_PES", "4"))
+        check(max_pes >= 2)
         for pes, mode in [
             (1, "ok"),
             (2, "ok"),
@@ -79,5 +82,6 @@ if __name__ == "__main__":
             (2, "seal"),
             (2, "publish"),
         ]:
+            pes = min(pes, max_pes)
             exercise(*sys.argv[1:], Path(d) / f"{pes}-{mode}", pes, mode)
         print("Verified writer service across 13 cases")
