@@ -254,7 +254,7 @@ unsigned mask_plan(const json::object& plan, Selection selection,
 
 void verify_payload(const Product& product, const json::object& root,
                     const std::string& plan, const char* rows, size_t shapes,
-                    unsigned cut) {
+                    unsigned cut, std::vector<Fit>* materialized = nullptr) {
   Hash payload;
   Chunk chunk;
   size_t kept = 0, neither = 0;
@@ -279,7 +279,10 @@ void verify_payload(const Product& product, const json::object& root,
       payload.update(data.data(), data.size());
     }
     if (product.fit()) {
-      validate_fit(decode(raw), {rows + i * stride, stride}, shapes);
+      auto decoded = decode(raw);
+      validate_fit(decoded, {rows + i * stride, stride}, shapes);
+      if (materialized)
+        materialized->push_back(decoded);
     } else {
       const auto flags = static_cast<uint8_t>(raw[0]);
       check(flags < 16 and (flags == 0 or cut != 0) and
@@ -324,6 +327,7 @@ struct Lookup::State {
   unsigned cut = 0;
 
   ProductStorage storage{};
+  std::vector<Fit> decoded;
 
   static Limits host_limits() {
 #if defined(__linux__)
@@ -401,9 +405,22 @@ struct Lookup::State {
       : catalog(base.directory, base.sha256),
         count(std::accumulate(catalog.shell_counts().begin(),
                               catalog.shell_counts().end(), size_t{0})),
-        rows(index or photometry or foreground
+        rows((index or photometry or foreground) and
+                     !(limits and limits->expected)
                  ? detail::mapping(base.directory / "rows", count * stride)
                  : nullptr) {
+    const bool resident = limits && limits->expected != 0;
+    if (resident) {
+      check(count == limits->expected && count <= 20000000 && index &&
+                photometry && !foreground,
+            "Resident count or product mismatch");
+      const auto seal = read_file(base.directory / "manifest");
+      check(detail::hash(seal) == base.sha256 && seal.starts_with("GSC11LE!"),
+            "Resident base identity");
+      rows = detail::resident_copy(base.directory / "rows", count * stride);
+      check(detail::hash({rows.get(), count * stride}) == seal.substr(72, 64),
+            "Resident base rows");
+    }
     if (index) {
       KdSource source{
           count, catalog.footprint(), base.sha256,
@@ -413,7 +430,8 @@ struct Lookup::State {
             return KdRow{little<int64_t>(row, 0),
                          {little<double>(row, 8), little<double>(row, 16)}};
           }};
-      tree.emplace(index->directory, std::move(source), index->sha256);
+      tree.emplace(index->directory, std::move(source), index->sha256,
+                   resident);
     }
     if (not photometry and not foreground) {
       return;
@@ -464,7 +482,11 @@ struct Lookup::State {
       mask = open(foreground->product, false, mask_info);
     }
     if (count > 0) {
-      if (index) {
+      if (resident) {
+        check(fits->block == 1024, "Resident D1 block");
+        decoded.reserve(count);
+        storage.access = ProductAccess::Resident;
+      } else if (index) {
         attach(limits);
       } else {
         storage.access = ProductAccess::Sequential;
@@ -472,7 +494,7 @@ struct Lookup::State {
     }
     if (fits) {
       verify_payload(*fits, fit_info.root, fit_info.plan, rows.get(),
-                     fit_info.shapes, 0);
+                     fit_info.shapes, 0, resident ? &decoded : nullptr);
     }
     if (mask) {
       verify_payload(*mask, mask_info.root, mask_info.plan, rows.get(), 0, cut);
@@ -495,6 +517,35 @@ Lookup::Lookup(const PinnedDirectory& base,
                const std::optional<MaskProduct>& mask, const Limits* limits)
     : state_(std::make_shared<State>(base, index, fits, mask, limits)) {}
 
+Lookup Lookup::resident(const PinnedDirectory& base,
+                        const PinnedDirectory& index, const FitProduct& fits,
+                        size_t expected) {
+  check(expected > 0 && expected <= 20000000 && fits.model == FitModel::D1,
+        "Invalid resident count or model");
+  Limits limits{};
+  limits.expected = expected;
+  return Lookup(base, index, fits, std::nullopt, &limits);
+}
+size_t Lookup::size() const { return state_->count; }
+Star Lookup::at(size_t i) const {
+  const auto& s = *state_;
+  check(i < s.decoded.size(), "Invalid resident ordinal");
+  auto row = observation({s.rows.get() + i * stride, stride});
+  double g = g_rate(row);
+  return {i,
+          row,
+          Membership::Inside,
+          g,
+          state_of(row, g),
+          s.decoded[i],
+          std::nullopt,
+          true};
+}
+size_t Lookup::candidates(Cone cone,
+                          const std::function<bool(size_t)>& emit) const {
+  check(state_->tree.has_value(), "No KD tree");
+  return state_->tree->candidates(cone, emit).candidates;
+}
 ProductStorage Lookup::storage() const { return state_->storage; }
 
 bool Star::unity_available(ColorMode mode) const {
@@ -515,7 +566,8 @@ LookupStats Lookup::visit(Cone cone,
     const double g = g_rate(row);
     Star star{i, row, m, g, state_of(row, g), std::nullopt, std::nullopt, true};
     if (s.fits) {
-      star.fit = decode(fits.record(*s.fits, i));
+      star.fit =
+          s.decoded.empty() ? decode(fits.record(*s.fits, i)) : s.decoded.at(i);
     }
     if (s.mask) {
       star.mask = static_cast<uint8_t>(mask.record(*s.mask, i)[0]);

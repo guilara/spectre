@@ -39,7 +39,7 @@ struct ImageResponse {
 class Response {
  public:
   Response(FitModel model, const std::filesystem::path& file,
-           const std::string& sha256);
+           const std::string& sha256, bool resident = false);
 
   /// Pass the checked fit and its original FitProduct model. Selection,
   /// parity and stationary G remain with the caller. frequency_ratio is

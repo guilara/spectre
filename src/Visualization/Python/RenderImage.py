@@ -1,7 +1,7 @@
 # Distributed under the MIT License.
 # See LICENSE.txt for details.
 
-"""Export a sealed ScreenTiles diffuse image without tracing or resampling."""
+"""Export a sealed ScreenTiles image without tracing or resampling."""
 
 import os
 import shutil
@@ -18,6 +18,7 @@ import spectre
 from spectre.Visualization.RenderBeams import linear_to_srgb
 
 _SIGNALS = {
+    "stars": (("X", "Y", "Z"), "StarCatalog"),
     "white": (("white",), "UniformWhite"),
     "direction": (("dirR", "dirG", "dirB"), "CelestialDirection"),
     "checker": (("checker",), "BlackWhiteCheckerboard"),
@@ -26,7 +27,14 @@ _SIGNALS = {
 }
 _ALIASES = {name: key for key, (_, name) in _SIGNALS.items()}
 _ASSESSMENTS = ("crossing", "model-absent", "numerical-miss", "incomplete")
-_CHANNELS = (*_SIGNALS, *_ALIASES, "unknown", "coverage", *_ASSESSMENTS)
+_CHANNELS = (
+    *_SIGNALS,
+    *_ALIASES,
+    "support",
+    "unknown",
+    "coverage",
+    *_ASSESSMENTS,
+)
 
 
 def _verify(path):
@@ -65,6 +73,16 @@ def _layout(manifest):
     # Native verification has already bound every descriptor to its column.
     if "Provenance" in manifest:
         rows = manifest["Channels/Descriptors"][:]
+        if manifest["Provenance"].attrs["ImageMajor"] == 3:
+            if list(rows["Name"]) != [b"X", b"Y", b"Z"] or any(
+                r["Role"] != b"integrated"
+                or r["Space"] != b"CIE-XYZ"
+                or r["Background"] != b"StarCatalog"
+                or r["Unit"] != b"relative-Y"
+                for r in rows
+            ):
+                raise ValueError("Invalid integrated XYZ descriptors")
+            return {"stars": [0, 1, 2]}, 3
         if not manifest["Provenance"].attrs["Legacy"] or any(
             r["Space"] != b"linear" or r["Role"] != b"component" for r in rows
         ):
@@ -75,6 +93,8 @@ def _layout(manifest):
         }
         layout = {}
         for key, (labels, background) in _SIGNALS.items():
+            if key == "stars":
+                continue
             components = (
                 ("Value",) if len(labels) == 1 else ("Red", "Green", "Blue")
             )
@@ -95,7 +115,7 @@ def _layout(manifest):
     layout = {
         name: [indices[key] for key in components]
         for name, (components, _) in _SIGNALS.items()
-        if all(key in indices for key in components)
+        if name != "stars" and all(key in indices for key in components)
     }
     if sum(map(len, layout.values())) != count:
         raise ValueError("Incomplete or unknown diffuse components")
@@ -109,18 +129,43 @@ def _layout(manifest):
 def _pixels(
     pack, start, count, channel, strict, exposure, tone_map, layout, stride
 ):
-    unknown = pack["Unknown"][start : start + count]
-    missing = unknown > 0
-    if channel in _SIGNALS:
-        means = pack["Means"][
-            stride * start : stride * (start + count)
-        ].reshape(-1, stride)
-        values = _display(means[:, layout[channel]], exposure, tone_map)
-    elif channel in _ASSESSMENTS:
-        offset = 4 * start + _ASSESSMENTS.index(channel)
-        values = pack["Assessment"][offset : 4 * (start + count) : 4][:, None]
+    if "stars" in layout:
+        mask = pack["Support"][start : start + count]
+        missing = mask != 0
+        if channel == "support":
+            return (~missing).astype(np.uint8)[:, None] * 255, np.count_nonzero(
+                missing
+            )
+        xyz = pack["IntegratedXYZ"][3 * start : 3 * (start + count)].reshape(
+            -1, 3
+        )
+        # CIE XYZ to linear sRGB, D65. Apply display transfer only here.
+        rgb = (
+            xyz
+            @ np.array(
+                [
+                    [3.2404542, -1.5371385, -0.4985314],
+                    [-0.969266, 1.8760108, 0.041556],
+                    [0.0556434, -0.2040259, 1.0572252],
+                ]
+            ).T
+        )
+        values = _display(rgb, exposure, tone_map)
     else:
-        values = (unknown if channel == "unknown" else 1 - unknown)[:, None]
+        unknown = pack["Unknown"][start : start + count]
+        missing = unknown > 0
+        if channel in _SIGNALS:
+            means = pack["Means"][
+                stride * start : stride * (start + count)
+            ].reshape(-1, stride)
+            values = _display(means[:, layout[channel]], exposure, tone_map)
+        elif channel in _ASSESSMENTS:
+            offset = 4 * start + _ASSESSMENTS.index(channel)
+            values = pack["Assessment"][offset : 4 * (start + count) : 4][
+                :, None
+            ]
+        else:
+            values = (unknown if channel == "unknown" else 1 - unknown)[:, None]
     pixels = np.floor(255 * np.clip(values, 0, 1) + 0.5).astype(np.uint8)
     if strict:
         pixels = np.column_stack((pixels, (~missing).astype(np.uint8) * 255))
@@ -131,6 +176,15 @@ def _read(path, channel, strict, exposure, tone_map):
     _verify(path)
     with h5py.File(path, "r") as manifest:
         layout, stride = _layout(manifest)
+        if "stars" in layout:
+            click.echo(
+                "WARNING Experimental stellar map may omit folds or windings",
+                err=True,
+            )
+            if channel not in ("stars", "support"):
+                raise ValueError("Choose stars or support for a stellar image")
+        elif channel == "support":
+            raise ValueError("Support requires a stellar image")
         if channel in _SIGNALS and channel not in layout:
             available = ", ".join(
                 f"{key} ({_SIGNALS[key][1]})" for key in layout
@@ -276,6 +330,10 @@ def render_image_command(
         for name in signals:
             meaning = _SIGNALS[name][1]
             click.echo(f"{meaning}  (--channel {name})")
+        if "stars" in signals:
+            click.echo("support  white where local support is clear")
+            if manifest is not None:
+                return
         click.echo(
             "unknown  unknown weight fraction\ncoverage  1 minus unknown"
         )
@@ -318,5 +376,10 @@ def render_image_command(
         raise click.ClickException(str(error)) from error
     click.echo(
         f"{path} frame={frame} channel={channel} {image.width}x{image.height}"
-        f" unknown_pixels={total} -> {output.absolute()}"
+        + (
+            f" flagged_pixels={total}"
+            if channel in ("stars", "support")
+            else f" unknown_pixels={total}"
+        )
+        + f" -> {output.absolute()}"
     )

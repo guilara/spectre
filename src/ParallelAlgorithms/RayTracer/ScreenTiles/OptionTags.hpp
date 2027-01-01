@@ -37,7 +37,9 @@ struct ScreenTiles {
       "Use Camera.Trajectory for sequences. PhysicalFrame is reserved for "
       "Replay and non-HDF5 studies. Flat controls are diagnostic only. "
       "Output.Logging (legacy Logging) defaults to Quiet. Use Comparison "
-      "for detailed traces."};
+      "for detailed traces. StarCatalog requires File, TreeFormat "
+      "(InMemoryKDTree or PersistentKDTree), Storage (Resident) and "
+      "external pins. See ScreenStars.yaml. Gaia D1 is Validate only."};
 };
 struct Width {
   using type = size_t;

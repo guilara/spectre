@@ -40,7 +40,7 @@ struct Response::Table {
   std::string_view logs;
 
   Table(FitModel expected, const std::filesystem::path& path,
-        const std::string& pin)
+        const std::string& pin, bool resident)
       : model(expected), shapes(model == FitModel::D1 ? 59024 : 62) {
     const bool synthetic = model == FitModel::Synthetic;
     require(synthetic or (model == FitModel::D1 and pin == d1_digest),
@@ -48,7 +48,8 @@ struct Response::Table {
     const size_t cells = nodes * shapes;
     const size_t prefix = synthetic ? test_header.size() + cells : 0;
     const size_t length = prefix + stride * cells;
-    file = detail::mapping(path, length);
+    file = resident ? detail::resident_copy(path, length)
+                    : detail::mapping(path, length);
     const std::string_view bytes(file.get(), length);
     require(detail::hash(bytes) == pin, "Stellar response digest");
     // D1 has complete support. The generated test profile also exercises
@@ -76,8 +77,8 @@ struct Response::Table {
 };
 
 Response::Response(FitModel model, const std::filesystem::path& file,
-                   const std::string& sha256)
-    : table_(std::make_shared<Table>(model, file, sha256)) {}
+                   const std::string& sha256, bool resident)
+    : table_(std::make_shared<Table>(model, file, sha256, resident)) {}
 
 ImageResponse Response::evaluate(const std::optional<Fit>& fit, FitModel model,
                                  double frequency_ratio, double magnification,

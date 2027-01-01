@@ -3,6 +3,7 @@
 
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ScreenImage.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Rendering.hpp"
+#include "ParallelAlgorithms/RayTracer/Stellar/SyntheticIdentity.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -63,6 +64,30 @@ void validate(const Plan& p) {
   } else {
     require(a.clock_origin.empty());
   }
+  if (a.stellar) {
+    const auto& m = *a.stellar;
+    require(
+        stellar::supported(m.manifest, m.payload) &&
+        ((m.tree_format.empty() && m.catalog_storage.empty()) ||
+         (((m.tree_format == "InMemoryKDTree" && m.descriptor.empty()) ||
+           (m.tree_format == "PersistentKDTree" && m.descriptor.size() == 64 &&
+            m.descriptor.find_first_not_of("0123456789abcdef") ==
+                std::string::npos)) &&
+          m.catalog_storage == "Resident")) &&
+        m.orientation == "SyntheticInertialCameraA" &&
+        m.reconstruction == "ProjectedTriangles045" &&
+        m.psf == "FloorGaussian1.5Radius4" &&
+        (m.storage == "Regenerate" || m.storage == "Retain") && m.x == 3734 &&
+        m.y == 2054 && m.native_width == 3840 && m.native_height == 2160 &&
+        a.width == 32 && a.height == 32 && p.side == 32 && p.nodes == 1 &&
+        a.legacy.empty() && a.channels.size() == 3 && m.spill <= m.images &&
+        a.model == "Synthetic-v2.1-g1");
+    for (size_t i = 0; i < 3; ++i) {
+      const auto& c = a.channels[i];
+      require(c.name == std::string(1, "XYZ"[i]) && c.unit == "relative-Y" &&
+              c.space == "CIE-XYZ" && c.role == "integrated");
+    }
+  }
   const bool legacy = !a.legacy.empty();
   if (legacy) {
     text(a.legacy);
@@ -75,7 +100,7 @@ void validate(const Plan& p) {
     text(c.name);
     text(c.space);
     text(c.role);
-    require(c.unit == "model" && names.insert(c.name).second &&
+    require((a.stellar || c.unit == "model") && names.insert(c.name).second &&
             (!minor || (c.space == "linear" && c.role == "component")));
   }
   require(a.width > 0 && a.height > 0 && a.width <= 65536 &&
@@ -109,6 +134,17 @@ Rectangle rectangle(const Plan& p, Id tile) {
 }
 void validate(const Image& a, const Tile& t, Id n) {
   const auto k = a.channels.size();
+  if (a.stellar) {
+    require(n == 1024 && k == 3 && t.integrated_xyz.size() == 3 * n &&
+            t.support.size() == n && t.causes.empty() && t.omega.empty() &&
+            t.unknown.empty() && t.assessment.empty() && t.means.empty());
+    for (double x : t.integrated_xyz)
+      require(std::isfinite(x) && x >= 0);
+    for (auto mask : t.support)
+      require((mask & ~159u) == 0);
+    return;
+  }
+  require(t.integrated_xyz.empty() && t.support.empty());
   const bool diffuse = !a.legacy.empty();
   require(
       n > 0 && n <= 1024 && (diffuse ? k > 0 && k <= 11 : k == 1 || k == 3) &&

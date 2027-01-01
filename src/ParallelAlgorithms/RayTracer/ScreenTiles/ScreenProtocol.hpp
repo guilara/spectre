@@ -24,7 +24,13 @@ struct Pixel;
 struct Score;
 }  // namespace ray_tracing::screen::diffuse
 
+#ifdef SPECTRE_SCREEN_STELLAR
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/StellarFrame.hpp"
+#endif
 namespace screen_tiles {
+namespace stars {
+struct Run;
+}
 using Ids = std::vector<size_t>;
 enum class StencilPolicy { Retain, Regenerate };
 struct Config {
@@ -35,6 +41,9 @@ struct Config {
   Snapshot snapshot{};
   // Reverse order, removed before sending any tile messages.
   std::vector<Snapshot> upcoming{};
+#ifdef SPECTRE_SCREEN_STELLAR
+  std::optional<stars::Request> stellar_request{};
+#endif
   ray_tracing::screen::diffuse::Partition layout() const;
   size_t keys() const {
     return snapshot.frame ? snapshot.frame->keys() : 8 * width * height;
@@ -156,6 +165,9 @@ struct TileState {
 };
 /// Stage barrier and one active destination per actual PE.
 struct Controller {
+#ifdef SPECTRE_SCREEN_STELLAR
+  std::shared_ptr<stars::Run> stellar_run{};
+#endif
   std::vector<Snapshot> pending{};
   bool published = false;
   bool advance_frame(Config& c, size_t previous);

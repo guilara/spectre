@@ -73,6 +73,14 @@ std::shared_ptr<const char> mapping(const fs::path& path, size_t size) {
   return {static_cast<char*>(addr), [size](char* p) { ::munmap(p, size); }};
 }
 
+std::shared_ptr<const char> resident_copy(const fs::path& path, size_t size) {
+  auto source = mapping(path, size);
+  auto data =
+      std::shared_ptr<char>(new char[size], std::default_delete<char[]>());
+  if (size)
+    std::memcpy(data.get(), source.get(), size);
+  return data;
+}
 }  // namespace detail
 namespace {
 using detail::mapping;
@@ -260,10 +268,12 @@ struct Verifier {
 
 std::shared_ptr<const char> verify(const fs::path& file,
                                    const Projection& projected,
-                                   const std::string& pin) {
+                                   const std::string& pin,
+                                   bool resident = false) {
   const auto n = static_cast<uint32_t>(projected.xyz.size());
   const auto size = header + 4 * n + stride * nodes(n);
-  auto bytes = mapping(file, size);
+  auto bytes =
+      resident ? detail::resident_copy(file, size) : mapping(file, size);
   require(digest(bytes.get(), size) == pin, "KD checksum");
   require(std::string_view(bytes.get(), header) == projected.prefix,
           "KD source or version");
@@ -319,9 +329,9 @@ std::string KdTree::build(const fs::path& directory, const KdSource& source) {
 }
 
 KdTree::KdTree(const fs::path& directory, KdSource source,
-               const std::string& pin)
+               const std::string& pin, bool resident)
     : source_(std::move(source)),
-      bytes_(verify(directory / "tree", project(source_), pin)) {}
+      bytes_(verify(directory / "tree", project(source_), pin, resident)) {}
 
 KdStats KdTree::candidates(Cone cone,
                            const std::function<bool(size_t)>& emit) const {

@@ -97,3 +97,12 @@ if (TARGET StarCatalog)
   set_tests_properties(Unit.IO.StarCatalog.Index
     PROPERTIES LABELS "unit;io" TIMEOUT 30)
 endif()
+
+if(TARGET StarCatalog)
+  find_package(Threads REQUIRED)
+  add_executable(TestStarResident EXCLUDE_FROM_ALL Test_Resident.cpp)
+  target_link_libraries(TestStarResident PRIVATE StarCatalog Threads::Threads)
+  add_test(NAME Unit.IO.StarCatalog.Resident COMMAND TestStarResident)
+  set_tests_properties(Unit.IO.StarCatalog.Resident PROPERTIES LABELS "unit;io")
+  add_dependencies(unit-tests TestStarResident)
+endif()

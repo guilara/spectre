@@ -57,7 +57,8 @@ enum class ProductAccess {
   Mapped,
   UnknownCapacity,
   MapLimit,
-  ByteLimit
+  ByteLimit,
+  Resident
 };
 
 struct ProductStorage {
@@ -90,6 +91,12 @@ class Lookup {
                   const std::optional<MaskProduct>& mask = std::nullopt);
 
   ProductStorage storage() const;
+  static Lookup resident(const PinnedDirectory& base,
+                         const PinnedDirectory& index, const FitProduct& fits,
+                         size_t expected);
+  Star at(size_t ordinal) const;
+  size_t size() const;
+  size_t candidates(Cone cone, const std::function<bool(size_t)>& emit) const;
 
   /// Includes excluded stars and unresolved rims. Copy to retain a star.
   /// False cancels. Exceptions propagate. Concurrent visits are independent.
@@ -104,6 +111,7 @@ class Lookup {
     size_t bytes = 0;
     std::shared_ptr<const char> (*mapper)(const std::filesystem::path&,
                                           size_t) = nullptr;
+    size_t expected = 0;
   };
   Lookup(const PinnedDirectory& base,
          const std::optional<PinnedDirectory>& index,

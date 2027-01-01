@@ -23,6 +23,9 @@
 #include "Utilities/Gsl.hpp"
 #include "Utilities/TMPL.hpp"
 
+#ifdef SPECTRE_SCREEN_STELLAR
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/StellarRun.hpp"
+#endif
 namespace screen_tiles {
 template <class M>
 struct ScreenTile;
@@ -63,6 +66,13 @@ struct Deliver {
     Message out{};
     db::mutate<Tags::Local<TileState>>(
         [&](auto state) {
+#ifdef SPECTRE_SCREEN_STELLAR
+          if (c.stellar_request) {
+            out = stars::execute(*state, c, static_cast<size_t>(id),
+                                 cache.my_proc(), std::move(msg));
+            return;
+          }
+#endif
           const bool correcting =
               msg.kind == Kind::Correct ||
               (c.snapshot.rebuild_light() &&
@@ -105,6 +115,18 @@ struct Collect {
     auto c = db::get<typename M::settings_tag>(box);
     db::mutate<Tags::Local<Controller>>(
         [&](auto state) {
+#ifdef SPECTRE_SCREEN_STELLAR
+          if (c.stellar_request) {
+            try {
+              if (auto command = stars::collect(*state, c, msg))
+                send(cache, std::move(*command));
+            } catch (...) {
+              state->stellar_run.reset();
+              throw;
+            }
+            return;
+          }
+#endif
           if (c.snapshot.image && msg.generation < c.generation) {
             return;
           }
@@ -138,6 +160,14 @@ struct Start {
           if (state->generation || !state->owners.empty()) {
             throw std::logic_error("Duplicate screen initialization");
           }
+#ifdef SPECTRE_SCREEN_STELLAR
+          if (c.stellar_request) {
+            if (auto command = stars::start(*state, c, cache.number_of_procs(),
+                                            cache.number_of_nodes(), count))
+              send(cache, std::move(*command));
+            return;
+          }
+#endif
           c.check_binding();
           const auto& excluded = cache.get_resource_info().procs_to_ignore();
           const Ids reserved(excluded.begin(), excluded.end());

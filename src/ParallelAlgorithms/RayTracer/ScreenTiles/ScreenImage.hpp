@@ -34,6 +34,12 @@ struct Channel {
 };
 /// References resolve immutable scientific definitions, including the
 /// observer tetrad, raster axes, filter and arithmetic conventions.
+struct StellarMetadata {
+  std::string manifest, payload, orientation, reconstruction, psf, storage;
+  Id x{}, y{}, native_width{}, native_height{}, images{}, spill{};
+  std::array<Id, 8> rejected{};
+  std::string tree_format{}, catalog_storage{}, descriptor{};
+};
 struct Image {
   std::string run, camera, sequence, exposure, pass, config, observer,
       projection, model, selection, length_unit;
@@ -47,6 +53,7 @@ struct Image {
   // LSB first, visible keys then exterior. Empty for none or unavailable.
   Id visible_keys{}, exterior_keys{};
   std::vector<uint8_t> choices;
+  std::optional<StellarMetadata> stellar{};
 };
 struct Plan {
   Image image;
@@ -60,6 +67,9 @@ struct Rectangle {
 struct Tile {
   std::vector<double> omega, unknown, means, assessment;
   std::vector<uint16_t> causes;
+  // Image 3.0. Integrated over each pixel, independent of diffuse means.
+  std::vector<double> integrated_xyz{};
+  std::vector<uint16_t> support{};
 };
 struct Receipt {
   Id node{}, tiles{}, pixels{}, checksum{};

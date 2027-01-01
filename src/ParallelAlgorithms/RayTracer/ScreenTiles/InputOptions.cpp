@@ -1000,6 +1000,36 @@ Config resolve(const Parser<Fields>& parser, bool diagnostic, bool bytes,
 namespace screen_tiles::OptionTags {
 Config parse_input(const Options::Option& option, bool report) {
   try {
+#ifdef SPECTRE_SCREEN_STELLAR
+    const auto& root = option.node();
+    if (root.IsMap() && root["Rendering"].IsDefined() &&
+        root["Rendering"].IsMap() &&
+        root["Rendering"]["PredictedLightStorage"].IsDefined() &&
+        root["Rendering"]["Backgrounds"].IsDefined()) {
+      const auto entries = root["Rendering"]["Backgrounds"];
+      if (entries.IsSequence() && entries.size() == 1 && entries[0].IsMap() &&
+          entries[0]["StarCatalog"].IsDefined()) {
+        Config result{};
+        result.stellar_request = stars::parse(root);
+        result.policy = StencilPolicy::Regenerate;
+        result.seed = 113;
+        result.chunk = 512;
+        result.generation = 1;
+        result.side = 32;
+        result.capacity = result.stellar_request->budget;
+        result.frames = 1;
+        result.width = 3840;
+        result.height = 2160;
+        if (report)
+          std::puts(!result.stellar_request->inventory.empty()
+                        ? "Gaia D1 resident KD lookup validation only."
+                        : "Experimental Camera A. Resident stellar catalogue. "
+                          "2304 centers, 975 corrections. No "
+                          "checkpoint or deadline.");
+        return result;
+      }
+    }
+#endif
     Options::Parser<input::Fields> p(
         "ScreenTiles physical observation or explicit synthetic diagnostic.");
     p.parse(Options::Option{input::defaults(option), option.context()});

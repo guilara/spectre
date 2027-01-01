@@ -118,3 +118,25 @@ endif()
 add_spectre_executable(ScreenOwnerCheck EXCLUDE_FROM_ALL ScreenOwnerCheck.cpp)
 target_link_libraries(ScreenOwnerCheck PRIVATE
   ScreenTileDiagnostics Options Parallel HDF5::HDF5)
+
+if(TARGET StellarSynthetic)
+  add_executable(TestStellarFrame EXCLUDE_FROM_ALL Test_StellarFrame.cpp)
+  target_link_libraries(TestStellarFrame PRIVATE StellarFrame
+    RayTracerCore yaml-cpp::yaml-cpp)
+  add_test(NAME Unit.ParallelAlgorithms.RayTracer.StellarFrame
+    COMMAND TestStellarFrame
+    ${CMAKE_SOURCE_DIR}/tests/InputFiles/RayTracing/ScreenStars.yaml)
+  set_tests_properties(Unit.ParallelAlgorithms.RayTracer.StellarFrame
+    PROPERTIES LABELS "unit;parallelalgorithms" TIMEOUT 30)
+  add_dependencies(unit-tests TestStellarFrame)
+endif()
+
+if(TARGET StellarSynthetic)
+  add_executable(TestStellarReplay EXCLUDE_FROM_ALL Test_StellarReplay.cpp)
+  target_link_libraries(TestStellarReplay PRIVATE StellarFrame)
+endif()
+
+if(TARGET StellarFrame)
+  add_executable(TestStellarCatalog EXCLUDE_FROM_ALL Test_StellarCatalog.cpp)
+  target_link_libraries(TestStellarCatalog PRIVATE StellarFrame)
+endif()

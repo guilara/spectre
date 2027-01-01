@@ -18,6 +18,7 @@ std::string canonical(const boost::json::value& value);
 std::string hash(std::string_view data);
 std::string read_file(const std::filesystem::path& path);
 boost::json::object metadata(const std::string& bytes);
+std::shared_ptr<const char> resident_copy(const std::filesystem::path&, size_t);
 std::shared_ptr<const char> mapping(const std::filesystem::path& path,
                                     size_t size);
 

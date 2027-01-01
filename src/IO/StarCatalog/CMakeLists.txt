@@ -45,6 +45,8 @@ if (Boost_VERSION VERSION_GREATER_EQUAL 1.90)
     ReadObservations.cpp
     ReadObservations.hpp
     Response.cpp
+    Resident.cpp
+    Resident.hpp
     Response.hpp
     SphericalGeometry.cpp
     SphericalGeometry.hpp

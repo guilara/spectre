@@ -46,7 +46,7 @@ class KdTree {
   static std::string build(const std::filesystem::path& directory,
                            const KdSource& source);
   KdTree(const std::filesystem::path& directory, KdSource source,
-         const std::string& index_sha256);
+         const std::string& index_sha256, bool resident = false);
   /// Deterministic left-first traversal, distinct from Catalog ID order.
   /// Return false to cancel. Exceptions propagate. No retained callback.
   KdStats visit(Cone cone,

@@ -218,6 +218,36 @@ class TestRenderImage(unittest.TestCase):
         self.output.unlink()
         return data
 
+    def test_stellar_pixels(self):
+        from spectre.Visualization.RenderImage import _pixels
+
+        # A clear black pixel and a flagged white pixel distinguish
+        # independent support from a brightness test.
+        data = {
+            "Support": np.array([0, 4]),
+            "IntegratedXYZ": np.array([0, 0, 0, 0.95047, 1, 1.08883]),
+        }
+        for channel in ("stars", "support"):
+            pixels, count = _pixels(
+                data,
+                0,
+                2,
+                channel,
+                channel == "stars",
+                0,
+                "linear",
+                {"stars": [0, 1, 2]},
+                3,
+            )
+            self.assertEqual(count, 1)
+            expected = (
+                [[0, 0, 0, 255], [255, 255, 255, 0]]
+                if channel == "stars"
+                else [[255], [0]]
+            )
+            np.testing.assert_array_equal(pixels, expected)
+        self.reject(self.path, "--channel", "support")
+
     def test_grouped(self):
         exe = Path(spectre.__file__).resolve().parents[2] / "TestScreenImage"
         for mask in range(1, 32):

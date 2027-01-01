@@ -253,6 +253,17 @@ void Config::pup(PUP::er& p) {
   p | direct.denominator;
   p | snapshot;
   p | upcoming;
+#ifdef SPECTRE_SCREEN_STELLAR
+  bool has_stars = stellar_request.has_value();
+  p | has_stars;
+  if (has_stars) {
+    if (p.isUnpacking())
+      stellar_request.emplace();
+    stellar_request->pup(p);
+  } else {
+    stellar_request.reset();
+  }
+#endif
   if (p.isUnpacking()) {
     check_binding();
     for (const auto& s : upcoming) {
@@ -383,6 +394,9 @@ bool Controller::advance_frame(Config& c, size_t previous) {
   return true;
 }
 void Controller::pup(PUP::er& p) {
+#ifdef SPECTRE_SCREEN_STELLAR
+  check(!stellar_run || p.isSizing(), "No migration during stellar run");
+#endif
   check((!ranking && !selection && !selected_target && !output &&
          choices.empty() && !published && (pending.empty() || !generation)) ||
         p.isSizing());
@@ -457,6 +471,16 @@ size_t Config::validate(size_t workers, bool distributed, size_t reserved,
   return storage.admit(capacity);
 }
 Ids Config::placement(size_t workers, const Ids& excluded) const {
+#ifdef SPECTRE_SCREEN_STELLAR
+  if (stellar_request) {
+    stars::admit(capacity, workers, 1);
+    check(excluded.empty(), "Stellar rendering requires all local PEs");
+    Ids owners(6);
+    for (size_t i = 0; i < owners.size(); ++i)
+      owners[i] = i % workers;
+    return owners;
+  }
+#endif
   validate(workers, mode >= 4, excluded.size());
   if (direct.kind != DirectBudget::Kind::Legacy) {
     const auto request = FramePlan::read(*this);

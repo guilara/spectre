@@ -2693,3 +2693,77 @@ startup. Concatenate visible and exterior bits before rounding up to
 bytes. Keep unused high bits zero. Exterior addresses include reserved
 sites independently of eligibility. An explicit mask records decisions,
 without implying that the chosen filter or physical solver ran.
+
+### Experimental Camera A stellar still
+
+Build with Boost 1.90 or newer. Use the complete
+`tests/InputFiles/RayTracing/ScreenStars.yaml` deck. Replace its absolute
+path and supply the two external SHA-256 pins for the same v2.1 release.
+Keep the explicit `TreeFormat` and `Storage` in each `StarCatalog`.
+`Buffered` is unsupported here. Changing `Rendering.PredictedLightStorage`
+between `Retain` and `Regenerate` changes when the controller evaluates
+predictions. This is independent of `Parallelization.StencilPolicy`.
+
+Use Resident storage for all three entries.
+
+* For sky/manifest.json use InMemoryKDTree with ManifestSHA256 and
+  PayloadSHA256.
+* For indexed-sky/SyntheticSky.yaml use PersistentKDTree with both
+  source pins and DescriptorSHA256.
+* For GaiaD1/LMC.yaml or GaiaD1/AllSky.yaml use PersistentKDTree with
+  InventorySHA256 from the external release receipt.
+
+For a prepared synthetic sky, run the native build target from any
+working directory with absolute paths and independently obtained pins.
+
+```sh
+"$build/bin/StarSyntheticIndex" build "$root/sky/manifest.json" \
+  "$root/indexed-sky" "$manifest_sha" "$payload_sha" > receipt
+pin=$(awk '/^DescriptorSHA256 /{print $2}' receipt)
+"$build/bin/StarSyntheticIndex" verify "$root/indexed-sky/SyntheticSky.yaml" \
+  "$pin" "$manifest_sha" "$payload_sha"
+```
+
+Keep the receipt separately. Change File to the absolute descriptor
+path, set TreeFormat to PersistentKDTree and add DescriptorSHA256
+from that receipt. The source directory stays sealed. Move both sibling
+directories together without symlinks. A fresh build needs a new output
+directory on a filesystem supporting hard links. After interruption
+choose a fresh name. Verification never repairs a product.
+
+SKD1INS1 binds the v2.1 inertial rotation and binary64 projection.
+After the eight magic bytes come little-endian uint32 row and leaf
+counts, two 64-byte ASCII source digests, then one little-endian uint32
+source ordinal per position. The pinned canonical descriptor authenticates
+the entire file. Each range longer than 16 splits around its middle
+element, cycling x, y, z. The reader checks coverage, applies permutation
+cycles and verifies ancestor bounds against locally decoded vectors.
+Pruning includes the allowed 1e-13 split tolerance. Camera A rotates
+only queried vectors. Other releases and coordinate versions fail closed.
+
+The one-process controller admits one or two workers, opens the verified
+catalogue before granting work, and owns it until publication. The
+experimental still has no migration, checkpoint, deadline or restart
+support. Use 1664 MiB of managed renderer memory and allow independent
+headroom for runtime, libraries and OS. The controller joins 2304 centers
+and 975 corrections using native keys. The 32 by 32 crop retains the
+3840 by 2160 perspective. All incident cells contribute in one pass.
+Image 3.1 carries integrated relative XYZ and local support separately.
+Use `spectre render-image frame.h5 --channel stars --strict --output stars.png`
+or select `support`. A clear crop may still miss folds and windings.
+Synthetic colour is approximate, with extinction already applied and
+frequency ratio fixed to unity.
+
+For D1 only, set Task to Validate. Keep the same outer deck and replace
+the entire StarCatalog mapping with File, TreeFormat, Storage and
+InventorySHA256. Set RendererMemoryLimitMiB to 6144. The native
+`TestStellarCatalog --check DECK` checks options and the pinned descriptor
+and checksum list. `--open` also streams the inventory and materializes the
+native KD, observations, D1 records and a single response asset. AllSky
+owns one Original and one Exterior handle. Queries are ICRS degrees with
+separate unresolved membership. No Gaia photometry or rendering is enabled.
+
+Retain MIT, synthetic model and colour data notices. Gaia use requires
+the applicable ESA/Gaia/DPAC acknowledgments and upstream model and
+passband terms. Follow LICENSE.txt and docs/PublicationPolicy.md and
+cite SpECTRE for publications using this work.

@@ -63,6 +63,16 @@ if(TARGET OpenSSL::Crypto)
     SPECTRE_SCREEN_CHECKPOINT)
 endif()
 
+if(TARGET StellarSynthetic)
+  spectre_target_sources(ScreenTileProtocol PRIVATE StellarRun.cpp)
+  spectre_target_headers(ScreenTileProtocol INCLUDE_DIRECTORY ${CMAKE_SOURCE_DIR}/src
+    HEADERS StellarFrame.hpp StellarRun.hpp)
+  target_compile_definitions(ScreenTileProtocol PUBLIC SPECTRE_SCREEN_STELLAR)
+  target_link_libraries(ScreenTileProtocol PUBLIC StellarFrame)
+  set_property(SOURCE StellarRun.cpp APPEND PROPERTY COMPILE_OPTIONS
+    -fno-reciprocal-math -ffp-contract=off)
+endif()
+
 add_subdirectory(Actions)
 add_subdirectory(Diagnostics)
 
@@ -102,3 +112,9 @@ target_include_directories(ScreenWriterService PUBLIC
 target_link_libraries(ScreenWriterService PUBLIC
   ScreenWriterProtocol Charmxx::charmxx)
 target_link_libraries(ScreenTileProtocol PUBLIC ScreenWriterService)
+
+if(TARGET StellarSynthetic)
+  add_library(StellarFrame STATIC StellarFrame.cpp StellarFrame.hpp)
+  target_link_libraries(StellarFrame PUBLIC ScreenImage StellarSynthetic StarCatalog
+    yaml-cpp::yaml-cpp)
+endif()

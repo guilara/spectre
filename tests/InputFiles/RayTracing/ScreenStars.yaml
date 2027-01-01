@@ -1,0 +1,73 @@
+# Distributed under the MIT License.
+# See LICENSE.txt for details.
+Executable: ScreenTiles
+Testing:
+  Check: parse
+---
+ScreenTiles:
+  Task: Render
+  Rendering:
+    PredictedLightStorage: Retain
+    Backgrounds:
+      - StarCatalog:
+          File: /absolute/path/to/sky/manifest.json
+          TreeFormat: InMemoryKDTree
+          Storage: Resident
+          Preset: v2.1
+          Seed: 728435921
+          ManifestSHA256:
+            5085757f1991a532947cf5e3e85f09ebc6b78a41757c032c44b16b149681e38b
+          PayloadSHA256:
+            cc3551d6541dc9816ba12b10620a4c7fa1286ea862c85fe87f6584993d8f5dad
+          Orientation: SyntheticInertialCameraA
+          FrequencyRatio: 1
+          Reconstruction: ProjectedTriangles
+          MaxEdgeRadians: 0.045
+          IncompleteSupport: Flag
+          PSF: {GaussianFwhm: 1.5, Radius: 4, Center: Floor, Renormalize: false}
+          NativeWindow: [3734, 2054, 3766, 2086]
+          ContextPixels: 8
+  Background:
+    KerrSchild: {Mass: 1, SpinZ: 0}
+  Camera:
+    Resolution: [3840, 2160]
+    Projection:
+      Perspective: {HorizontalDegrees: 60, Boundary: Margin}
+    Observer:
+      Frame: 0
+      Epoch: 0
+      Position: [30, 0, 0]
+      FourVelocity: [1.0350983390135313, 0, 0, 0]
+      Forward:
+        [-0.06873217490352687, -0.9622504486493763, 0.0890870806374748, 0]
+      Top: [0, 0, 0, 1]
+      Right: [0.0061475926130276455, 0.08606629658238704, 0.9960238411119947, 0]
+  Refinement:
+    SharedSamples: {Fraction: [1, 10]}
+  Integration:
+    SourceRadius: 100
+    Lookback: 220
+    EnergyLimit: 5
+    EscapeRadius: None
+    Numerics: Standard
+  Output:
+    Logging: Quiet
+    Directory: images
+    Run: experimental
+    Camera: CameraA
+    Sequence: still
+  Parallelization:
+    TileSide: 32
+    WriterSlots: 1
+    StencilPolicy: Regenerate
+    Placement: Cyclic
+    MaxRecordsPerMessage: 512
+    MaxTrajectoriesPerAction: 16
+    Seed: 113
+    Generation: 1
+    Attempt: 1
+    PlanningWorkers: Auto
+    RendererMemoryLimitMiB: 1664
+ResourceInfo:
+  AvoidGlobalProc0: false
+  Singletons: Auto

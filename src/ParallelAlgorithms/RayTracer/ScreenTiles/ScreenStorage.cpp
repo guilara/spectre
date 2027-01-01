@@ -177,7 +177,9 @@ void descriptors(Fields& f, Image& a, hid_t text) {
       c.unit = decode(row[5]);
     }
     std::string_view source{}, component = c.name;
-    if (!a.legacy.empty()) {
+    if (a.stellar)
+      source = "StarCatalog";
+    else if (!a.legacy.empty()) {
       constexpr std::array rgb{"Red", "Green", "Blue"};
       for (const auto& bg : backgrounds) {
         for (size_t k = 0; k < bg.width(); ++k) {
@@ -232,14 +234,17 @@ Id identity(Plan& p, File* file) {
   if (file && f.grouped)
     hierarchy(*file);
   f.group("Provenance");
-  Id major = f.grouped ? 2 : 1;
+  Id major = f.grouped ? (a.stellar ? 3 : 2) : 1;
   f.number("ImageMajor", major);
-  Id minor = 0;
+  Id minor = a.stellar && !a.stellar->tree_format.empty() ? 1 : 0;
   f.number("ImageMinor", minor);
-  if (f.grouped ? (major != 2 || minor != 0) : (major != 1 || minor > 1))
+  if (f.grouped ? ((major != 2 && major != 3) || minor > (major == 3 ? 1U : 0U))
+                : (major != 1 || minor > 1))
     throw std::runtime_error("Unsupported screen image version " +
                              std::to_string(major) + "." +
                              std::to_string(minor));
+  if (reading && major == 3)
+    a.stellar.emplace();
   f.group("Image");
   f.number("Width", a.width);
   f.number("Height", a.height);
@@ -288,10 +293,37 @@ Id identity(Plan& p, File* file) {
   label("ClockOrigin", a.clock_origin);
   f.group("Provenance");
   label("Legacy", a.legacy);
-  std::string unit = "sr";
+  if (a.stellar) {
+    auto& m = *a.stellar;
+    label("ManifestSHA256", m.manifest);
+    label("PayloadSHA256", m.payload);
+    label("Orientation", m.orientation);
+    label("Reconstruction", m.reconstruction);
+    label("PSF", m.psf);
+    label("PredictedLightStorage", m.storage);
+    if (minor == 1) {
+      label("TreeFormat", m.tree_format);
+      label("Storage", m.catalog_storage);
+      if (m.tree_format == "PersistentKDTree")
+        label("DescriptorSHA256", m.descriptor);
+      check((m.tree_format == "InMemoryKDTree" ||
+             m.tree_format == "PersistentKDTree") &&
+            m.catalog_storage == "Resident");
+    }
+    match(f, "ExperimentalIncomplete", 1);
+    f.number("OriginX", m.x);
+    f.number("OriginY", m.y);
+    f.number("NativeWidth", m.native_width);
+    f.number("NativeHeight", m.native_height);
+    f.number("Images", m.images);
+    f.number("Spill", m.spill);
+    for (size_t i = 0; i < 8; ++i)
+      f.number(("Rejected" + std::to_string(1u << i)).c_str(), m.rejected[i]);
+  }
+  std::string unit = a.stellar ? "none" : "sr";
   f.group("Physics");
   label("OmegaUnit", unit);
-  check(unit == "sr");
+  check(unit == (a.stellar ? "none" : "sr"));
   Id channels = a.channels.size();
   f.group("Channels");
   f.number(f.grouped ? "Count" : "Channels", channels);
@@ -370,7 +402,18 @@ Id manifest(File& file, Plan& p, std::vector<Receipt>& receipts) {
                                         !p.image.choices.empty()));
   if (f.grouped) {
     const std::array<int, 7> attributes{
-        6, 3, 6 + int(p.image.proper_time.has_value()), 3, 1, 4, 7};
+        6,
+        3,
+        6 + int(p.image.proper_time.has_value()),
+        3,
+        1,
+        4,
+        p.image.stellar
+            ? (p.image.stellar->tree_format.empty()
+                   ? 28
+                   : (p.image.stellar->tree_format == "PersistentKDTree" ? 31
+                                                                         : 30))
+            : 7};
     const std::array<hsize_t, 7> links{0, 0, 0, !p.image.choices.empty(),
                                        1, 2, 0};
     for (size_t i = 0; i < groups.size(); ++i) {
@@ -432,6 +475,12 @@ void columns(File& file, const Plan& p, const Row& row, Id total, const Tile& t,
              file.writing &&
                  H5Lexists(file.handle.get(), name, h5::h5p_default()) == 0);
   };
+  if (p.image.stellar) {
+    field("IntegratedXYZ", H5T_IEEE_F64LE, 3, t.integrated_xyz,
+          &Tile::integrated_xyz);
+    field("Support", H5T_STD_U16LE, 1, t.support, &Tile::support);
+    return;
+  }
   field("Omega", H5T_IEEE_F64LE, 1, t.omega, &Tile::omega);
   field("Unknown", H5T_IEEE_F64LE, 1, t.unknown, &Tile::unknown);
   field("Causes", H5T_STD_U16LE, 1, t.causes, &Tile::causes);
@@ -446,6 +495,11 @@ Id checksum(const Tile& t) {
   const auto add = [&](const auto& v) {
     h.append(v.data(), v.size() * sizeof(v[0]));
   };
+  if (!t.support.empty()) {
+    add(t.integrated_xyz);
+    add(t.support);
+    return h.value;
+  }
   add(t.omega);
   add(t.unknown);
   add(t.causes);

@@ -165,7 +165,8 @@ Receipt scan(const std::filesystem::path& root, Plan& p, Id node,
   const auto result = seal(file, p, node, actual, digest);
   H5G_info_t info{};
   check(H5Gget_info(file.handle.get(), &info) >= 0 &&
-        info.nlinks == (p.image.legacy.empty() ? 7U : 8U));
+        info.nlinks ==
+            (p.image.stellar ? 5U : (p.image.legacy.empty() ? 7U : 8U)));
   for (size_t i = 0; i < actual.rows.size(); ++i) {
     const auto& row = actual.rows[i];
     auto& want = expected.rows[i];
