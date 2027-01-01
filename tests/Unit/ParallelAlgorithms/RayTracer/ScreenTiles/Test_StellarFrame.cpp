@@ -35,7 +35,20 @@ int main(int argc, char** argv) {
   const auto deck = YAML::LoadAllFromFile(argv[1]).at(1)["ScreenTiles"];
   auto request = stars::parse(deck);
   check(request.storage == "Retain" && !request.validate);
-  for (auto key : {"TreeFormat", "Storage"}) {
+  auto experiment = YAML::Clone(deck);
+  auto sky = experiment["Rendering"]["Backgrounds"][0]["StarCatalog"];
+  for (auto name :
+       {"ProjectedTriangles", "triangulated", "EllipticalBeam", "HybridBeam"}) {
+    sky["Reconstruction"] = name;
+    rejects([&] { stars::parse(experiment); });
+  }
+  sky["PSF"] = YAML::Load(
+      "{GaussianSigma: 0.6, Radius: 2, Boundary: Closed, Normalization: "
+      "UnitPhaseMean}");
+  check(stars::parse(experiment).hybrid);
+  sky["PSF"].remove("Normalization");
+  rejects([&] { stars::parse(experiment); });
+  for (auto key : {"TreeFormat", "Storage", "Reconstruction", "PSF"}) {
     auto bad = YAML::Clone(deck);
     bad["Rendering"]["Backgrounds"][0]["StarCatalog"].remove(key);
     rejects([&] { stars::parse(bad); });

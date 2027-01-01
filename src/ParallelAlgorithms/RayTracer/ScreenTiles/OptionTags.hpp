@@ -39,7 +39,9 @@ struct ScreenTiles {
       "Output.Logging (legacy Logging) defaults to Quiet. Use Comparison "
       "for detailed traces. StarCatalog requires File, TreeFormat "
       "(InMemoryKDTree or PersistentKDTree), Storage (Resident) and "
-      "external pins. See ScreenStars.yaml. Gaia D1 is Validate only."};
+      "external pins. Synthetic Reconstruction requires Triangulated or "
+      "HybridBeam and the matching PSF. See ScreenStars.yaml. Gaia D1 is "
+      "Validate only."};
 };
 struct Width {
   using type = size_t;

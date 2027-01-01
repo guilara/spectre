@@ -1011,7 +1011,7 @@ Config parse_input(const Options::Option& option, bool report) {
           entries[0]["StarCatalog"].IsDefined()) {
         Config result{};
         result.stellar_request = stars::parse(root);
-        result.policy = StencilPolicy::Regenerate;
+        result.policy = screen_tiles::StencilPolicy::Regenerate;
         result.seed = 113;
         result.chunk = 512;
         result.generation = 1;

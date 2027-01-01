@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 namespace {
@@ -142,6 +143,189 @@ void rejected_support() {
   check(overlap[9 * 17 + 13] == (capture | missing) and overlap.front() == 0);
 }
 
+Primary identity(double x, double y, double focal) {
+  auto n = normalize({x, focal, -y});
+  auto a = normalize({focal, -x, 0});
+  Vector b{-n[2] * a[1], n[2] * a[0], n[0] * a[1] - n[1] * a[0]};
+  return {{State::valid, n}, n, {a, b}, {a, b}};
+}
+void hybrid() {
+  double low = 2, high = 0, sum = 0;
+  for (int i = 0; i < 512; ++i)
+    for (int j = 0; j < 512; ++j) {
+      double f = 0;
+      for (int x = -2; x <= 2; ++x)
+        for (int y = -2; y <= 2; ++y)
+          f += beam_weight(x - i / 512., y - j / 512.);
+      low = std::min(low, f);
+      high = std::max(high, f);
+      sum += f;
+      if (i % 256 == 0 && j % 256 == 0)
+        std::cout << i << " " << j << " " << f << "\n";
+    }
+  double mean = sum / (512 * 512);
+  std::cout.precision(15);
+  std::cout << "phase " << low << " " << high << " " << mean << " "
+            << (high - low) / mean << "\n";
+  check(std::abs(mean - 1) < .001 && high - low <= .02 * mean);
+  check(beam_weight(2, 0) > 0 && beam_weight(2 - 1.e-10, 0) > 0 &&
+        beam_weight(2 + 1.e-10, 0) == 0);
+  Settings s{17, 17, 100, {0, 0, 17, 17}, {-4, -4, 21, 21}};
+  auto b = identity(0, 0, 100);
+  auto n = normalize({.004, 1, -.003});
+  for (auto m : {std::array<double, 4>{1, 0, 0, 1},
+                 {2, 0, 0, 3},
+                 {1, .5, 0, 1},
+                 {0, -1, 1, 0},
+                 {-1, 0, 0, 1}}) {
+    auto [a, c, d, e] = m;
+    b.columns = {Vector{a, 0, -d}, Vector{c, 0, -e}};
+    auto r = inverse(s, 8, 8, b, n);
+    double det = a * e - c * d;
+    check(r.failure == Failure::none && r.parity == (det > 0 ? 1 : -1) &&
+          std::abs(r.mu - 1 / std::abs(det)) < 1.e-12 &&
+          std::abs(r.dx - (.4 * e - .3 * c) / det) < 1.e-12 &&
+          std::abs(r.dy - (.3 * a - .4 * d) / det) < 1.e-12);
+    if (det == 6)
+      check(beam_weight(r.dx, r.dy) > beam_weight(.4, .3));
+  }
+  b.columns[1] = {1, 0, 1.e-12};
+  check(inverse(s, 8, 8, b, n).failure == Failure::condition);
+  b = identity(6, 7, 100);
+  check(inverse(s, 14, 15, b, {0, -1, 0}).failure == Failure::chart);
+  for (int k : {0, 1}) {
+    auto at = [&](double h) {
+      return inverse(s, 14, 15, b,
+                     identity(6 + (k ? 0 : h), 7 + (k ? h : 0), 100).launch);
+    };
+    auto p = at(.001), m = at(-.001);
+    check(std::abs(p.mu - 1) < 1.e-12 &&
+          std::abs((p.dx - m.dx) / .002 - (1 - k)) < 1.e-7 &&
+          std::abs((p.dy - m.dy) / .002 - k) < 1.e-7);
+  }
+  s.focal = 1.e6;  // Affine limit, perspective curvature below 1e-10 px.
+  // Symmetric vertices have equal lengths, so the triangle is exactly
+  // perspective. At the optical center its angular magnification is one.
+  std::vector<Site> sites;
+  for (double y : {8., 9.})
+    for (double x : {8., 9.})
+      sites.push_back(
+          {sites.size(), x, y, {State::valid, {x - 8.5, s.focal, 8.5 - y}}});
+  std::vector<Cell> cells{{1, {0, 1, 2}}, {2, {1, 3, 2}}};
+  Vector center{0, 1, 0};
+  auto query =
+      catalog({{key, center, {1, 1, 1}}, {key + 1, center, {1, 1, 1}}});
+  auto control = render(s, sites, cells, query);
+  auto primary = [&](Id id) {
+    return identity(double(id % 17) - 8, double(id / 17) - 8, s.focal);
+  };
+  s.hybrid = HybridBeam{primary};
+  auto whole = render(s, sites, cells, query);
+  check(whole.images == 2 && !whole.incomplete &&
+        std::abs(whole.pixels[144][0] - 2 * beam_weight(0, 0)) < 1.e-12);
+  for (int j = 0; j < 17; ++j)
+    for (int i = 0; i < 17; ++i) {
+      auto r = inverse(s, i, j, primary(j * 17 + i), center);
+      // Test-only matched filter on the receiving inverse.
+      double expected =
+          std::abs(i - 8) <= 4 && std::abs(j - 8) <= 4
+              ? 2 * r.mu * integral(-.5 - r.dx) * integral(-.5 - r.dy)
+              : 0;
+      check(std::abs(expected - control.pixels[17 * j + i][0]) < 1.e-9);
+    }
+  for (int order : {1, -1})
+    for (int k = 0; k < 4; ++k) {
+      int q = order == 1 ? k : 3 - k;
+      int l = (q % 2) * 8, t = (q / 2) * 8;
+      auto tile = s;
+      tile.tile = {l, t, l ? 17 : 8, t ? 17 : 8};
+      auto part = render(tile, sites, cells, query);
+      size_t z = 0;
+      for (int y = t; y < tile.tile.bottom; ++y)
+        for (int x = l; x < tile.tile.right; ++x, ++z)
+          check(whole.pixels[y * 17 + x] == part.pixels[z] &&
+                whole.mask[y * 17 + x] == part.mask[z]);
+    }
+  for (size_t i = 0; i < 3; ++i) {
+    auto v = sites[i];
+    v.id += 4;
+    sites.push_back(v);
+  }
+  cells.push_back({3, {4, 5, 6}});
+  auto conflict = render(s, sites, cells, query);
+  check(conflict.beam_counts[9] > 0 && conflict.pixels[144][0] == 0 &&
+        conflict.mask[144]);
+  // Two sheets with opposite parity. On the right the ray points back
+  // towards the same source at x = 14.5. The branch centers are disjoint.
+  for (size_t i = 4; i < 7; ++i) {
+    sites[i].x += 6;
+    sites[i].prediction.direction[0] *= -1;
+  }
+  s.hybrid->primary = [&](Id id) {
+    auto a = primary(id);
+    if (id % 17 > 11) {
+      a.sky.direction =
+          identity(14. - double(id % 17), double(id / 17) - 8, s.focal).launch;
+      a.columns =
+          identity(14. - double(id % 17), double(id / 17) - 8, s.focal).columns;
+      for (auto& z : a.columns[0])
+        z = -z;
+    }
+    return a;
+  };
+  auto two = render(s, sites, cells, query);
+  check(two.images == 4 && two.pixels[144][0] > 0 && two.pixels[150][0] > 0 &&
+        two.beam_counts[9] == 0);
+  for (size_t i = 4; i < 7; ++i) {
+    sites[i].x -= 6;
+    sites[i].prediction.direction[0] *= -1;
+  }
+  s.hybrid->primary = primary;
+  sites[4].correction = Answer{State::captured, {}};
+  auto overlap = render(s, sites, cells, query);
+  check(overlap.mask[144] == capture && overlap.pixels == whole.pixels);
+  s.hybrid->primary = [&](Id id) {
+    auto a = primary(id);
+    a.sky.state = State::unavailable;
+    return a;
+  };
+  check(render(s, sites, cells, query).beam_counts[1] > 0);
+  s.hybrid->primary = [&](Id id) {
+    auto a = primary(id);
+    std::swap(a.columns[0], a.columns[1]);
+    return a;
+  };
+  check(render(s, sites, cells, query).beam_counts[6] > 0);
+  s.hybrid->primary = [&](Id id) {
+    auto a = primary(id);
+    a.sky.state = State::captured;
+    return a;
+  };
+  check(render(s, sites, cells, query).beam_counts[2] > 0);
+  s.hybrid->primary = [&](Id id) {
+    auto a = primary(id);
+    a.columns[0][0] = std::numeric_limits<double>::quiet_NaN();
+    return a;
+  };
+  check(render(s, sites, cells, query).beam_counts[3] > 0);
+  s.hybrid->primary = [&](Id id) {
+    auto a = primary(id);
+    for (auto& z : a.columns[0])
+      z *= 2;
+    return a;
+  };
+  auto stretched = render(s, sites, cells, query);
+  check(stretched.beam_counts[7] > 0 &&
+        std::abs(stretched.pixels[144][0] - beam_weight(0, 0)) < 1.e-12);
+  // The exact vertex keeps the seed fixed while a purchased neighbor
+  // independently contradicts the center derivative.
+  s.hybrid->primary = primary;
+  sites[1].correction = sites[1].prediction;
+  sites[1].correction->direction[0] += .4;
+  auto vertex = catalog({{key, sites[0].prediction.direction, {1, 1, 1}}});
+  auto inconsistent = render(s, sites, {cells.front()}, vertex);
+  check(inconsistent.images == 1 && inconsistent.beam_counts[8] > 0);
+}
 void exercise() {
   Settings s{16, 16, 100, {0, 0, 16, 16}, {-4, -4, 20, 20}};
   std::vector<Site> p{{1, 8, 8, {State::valid, {0, 0, 2}}},
@@ -307,5 +491,6 @@ void exercise() {
 int main() {
   rejected_support();
   exercise();
+  hybrid();
   std::cout << "Stellar kernel checks passed\n";
 }

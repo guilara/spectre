@@ -42,6 +42,46 @@ struct Image {
 struct Box {
   int left, top, right, bottom;
 };
+struct Primary {
+  Answer sky;
+  Vector launch;
+  std::array<Vector, 2> axes, columns;
+};
+struct Discovery {
+  Source star;
+  Id cell;
+  double x, y;
+  int parity;
+};
+enum class Failure {
+  none,
+  absent,
+  captured,
+  frame,
+  condition,
+  chart,
+  parity,
+  residual,
+  witness,
+  conflict
+};
+struct Transfer {
+  double dx{}, dy{}, mu{};
+  int parity{};
+  Failure failure{};
+};
+struct Deposit {
+  Id pixel, source, cell;
+  Transfer transfer;
+  double weight, residual;
+  Vector xyz;
+  bool interior;
+};
+inline constexpr size_t pair_limit = 65536;
+struct HybridBeam {
+  std::function<Primary(Id)> primary;
+  std::function<void(const Deposit&)> observe{};
+};
 struct Settings {
   int width, height;
   double focal;
@@ -52,6 +92,8 @@ struct Settings {
   size_t max_sites = 1000000, max_cells = 2000000, max_pixels = 4194304,
          max_candidates = 100000;
   bool split_exterior = false;
+  std::optional<HybridBeam> hybrid{};
+  std::function<void(const Discovery&)> discover{};
 };
 enum Mask : unsigned {
   missing = 1,
@@ -69,10 +111,15 @@ struct Result {
   std::vector<Vector> interior{}, exterior{};
   std::vector<unsigned> mask{};
   std::array<size_t, 8> rejected{};
+  std::array<size_t, 10> beam_counts{};
+  bool hybrid = false;
   bool incomplete = false;
   size_t images = 0;
   Vector retained{}, adjacent{}, clipped{}, tail{};
 };
+Transfer inverse(const Settings&, int x, int y, const Primary&,
+                 const Vector& direction);
+double beam_weight(double dx, double dy);
 // Synchronous complete cap query (centre and chord radius). Return false on
 // incomplete coverage. Deliver unique ascending IDs through the sink.
 using Sink = std::function<void(const Source&)>;

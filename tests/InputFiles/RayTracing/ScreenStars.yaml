@@ -21,7 +21,7 @@ ScreenTiles:
             cc3551d6541dc9816ba12b10620a4c7fa1286ea862c85fe87f6584993d8f5dad
           Orientation: SyntheticInertialCameraA
           FrequencyRatio: 1
-          Reconstruction: ProjectedTriangles
+          Reconstruction: Triangulated
           MaxEdgeRadians: 0.045
           IncompleteSupport: Flag
           PSF: {GaussianFwhm: 1.5, Radius: 4, Center: Floor, Renormalize: false}

@@ -17,6 +17,7 @@ struct Request {
   std::string manifest{}, payload{};
   size_t budget{};
   std::string tree_format{}, catalog_storage{}, descriptor{}, inventory{};
+  bool hybrid = false;
   bool operator==(const Request&) const = default;
   template <class P>
   void pup(P& p) {
@@ -32,6 +33,7 @@ struct Request {
     p | catalog_storage;
     p | descriptor;
     p | inventory;
+    p | hybrid;
   }
 };
 stellar::Spatial::Handle open_sky(const Request& request);
@@ -53,7 +55,9 @@ struct WindowResult {
 WindowResult render_window(
     const stellar::Spatial& sky, const std::vector<stellar::Site>& sites,
     const std::vector<stellar::Cell>& cells,
-    const std::function<void(const stellar::Image&)>& observe = {});
+    const std::function<void(const stellar::Image&)>& observe = {},
+    const std::optional<stellar::HybridBeam>& hybrid = {},
+    const std::function<void(const stellar::Discovery&)>& discover = {});
 void route(const stellar::Result& light, bool reverse,
            const std::function<void(size_t, size_t, size_t)>& pixel);
 image::Plan plan(const Request& request);

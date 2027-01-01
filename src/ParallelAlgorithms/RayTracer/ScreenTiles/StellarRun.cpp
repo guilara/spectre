@@ -157,7 +157,19 @@ void finish(Controller& c, const Request& request) {
   check(counts.primary == 2304 && counts.ordinary == 975);
   std::printf("STELLAR_RAYS_JOIN,%zu,%zu\n", counts.primary, counts.ordinary);
   check_environment();
-  const auto result = render_window(*r.sky, r.geometry.sites, r.geometry.cells);
+  std::optional<stellar::HybridBeam> hybrid;
+  if (request.hybrid) {
+    hybrid = stellar::HybridBeam{[&r](stellar::Id pixel) {
+      const auto& center = r.centers.at(pixel);
+      return stellar::Primary{
+          answer(center.result.assessment,
+                 center.reason == ray_tracing::DerivativeReason::Valid,
+                 center.result.sky),
+          center.launch, center.axes, center.columns};
+    }};
+  }
+  const auto result =
+      render_window(*r.sky, r.geometry.sites, r.geometry.cells, {}, hybrid);
   publish(request, result.frame.light, result.inside, result.spill,
           r.geometry.sites);
   c.published = true;

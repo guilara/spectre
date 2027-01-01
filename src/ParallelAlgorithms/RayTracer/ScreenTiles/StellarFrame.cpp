@@ -61,7 +61,9 @@ size_t memory_required(size_t workers) {
                    output = 128UL << 20, transport = 32UL << 20,
                    margin = 128UL << 20;
   constexpr size_t scratch = 100000 * sizeof(stellar::Source);
-  static_assert(mesh + controller + output + transport + margin + 2 * scratch <=
+  static_assert(mesh + controller + output + transport + margin + 2 * scratch +
+                    stellar::pair_limit * sizeof(stellar::Deposit) +
+                    stellar::context_centers * sizeof(stellar::Primary) <=
                 frame_budget);
   return std::max(stellar::Spatial::startup_budget, persistent + frame_budget);
 }
@@ -131,17 +133,26 @@ Request parse(const YAML::Node& root) {
                                  sky["PayloadSHA256"].Scalar()) &&
               sky["Orientation"].Scalar() == "SyntheticInertialCameraA" &&
               sky["FrequencyRatio"].as<double>() == 1 &&
-              sky["Reconstruction"].Scalar() == "ProjectedTriangles" &&
+
               sky["MaxEdgeRadians"].as<double>() == .045 &&
               sky["IncompleteSupport"].Scalar() == "Flag" &&
               sky["NativeWindow"].as<std::vector<int>>() ==
                   std::vector<int>{3734, 2054, 3766, 2086} &&
               sky["ContextPixels"].as<int>() == 8,
           "Unsupported stellar recipe, orientation or window");
-    fixed(sky["PSF"], {{"GaussianFwhm", "1.5"},
-                       {"Radius", "4"},
-                       {"Center", "Floor"},
-                       {"Renormalize", "false"}});
+    const auto mode = sky["Reconstruction"].Scalar();
+    check(mode == "Triangulated" || mode == "HybridBeam",
+          "Expected Reconstruction Triangulated or HybridBeam");
+    if (mode == "HybridBeam")
+      fixed(sky["PSF"], {{"GaussianSigma", "0.6"},
+                         {"Radius", "2"},
+                         {"Boundary", "Closed"},
+                         {"Normalization", "UnitPhaseMean"}});
+    else
+      fixed(sky["PSF"], {{"GaussianFwhm", "1.5"},
+                         {"Radius", "4"},
+                         {"Center", "Floor"},
+                         {"Renormalize", "false"}});
   }
   fields(root["Background"], {"KerrSchild"});
   fixed(root["Background"]["KerrSchild"], {{"Mass", "1"}, {"SpinZ", "0"}});
@@ -226,6 +237,7 @@ Request parse(const YAML::Node& root) {
                   sky["TreeFormat"].Scalar(),
                   sky["Storage"].Scalar(),
                   persistent ? sky["DescriptorSHA256"].Scalar() : ""};
+  request.hybrid = sky["Reconstruction"].Scalar() == "HybridBeam";
   if (persistent)
     check(request.descriptor.size() == 64 &&
               request.descriptor.find_first_not_of("0123456789abcdef") ==
@@ -245,7 +257,9 @@ Request parse(const YAML::Node& root) {
 WindowResult render_window(
     const stellar::Spatial& sky, const std::vector<stellar::Site>& sites,
     const std::vector<stellar::Cell>& cells,
-    const std::function<void(const stellar::Image&)>& observe) {
+    const std::function<void(const stellar::Image&)>& observe,
+    const std::optional<stellar::HybridBeam>& hybrid,
+    const std::function<void(const stellar::Discovery&)>& discover) {
   check(
       sites.size() == stellar::window_sites && cells.size() <= 2 * sites.size(),
       "Invalid P1 geometry");
@@ -256,17 +270,19 @@ WindowResult render_window(
   settings.max_pixels = 1024;
   settings.split_exterior = true;
   WindowResult result{};
-  result.frame = stellar::render_synthetic(
-      sky, settings, sites, cells, 100000, [&](const stellar::Image& im) {
-        if (observe)
-          observe(im);
-        if (im.x >= 3730 && im.x < 3770 && im.y >= 2050 && im.y < 2090) {
-          if (im.x >= 3734 && im.x < 3766 && im.y >= 2054 && im.y < 2086)
-            ++result.inside;
-          else
-            ++result.spill;
-        }
-      });
+  settings.hybrid = hybrid;
+  settings.discover = [&](const stellar::Discovery& im) {
+    if (discover)
+      discover(im);
+    if (im.x >= 3730 && im.x < 3770 && im.y >= 2050 && im.y < 2090) {
+      if (im.x >= 3734 && im.x < 3766 && im.y >= 2054 && im.y < 2086)
+        ++result.inside;
+      else
+        ++result.spill;
+    }
+  };
+  result.frame =
+      stellar::render_synthetic(sky, settings, sites, cells, 100000, observe);
   return result;
 }
 void route(const stellar::Result& light, bool reverse,
@@ -307,16 +323,18 @@ image::Plan plan(const Request& request) {
   a.choices.resize(a.visible_keys / 8);
   for (auto key : {"X", "Y", "Z"})
     a.channels.push_back({key, "relative-Y", "CIE-XYZ", "integrated"});
-  a.stellar = image::StellarMetadata{request.manifest,
-                                     request.payload,
-                                     "SyntheticInertialCameraA",
-                                     "ProjectedTriangles045",
-                                     "FloorGaussian1.5Radius4",
-                                     request.storage,
-                                     3734,
-                                     2054,
-                                     3840,
-                                     2160};
+  a.stellar = image::StellarMetadata{
+      request.manifest,
+      request.payload,
+      "SyntheticInertialCameraA",
+      request.hybrid ? "HybridBeam045" : "Triangulated045",
+      request.hybrid ? "ClosedGaussianSigma0.6Radius2UnitPhaseMean"
+                     : "FloorGaussian1.5Radius4",
+      request.storage,
+      3734,
+      2054,
+      3840,
+      2160};
   a.stellar->descriptor = request.descriptor;
   a.stellar->tree_format = request.tree_format;
   a.stellar->catalog_storage = request.catalog_storage;
@@ -325,10 +343,17 @@ image::Plan plan(const Request& request) {
 void publish(const Request& request, const stellar::Result& light,
              size_t interior, size_t spill,
              const std::vector<stellar::Site>& sites) {
-  check(!request.validate && sites.size() == stellar::window_sites &&
+  check(light.hybrid == request.hybrid && !request.validate &&
+            sites.size() == stellar::window_sites &&
             light.pixels.size() == 1024 && light.mask.size() == 1024 &&
             interior <= light.images && spill <= light.images - interior,
         "Invalid stellar frame");
+  if (light.hybrid) {
+    std::printf("HYBRID_COUNTS");
+    for (auto n : light.beam_counts)
+      std::printf(",%zu", n);
+    std::puts("");
+  }
   auto p = plan(request);
   auto& m = *p.image.stellar;
   m.images = interior + spill;

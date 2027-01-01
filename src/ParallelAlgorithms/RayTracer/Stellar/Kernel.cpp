@@ -9,6 +9,7 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 
 namespace stellar {
@@ -130,6 +131,144 @@ Triangle prepare(Cell cell, const std::vector<Site>& sites, double limit) {
   return t;
 }
 }  // namespace
+double beam_weight(double dx, double dy) {
+  constexpr double variance = .6 * .6;
+  static const double scale =
+      1 / (2 * std::acos(-1.) * variance * (-std::expm1(-2 / variance)));
+  const double r2 = dx * dx + dy * dy;
+  return r2 <= 4 ? scale * std::exp(-.5 * r2 / variance) : 0.;
+}
+Transfer inverse(const Settings& s, int x, int y, const Primary& beam,
+                 const Vector& direction) {
+  auto fail = [](Failure reason) {
+    Transfer r{};
+    r.failure = reason;
+    return r;
+  };
+  if (beam.sky.state != State::valid)
+    return fail(beam.sky.state == State::captured ? Failure::captured
+                                                  : Failure::absent);
+  const auto& n = beam.sky.direction;
+  const auto& a = beam.axes;
+  const auto& c = beam.columns;
+  const Vector ray{x + .5 - s.width * .5, s.focal, s.height * .5 - y - .5};
+  const double length = norm(ray);
+  if (!(distance(unit(ray), beam.launch) < 1.e-8 &&
+        distance(cross(a[0], a[1]), beam.launch) < 1.e-8 &&
+        std::abs(norm(a[0]) - 1) < 1.e-8 && std::abs(norm(a[1]) - 1) < 1.e-8 &&
+        std::abs(dot(a[0], a[1])) < 1.e-8 && std::abs(norm(n) - 1) < 1.e-8 &&
+        std::abs(dot(c[0], n)) < 1.e-8 && std::abs(dot(c[1], n)) < 1.e-8))
+    return fail(Failure::frame);
+  // Project d(unit(ray)) onto the launch axes. The radial term vanishes.
+  Vector u{}, v{};
+  for (size_t k = 0; k < 3; ++k) {
+    u[k] = (a[0][0] * c[0][k] + a[1][0] * c[1][k]) / length;
+    v[k] = -(a[0][2] * c[0][k] + a[1][2] * c[1][k]) / length;
+  }
+  // Scalar triple products implement oriented 2D determinants without
+  // choosing longitude or a preferred tangent at a pole.
+  const double det = dot(n, cross(u, v)),
+               area = s.focal / (length * length * length);
+  if (!(std::isfinite(det) && std::abs(det) > 1.e-10 * area &&
+        std::abs(det) > 1.e-6 * (dot(u, u) + dot(v, v))))
+    return fail(Failure::condition);
+  const double z = dot(n, direction);
+  if (!(z > 0))
+    return fail(Failure::chart);
+  Vector delta{};
+  for (size_t k = 0; k < 3; ++k)
+    delta[k] = direction[k] / z - n[k];
+  Transfer r{dot(n, cross(delta, v)) / det, dot(n, cross(u, delta)) / det,
+             area / std::abs(det), det > 0 ? 1 : -1};
+  if (!std::isfinite(r.dx) || !std::isfinite(r.dy))
+    return fail(Failure::chart);
+  return r;
+}
+namespace {
+void unresolved(Result& out, size_t k, Failure f) {
+  ++out.beam_counts[static_cast<size_t>(f)];
+  out.incomplete = true;
+  out.mask[k] |= f == Failure::captured    ? capture
+                 : f == Failure::absent    ? missing
+                 : f == Failure::condition ? singular
+                                           : numerical;
+}
+void receive(const Settings& s, const Discovery& d, const Triangle& t,
+             const std::vector<Site>& sites, Result& out,
+             std::vector<Deposit>& pending) {
+  constexpr double tolerance = .25;
+  int i = int(std::floor(d.x)), j = int(std::floor(d.y));
+  for (int y = std::max(j - 3, s.tile.top);
+       y <= std::min(j + 3, s.tile.bottom - 1); ++y)
+    for (int x = std::max(i - 3, s.tile.left);
+         x <= std::min(i + 3, s.tile.right - 1); ++x) {
+      const double sx = d.x - (x + .5), sy = d.y - (y + .5);
+      if (std::hypot(sx, sy) > 2 + tolerance + 1.e-10)
+        continue;
+      const Id pixel = Id(y) * s.width + x;
+      const auto primary = s.hybrid->primary(pixel);
+      const auto r = inverse(s, x, y, primary, d.star.direction);
+      const double residual = std::hypot(r.dx - sx, r.dy - sy);
+      auto failure = r.failure;
+      if (failure == Failure::none) {
+        if (r.parity != d.parity)
+          failure = Failure::parity;
+        else if (residual > tolerance)
+          failure = Failure::residual;
+        else
+          for (auto id : t.cell.sites) {
+            const auto& site = sites[id];
+            if (!site.correction)
+              continue;
+            auto w = inverse(s, x, y, primary, site.correction->direction);
+            if (w.failure != Failure::none ||
+                std::hypot(w.dx - (site.x - (x + .5)),
+                           w.dy - (site.y - (y + .5))) > tolerance)
+              failure = Failure::witness;
+          }
+      }
+      if (failure != Failure::none) {
+        unresolved(out, index(s.tile, x, y), failure);
+        continue;
+      }
+      double weight = beam_weight(r.dx, r.dy);
+      if (weight == 0)
+        continue;
+      if (pending.size() >= pair_limit)
+        throw std::length_error("HybridBeam pair limit");
+      pending.push_back({pixel, d.star.id, d.cell, r, weight, residual,
+                         d.star.xyz, contains(s.tile, i, j)});
+    }
+}
+void deposit(const Settings& s, Result& out, std::vector<Deposit>& pending) {
+  std::sort(pending.begin(), pending.end(),
+            [](const Deposit& a, const Deposit& b) {
+              return std::tie(a.pixel, a.source, a.cell) <
+                     std::tie(b.pixel, b.source, b.cell);
+            });
+  for (size_t i = 0; i < pending.size();) {
+    const auto& p = pending[i];
+    size_t end = i + 1;
+    while (end < pending.size() && pending[end].pixel == p.pixel &&
+           pending[end].source == p.source)
+      ++end;
+    size_t k = index(s.tile, int(p.pixel % s.width), int(p.pixel / s.width));
+    if (end != i + 1)
+      unresolved(out, k, Failure::conflict);
+    else {
+      ++out.beam_counts[0];
+      double scale = p.transfer.mu * p.weight;
+      add(out.pixels[k], p.xyz, scale);
+      add(out.retained, p.xyz, scale);
+      if (s.split_exterior)
+        add((p.interior ? out.interior : out.exterior)[k], p.xyz, scale);
+      if (s.hybrid->observe)
+        s.hybrid->observe(p);
+    }
+    i = end;
+  }
+}
+}  // namespace
 Result render(const Settings& s, const std::vector<Site>& sites,
               const std::vector<Cell>& cells, const Query& query,
               const std::function<void(const Image&)>& observe) {
@@ -144,6 +283,12 @@ Result render(const Settings& s, const std::vector<Site>& sites,
           static_cast<size_t>(b.right - b.left) <=
               s.max_pixels / (b.bottom - b.top));
   Result out;
+  std::vector<Deposit> pending;
+  if (s.hybrid) {
+    require(s.radius >= 3 && bool(s.hybrid->primary));
+    pending.reserve(pair_limit);
+    out.hybrid = true;
+  }
   const size_t count =
       static_cast<size_t>(b.right - b.left) * (b.bottom - b.top);
   out.pixels.resize(count);
@@ -282,6 +427,15 @@ Result render(const Settings& s, const std::vector<Site>& sites,
         unstable = true;
         return;
       }
+      const Discovery discovery{
+          {star.id, n, star.xyz}, t.cell.id, x, y, t.area * t.det > 0 ? 1 : -1};
+      if (s.discover)
+        s.discover(discovery);
+      ++out.images;
+      if (s.hybrid) {
+        receive(s, discovery, t, sites, out, pending);
+        return;
+      }
       const double length =
           std::hypot(s.focal, x - s.width * 0.5, y - s.height * 0.5);
       // Source solid angle per pixel is |det V / det D| / |Vw|^3.
@@ -292,7 +446,6 @@ Result render(const Settings& s, const std::vector<Site>& sites,
                   {}};
       add(image.flux, star.xyz, mu);
       stamp(s, image, out);
-      ++out.images;
       if (observe)
         observe(image);
     });
@@ -301,6 +454,8 @@ Result render(const Settings& s, const std::vector<Site>& sites,
     if (unstable)
       reject(numerical);
   }
+  if (s.hybrid)
+    deposit(s, out, pending);
   return out;
 }
 }  // namespace stellar

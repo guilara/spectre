@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <sys/resource.h>
 #include <thread>
@@ -34,7 +35,7 @@ void usage(const char* stage) {
 }
 int main(int argc, char** argv) {
   std::cout << std::unitbuf << std::setprecision(12);
-  check(argc == 5);
+  check(argc == 5 || argc == 7);
   auto request =
       stars::parse(YAML::LoadAllFromFile(argv[1]).at(1)["ScreenTiles"]);
   check(request.manifest == manifest_pin && request.payload == payload_pin &&
@@ -62,6 +63,32 @@ int main(int argc, char** argv) {
   while (t >> c.id >> c.sites[0] >> c.sites[1] >> c.sites[2])
     cells.push_back(c);
   check(cells.size() == 30934 && sites.size() == 15488 && selected == 975);
+  check(!request.hybrid);
+  std::map<Id, Primary> beams;
+  auto experiment = request;
+  if (argc == 7) {
+    experiment =
+        stars::parse(YAML::LoadAllFromFile(argv[5]).at(1)["ScreenTiles"]);
+    auto expected = request;
+    expected.hybrid = true;
+    check(experiment == expected);
+    std::ifstream input(argv[6]);
+    for (int y = 2046; y < 2094; ++y)
+      for (int x = 3726; x < 3774; ++x) {
+        Id id;
+        check(bool(input >> id) && id == Id(y * 3840 + x));
+        auto& b = beams[id];
+        b.sky.state = State::valid;
+        for (auto* vec : {&b.sky.direction, &b.launch, &b.axes[0], &b.axes[1],
+                          &b.columns[0], &b.columns[1]})
+          for (double& a : *vec)
+            check(bool(input >> a));
+        Settings settings{3840, 2160, 1920 * std::sqrt(3.), crop, stamps};
+        check(inverse(settings, x, y, b, b.sky.direction).failure ==
+              Failure::none);
+      }
+    check((input >> std::ws).eof());
+  }
   usage("before");
   auto sky = stars::open_sky(request);
   std::weak_ptr<const Spatial> weak = sky;
@@ -83,31 +110,63 @@ int main(int argc, char** argv) {
   table
       << "iteration,seconds,assembly_seconds,queries,nodes,examined,candidates,"
          "delivered,peak_hits,images,geometry,opens,bytes,rows,passes,auth\n";
-  for (int j = 0; j < 4; ++j) {
+  std::vector<Discovery> baseline;
+  for (int j = 0; j < (argc == 7 ? 6 : 4); ++j) {
+    size_t count = 0;
+    std::optional<HybridBeam> hybrid;
+    std::vector<Deposit> pairs;
+    if (j >= 4) {
+      pairs.reserve(1024);
+      hybrid = HybridBeam{[&](Id id) { return beams.at(id); },
+                          [&](const Deposit& d) {
+                            check(pairs.size() < 1024);
+                            pairs.push_back(d);
+                          }};
+    }
     std::vector<Image> images;
     images.reserve(1000);
     const auto start = Clock::now();
-    auto window =
-        stars::render_window(*sky, sites, cells, [&](const Image& im) {
+    auto window = stars::render_window(
+        *sky, sites, cells,
+        [&](const Image& im) {
           check(images.size() < 1000);
           images.push_back(im);
+        },
+        hybrid,
+        [&](const Discovery& d) {
+          if (j == 0) {
+            check(baseline.size() < 1000);
+            baseline.push_back(d);
+          }
+          const auto& a = baseline.at(count++);
+          check(a.star.id == d.star.id &&
+                a.star.direction == d.star.direction &&
+                a.star.xyz == d.star.xyz && a.cell == d.cell && a.x == d.x &&
+                a.y == d.y && a.parity == d.parity);
         });
     const auto render_end = Clock::now();
     auto& [r, q] = window.frame;
+    check(count == baseline.size() && count == 26);
+    if (j < 4) {
+      for (auto m : r.mask)
+        check(m == 0);
+      check(std::abs(r.retained[1] - 12.8731313311) < 1.e-8);
+    }
     check(window.inside == 13 && window.spill == 8 && r.images == 26 &&
           r.rejected[2] == 133);
     std::vector<Vector> xyz(1024);
     std::vector<unsigned> mask(1024, 255);
-    if (j == 1 || j == 2) {
-      stars::route(r, j == 2, [&](size_t tile, size_t local, size_t global) {
-        auto b = stars::tiles[tile];
-        auto width = b.right - b.left;
-        const size_t k =
-            (b.top - 2054 + local / width) * 32 + b.left - 3734 + local % width;
-        check(k == global && mask.at(k) == 255);
-        xyz[k] = r.pixels[k];
-        mask[k] = r.mask[k];
-      });
+    if (j == 1 || j == 2 || j == 5) {
+      stars::route(r, j == 2 || j == 5,
+                   [&](size_t tile, size_t local, size_t global) {
+                     auto b = stars::tiles[tile];
+                     auto width = b.right - b.left;
+                     const size_t k = (b.top - 2054 + local / width) * 32 +
+                                      b.left - 3734 + local % width;
+                     check(k == global && mask.at(k) == 255);
+                     xyz[k] = r.pixels[k];
+                     mask[k] = r.mask[k];
+                   });
     } else {
       xyz = r.pixels;
       mask = r.mask;
@@ -155,6 +214,22 @@ int main(int argc, char** argv) {
             out << x << " ";
           out << "\n";
         }
+      }
+    }
+    if (j >= 4) {
+      std::ofstream data("pairs" + std::to_string(j));
+      data << std::setprecision(17);
+      for (auto& d : pairs) {
+        data << d.pixel << " " << d.source << " " << d.cell << " "
+             << d.transfer.dx << " " << d.transfer.dy << " " << d.transfer.mu
+             << " " << d.weight << " " << d.residual;
+        for (double a : d.xyz)
+          data << " " << a;
+        data << "\n";
+      }
+      if (j == 4) {
+        experiment.directory = "HybridBeam";
+        stars::publish(experiment, r, window.inside, window.spill, sites);
       }
     }
     if (j == 0 || j == 3) {

@@ -1176,7 +1176,7 @@ Link the offline CPU library `StellarKernel` and include
 `ParallelAlgorithms/RayTracer/Stellar/Kernel.hpp`.
 Call `stellar::render(settings, sites, cells, query, observe)`. The result owns
 a row-major tile, with X fastest. Inputs remain immutable for the call.
-The optional observer receives individual locally admitted images, including
+The Triangulated observer receives locally admitted images, including
 centres outside the tile. Only publish after inspecting the final mask and
 incomplete flag. On exceptions discard all provisional records.
 
@@ -1240,7 +1240,7 @@ No diffuse weight, exposure, extinction or display mapping enters here.
 
 ### Deposition and limits
 
-Each pixel receives the product of Gaussian CDF differences at its edges,
+In Triangulated each pixel receives the product of Gaussian CDF differences,
 sigma = FWHM/sqrt(8 ln 2). Defaults are 1.5 px and floor(centre) ±4
 inclusive, without renormalization. Retained, adjacent (on sensor outside
 tile), physically clipped and tail vectors partition incident image flux
@@ -2700,6 +2700,51 @@ Build with Boost 1.90 or newer. Use the complete
 `tests/InputFiles/RayTracing/ScreenStars.yaml` deck. Replace its absolute
 path and supply the two external SHA-256 pins for the same v2.1 release.
 Keep the explicit `TreeFormat` and `Storage` in each `StarCatalog`.
+
+Synthetic rendering requires one explicit reconstruction and its matching
+PSF. The scientific control uses these entries inside `StarCatalog`.
+
+```yaml
+Reconstruction: Triangulated
+PSF: {GaussianFwhm: 1.5, Radius: 4, Center: Floor, Renormalize: false}
+```
+
+For the experimental receiving-beam calculation use both entries below.
+
+```yaml
+Reconstruction: HybridBeam
+PSF:
+  GaussianSigma: 0.6
+  Radius: 2
+  Boundary: Closed
+  Normalization: UnitPhaseMean
+```
+
+Both paths discover images on the same corrected C8 triangles. The
+`Settings::discover` callback sees the unscaled source and owned seed.
+The image observer and adjacent, clipped and tail totals apply only to
+Triangulated. HybridBeam requires a primary provider indexed by native
+pixel. Its optional observer reports each accepted source, cell, pixel,
+inverse offset, angular magnification, weight and seed residual.
+
+For a receiving pixel let L be the length of the camera ray
+(x + 0.5 − W/2, f, H/2 − y − 0.5). Project right and down onto the launch
+axes and divide by L. Apply the stored sky columns to get the two columns
+of D in radians per pixel. Invert the gnomonic displacement in this
+tangent plane. Use μ = f / (L³ |det D|) and multiply attenuated XYZ once
+by μ and the Gaussian density truncated to a closed disk of radius two.
+The normalization is the inverse integral over that disk. Individual
+lattice phases can have a different total.
+
+A candidate within 2.25 pixels must agree in parity and within 0.25 pixel
+of the seed. Purchased vertices of the owning cell must also agree.
+Multiple viable seeds for the same source at one pixel are unresolved.
+The kernel sorts at most 65536 accepted pairs by pixel, unsigned source
+and cell. Overflow fails the frame. The HYBRID_COUNTS line lists deposits,
+missing, captured, bad frame, conditioning, chart, parity, residual,
+witness and conflict counts. Support uses the existing missing, capture,
+singular and numerical bits. Strict export excludes these pixels even
+when other valid light survives. A clear mask cannot certify fold recall.
 `Buffered` is unsupported here. Changing `Rendering.PredictedLightStorage`
 between `Retain` and `Regenerate` changes when the controller evaluates
 predictions. This is independent of `Parallelization.StencilPolicy`.
