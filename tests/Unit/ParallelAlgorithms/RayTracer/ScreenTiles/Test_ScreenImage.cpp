@@ -263,6 +263,7 @@ void paths(const fs::path& root) {
       root /
       "run-74657374/camera-66726f6e74/sequence-70616972/"
       "frame-9007199254741009/exposure-696e7374616e74/pass-636f72726563746564";
+  expect(!published_path(root, a));
   fs::create_directories(old / "attempt-2");
   fails([&] { check_destination(root, a, 2); });
   fails([&] { find_manifest(root, a); });
@@ -278,6 +279,14 @@ void paths(const fs::path& root) {
   const std::vector<Receipt> receipts{left.finish(), right.finish()};
   publish(dir, p, receipts);
   expect(fs::equivalent(file, dir / "attempt-7/pending.h5"));
+  expect(published_path(root, a) == file);
+  auto actual = read(file);
+  expect(same_plan(p, actual));
+  ++actual.generation;
+  expect(!same_plan(p, actual));
+  --actual.generation;
+  actual.image.model += "-other";
+  expect(!same_plan(p, actual));
   fails([&] { publish(dir, p, receipts); });
   expect(find_manifest(root, a) == file);
   stream(file);

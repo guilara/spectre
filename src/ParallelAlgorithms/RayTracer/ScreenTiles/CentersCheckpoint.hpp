@@ -24,6 +24,7 @@ class Centers {
   // On a timed Centers restart the parent is read but the child is new.
   void prepare_child();
   bool restoring_rays() const { return restore_child_; }
+  void check_choices(const std::vector<uint8_t>& choices) const;
   bool restarting() const { return restart_; }
   void save(const TileState& state, size_t tile, size_t pe) const;
   void restore(TileState& state, size_t tile, size_t pe) const;
@@ -46,7 +47,8 @@ class Centers {
     size_t count{};
     bool bound{}, restored{};
   };
-  Proof read_rays(size_t tile, LiveFrame* target) const;
+  Proof read_rays(size_t tile, LiveFrame* target,
+                  std::vector<uint8_t>* choices = nullptr) const;
   std::string ray_header(size_t tile) const;
   void verify_rays();
   std::vector<Proof> proofs_{};
@@ -59,6 +61,8 @@ class Centers {
   std::vector<std::string> digests_{};
 };
 
+/// Read-only preflight during native --check-options.
+void inspect_recovery(const Config& config);
 /// Only the single-process multicore executable installs a session.
 void initialize(const Config& c, size_t workers, const Ids& reserved);
 Centers* current();

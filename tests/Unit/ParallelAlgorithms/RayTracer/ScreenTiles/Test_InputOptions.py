@@ -4,8 +4,11 @@
 """Compare ScreenTiles layouts without integrations."""
 
 import copy
+import fcntl
+import os
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import h5py
 import yaml
@@ -38,7 +41,40 @@ def compare(left, right, frame, different_layout=False):
                 check(original[key][:].tobytes() == new[key][:].tobytes())
 
 
+def inspect_interruption(launcher, exe, directory, root):
+    prior = root / "prior"
+    store = root / "snapshot"
+    prior.mkdir()
+    store.mkdir()
+    pending = store / "manifest.pending"
+    pending.write_bytes(b"unpublished")
+    deck = Path(directory) / "ScreenStill.yaml"
+    cmd = [launcher, "++local", "+p1", exe, "--input-file", str(deck)]
+    cmd.append("--check-options")
+    env = {
+        "SPECTRE_SCREEN_INSPECT": str(store),
+        "SPECTRE_SCREEN_PRIOR": str(prior),
+    }
+    with patch.dict(os.environ, env):
+        check("RECOVERY,Unpublished,None" in launch(cmd, root))
+        for path in (store, prior):
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                log = launch(cmd, root, valid=False)
+                check("Directory busy or inaccessible" in log)
+            finally:
+                os.close(fd)
+        (store / "rays-manifest").write_bytes(b"orphan")
+        check("orphan Rays child" in launch(cmd, root, valid=False))
+    check(pending.read_bytes() == b"unpublished")
+    check(not list(prior.iterdir()))
+
+
 def exercise(launcher, exe, reader, directory, root):
+    if sys.platform.startswith("linux"):
+        inspect_interruption(launcher, exe, directory, root)
+
     def run(folder, data, pes=1, valid=True):
         cfg = data["ScreenTiles"]
         check(

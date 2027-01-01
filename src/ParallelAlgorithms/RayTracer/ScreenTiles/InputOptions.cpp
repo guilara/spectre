@@ -25,6 +25,7 @@
 #include "Options/ParseError.hpp"
 #include "ParallelAlgorithms/RayTracer/PerspectiveFilter.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Admission.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/CentersCheckpoint.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/ImageOutput.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/Retention.hpp"
 
@@ -984,10 +985,14 @@ Config parse_input(const Options::Option& option, bool report) {
         "ScreenTiles physical observation or explicit synthetic diagnostic.");
     p.parse(Options::Option{input::defaults(option), option.context()});
     const auto settings = option.node()["Parallelization"];
-    return input::resolve(p, option.node()["Diagnostic"].IsDefined(),
-                          settings.IsDefined() &&
-                              settings["RendererMemoryLimitBytes"].IsDefined(),
-                          report);
+    auto config =
+        input::resolve(p, option.node()["Diagnostic"].IsDefined(),
+                       settings.IsDefined() &&
+                           settings["RendererMemoryLimitBytes"].IsDefined(),
+                       report);
+    if (report)
+      checkpoint::inspect_recovery(config);
+    return config;
   } catch (const Options::detail::propagate_context&) {
     throw;
   } catch (const std::exception& e) {

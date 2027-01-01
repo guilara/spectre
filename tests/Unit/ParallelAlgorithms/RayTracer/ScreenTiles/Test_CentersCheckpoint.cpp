@@ -181,6 +181,13 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.CentersCheckpoint",
       Centers(path, true, fixture(1, false), 2, {}, "exe", "input"),
       identity_error);
   auto changed = c;
+  ++changed.generation;
+  CHECK_THROWS_WITH(Centers(path, true, changed, 2, {}, "exe", "input"),
+                    identity_error);
+  changed = c;
+  CHECK_THROWS_WITH(
+      Centers(path, true, c, 2, {}, "exe", "input", false, "different"),
+      identity_error);
   changed.upcoming.push_back(c.snapshot);
   CHECK_THROWS_WITH(Centers(path, true, changed, 2, {}, "exe", "input"),
                     "Centers checkpoint: requires a single Margin Render, "
@@ -216,6 +223,15 @@ SPECTRE_TEST_CASE("Unit.ParallelAlgorithms.RayTracer.CentersCheckpoint",
   CHECK_NOTHROW(open());
   const auto original = read_bytes(shard);
   const auto committed = read_bytes(manifest);
+  for (size_t owner = 0; owner < 2; ++owner) {
+    const auto file = path / ("owner-" + std::to_string(owner));
+    const auto saved = read_bytes(file);
+    replace_bytes(file,
+                  read_bytes(path / ("owner-" + std::to_string(1 - owner))));
+    CHECK_THROWS_WITH(open(), identity_error);
+    replace_bytes(file, saved);
+    CHECK_NOTHROW(open());
+  }
   replace_bytes(manifest, committed.substr(0, 16));
   CHECK_THROWS_WITH(open(), identity_error);
   auto bad = committed;
@@ -464,6 +480,15 @@ void rays_checkpoint(size_t numerator) {
     const auto shard = root / "ray-0";
     const auto original = read_bytes(shard);
     const auto committed = read_bytes(index);
+    // The final aggregate digest must match the per-owner masks even
+    // when all individual receipts and answer checksums are intact.
+    auto wrong_choices = committed;
+    wrong_choices[wrong_choices.size() - 2] ^= 1;
+    replace_bytes(index, wrong_choices);
+    CHECK_THROWS_WITH(open(), "Centers checkpoint: changed Choices");
+    CHECK_NOTHROW(parent());
+    replace_bytes(index, committed);
+    CHECK_NOTHROW(open());
     const auto old_hash = original.substr(original.size() - 64);
     REQUIRE(old_hash.size() == 64);
     auto tile = prepare(0);

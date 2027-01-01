@@ -116,7 +116,7 @@ void check_destination(const fs::path& root, const Image& a, Id attempt) {
   }
 }
 
-fs::path find_manifest(const fs::path& root, const Image& a) {
+std::optional<fs::path> published_path(const fs::path& root, const Image& a) {
   fs::path winner;
   for (const auto& path : candidates(root, a)) {
     if (occupied(root, path)) {
@@ -126,7 +126,19 @@ fs::path find_manifest(const fs::path& root, const Image& a) {
     }
   }
   if (winner.empty())
+    return std::nullopt;
+  return winner;
+}
+
+bool same_plan(Plan& expected, Plan& actual) {
+  return detail::identity(expected) == detail::identity(actual);
+}
+
+fs::path find_manifest(const fs::path& root, const Image& a) {
+  const auto path = published_path(root, a);
+  if (!path)
     throw std::runtime_error("No published image manifest");
+  const auto& winner = *path;
   const auto plan = read(winner);
   const auto& b = plan.image;
   if (a.run != b.run || a.camera != b.camera || a.sequence != b.sequence ||

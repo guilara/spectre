@@ -33,6 +33,7 @@
 
 #include "Options/ParseOptions.hpp"
 #include "ParallelAlgorithms/RayTracer/DiffuseTile.hpp"
+#include "ParallelAlgorithms/RayTracer/ScreenTiles/ImageOutput.hpp"
 #include "ParallelAlgorithms/RayTracer/ScreenTiles/LiveFrame.hpp"
 #include "Utilities/Serialization/Serialize.hpp"
 #include "Utilities/System/ParallelInfo.hpp"
@@ -243,7 +244,119 @@ Deadline::Seconds Deadline::parse(const std::string& yaml) {
 
 Centers* current() { return active.load(); }
 
+namespace {
+class Lease {
+ public:
+  explicit Lease(const fs::path& path)
+      : fd_(::open(path.c_str(),
+                   O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) {
+    if (fd_ < 0 || ::flock(fd_, LOCK_EX | LOCK_NB) != 0) {
+      if (fd_ >= 0)
+        ::close(fd_);
+      throw std::runtime_error("Directory busy or inaccessible: " +
+                               path.string());
+    }
+  }
+  Lease(const Lease&) = delete;
+  Lease& operator=(const Lease&) = delete;
+  ~Lease() { ::close(fd_); }
+
+ private:
+  int fd_;
+};
+
+std::string input_path(bool inspecting) {
+  // Linux multicore v1 binds the actual file supplied to the main parser.
+  std::ifstream args("/proc/self/cmdline", std::ios::binary);
+  std::string arg, input;
+  bool check = false;
+  while (std::getline(args, arg, '\0')) {
+    require(!deadline || arg != "+useAbsoluteTime",
+            "deadline requires elapsed Charm wall time");
+    check |= arg == "--check-options";
+    if (arg == "--input-file") {
+      require(input.empty() && bool(std::getline(args, input, '\0')),
+              "expected one --input-file PATH");
+    }
+  }
+  require(!input.empty(), "requires --input-file PATH on Linux");
+  require(!inspecting || check, "inspection requires --check-options");
+  return input;
+}
+
+std::optional<image::Plan> prior_image(const Config& c, const fs::path& prior) {
+  require(c.snapshot.image && c.snapshot.frame && c.frames == 1 &&
+              c.upcoming.empty() && c.snapshot.operation == Operation::Render,
+          "recovery requires one physical still");
+  const auto& settings = *c.snapshot.image;
+  const auto root = prior / settings.directory;
+  require(!fs::is_symlink(root), "symlink image root");
+  const auto path = image::published_path(root, image_identity(settings));
+  if (!path)
+    return std::nullopt;
+  auto actual = image::read(*path);
+  auto expected = image_plan(c, actual.image.choices);
+  size_t selected = 0;
+  for (auto byte : actual.image.choices)
+    selected += static_cast<size_t>(std::popcount(byte));
+  require(selected == c.direct.limit(c.keys()) &&
+              image::same_plan(expected, actual),
+          "conflicting prior frame plan or selection");
+  std::printf("RECOVERY_IMAGE,%s\n", path->c_str());
+  return actual;
+}
+}  // namespace
+
+void inspect_recovery(const Config& c) {
+  const char* directory = std::getenv("SPECTRE_SCREEN_INSPECT");
+  if (!directory)
+    return;
+  const char* prior = std::getenv("SPECTRE_SCREEN_PRIOR");
+  require(prior && *prior && *directory &&
+              !std::getenv("SPECTRE_SCREEN_DEADLINE") &&
+              !std::getenv("SPECTRE_SCREEN_CHECKPOINT") &&
+              !std::getenv("SPECTRE_SCREEN_RESTART_CENTERS") &&
+              !std::getenv("SPECTRE_SCREEN_RESTART_RAYS") &&
+              !std::getenv("SPECTRE_SCREEN_STOP_AFTER_CENTERS") &&
+              !std::getenv("SPECTRE_SCREEN_STOP_AFTER_RAYS"),
+          "inspect with PRIOR alone");
+  const auto input = input_path(true);
+  const Lease previous(prior);
+  const auto image = prior_image(c, prior);
+  const fs::path root(directory);
+  const Lease snapshot(root);
+  const auto present = [&](const char* name) {
+    return fs::exists(fs::symlink_status(root / name));
+  };
+  const char* stage = "None";
+  if (present("manifest")) {
+    const auto exe = hash_file("/proc/self/exe");
+    const auto deck = hash_file(input);
+    const auto runtime = runtime_hash();
+    const auto workers = static_cast<size_t>(sys::number_of_procs());
+    Centers parent(root, true, c, workers, {}, exe, deck, false, runtime);
+    stage = "Centers";
+    if (present("rays-manifest")) {
+      try {
+        Centers child(root, true, c, workers, {}, exe, deck, true, runtime);
+        if (image)
+          child.check_choices(image->image.choices);
+        stage = "Rays";
+      } catch (...) {
+        std::fprintf(stderr, "RECOVERY_REJECTED,Rays,parent_verified\n");
+        throw;
+      }
+    }
+  } else {
+    require(!present("rays-manifest"), "orphan Rays child");
+  }
+  std::printf("RECOVERY,%s,%s\n", image ? "Complete" : "Unpublished", stage);
+}
+
 void initialize(const Config& c, size_t workers, const Ids& reserved) try {
+  require(!std::getenv("SPECTRE_SCREEN_INSPECT"),
+          "use --check-options for inspection");
+  const char* prior = std::getenv("SPECTRE_SCREEN_PRIOR");
   const char* stop = std::getenv("SPECTRE_SCREEN_STOP_AFTER_CENTERS");
   const char* restart = std::getenv("SPECTRE_SCREEN_RESTART_CENTERS");
   const auto* save_rays = std::getenv("SPECTRE_SCREEN_STOP_AFTER_RAYS");
@@ -252,6 +365,8 @@ void initialize(const Config& c, size_t workers, const Ids& reserved) try {
                     int(save_rays != nullptr) + int(read_rays != nullptr);
   const char* spec = std::getenv("SPECTRE_SCREEN_DEADLINE");
   const char* fresh = std::getenv("SPECTRE_SCREEN_CHECKPOINT");
+  require(!prior || restart || read_rays || fresh,
+          "prior run requires a restart or fresh timed checkpoint");
   if (spec || fresh) {
     require(
         spec && !stop && !save_rays && count + int(fresh != nullptr) == 1,
@@ -270,18 +385,15 @@ void initialize(const Config& c, size_t workers, const Ids& reserved) try {
   if (read_rays)
     restart = read_rays;
   require(*(stop ? stop : restart) != 0, "empty checkpoint path");
-  // Linux multicore v1 binds the actual file supplied to the main parser.
-  std::ifstream args("/proc/self/cmdline", std::ios::binary);
-  std::string arg, input;
-  while (std::getline(args, arg, '\0')) {
-    require(!deadline || arg != "+useAbsoluteTime",
-            "deadline requires elapsed Charm wall time");
-    if (arg == "--input-file") {
-      require(input.empty() && bool(std::getline(args, input, '\0')),
-              "expected one --input-file PATH");
-    }
+  const auto input = input_path(false);
+  static const Lease work(".");
+  if (prior) {
+    static const Lease previous(prior);
+    require(!prior_image(c, prior), "prior frame already published");
   }
-  require(!input.empty(), "requires --input-file PATH on Linux");
+  if (restart) {
+    static const Lease snapshot(restart);
+  }
   std::string epoch;
   require(bool(std::ifstream("/proc/sys/kernel/random/uuid") >> epoch),
           "missing execution identity");
@@ -290,11 +402,8 @@ void initialize(const Config& c, size_t workers, const Ids& reserved) try {
       stop ? stop : restart, restart != nullptr, c, workers, reserved,
       hash_file("/proc/self/exe"), hash_file(input),
       fresh || save_rays || read_rays, runtime_hash());
-  // Process-lifetime lease, released by the kernel even after a hard kill.
-  if (restart) {
-    static const int lease = ::open(restart, O_RDONLY | O_DIRECTORY);
-    require(lease >= 0 && ::flock(lease, LOCK_EX | LOCK_NB) == 0,
-            "snapshot already in use");
+  if (!restart) {
+    static const Lease snapshot(stop);
   }
   if (deadline) {
     destination = fs::absolute(stop ? stop : restart).string();
@@ -672,7 +781,8 @@ void Centers::save_rays(const TileState& state, size_t tile, size_t pe) {
                 fs::file_size(path), elapsed(start), checksum.c_str());
 }
 
-Centers::Proof Centers::read_rays(size_t tile, LiveFrame* target) const {
+Centers::Proof Centers::read_rays(size_t tile, LiveFrame* target,
+                                  std::vector<uint8_t>* choices) const {
   const auto path = root_ / ("ray-" + std::to_string(tile));
   require(fs::is_regular_file(fs::symlink_status(path)), "missing Rays shard");
   std::ifstream in(path, std::ios::binary);
@@ -694,6 +804,9 @@ Centers::Proof Centers::read_rays(size_t tile, LiveFrame* target) const {
   read(bytes.data(), bytes.size());
   result.mask_hash = mask_hash(bytes);
   OwnerMask mask(layout, tile, std::move(bytes));
+  if (choices)
+    for (size_t i = 0; i < mask.bytes().size(); ++i)
+      choices->at(mask.center_at(i)) = mask.bytes()[i];
   result.count = mask.count();
   if (target)
     require(result.selection == proofs_.at(tile).selection &&
@@ -725,10 +838,11 @@ void Centers::verify_rays() {
           "missing Rays manifest");
   std::ifstream in(path, std::ios::binary);
   match(in, child_prefix(parent_));
+  std::vector<uint8_t> choices(config_.layout().cells());
   size_t remaining = config_.direct.limit(config_.keys());
   for (size_t tile = 0; tile < owners_.size(); ++tile) {
     auto& proof = proofs_[tile];
-    proof = read_rays(tile, nullptr);
+    proof = read_rays(tile, nullptr, &choices);
     require(proof.count <= remaining, "excess ordinary records");
     remaining -= proof.count;
     match(in, receipt(tile, owners_[tile], proof.count, proof.checksum));
@@ -738,7 +852,12 @@ void Centers::verify_rays() {
           "incomplete Rays manifest");
   match(in, "\n");
   end(in);
+  check_choices(choices);
   std::printf("RAYS_VERIFIED,%zu,%.9f\n", owners_.size(), elapsed(start));
+}
+
+void Centers::check_choices(const std::vector<uint8_t>& choices) const {
+  require(mask_hash(choices) == choices_, "changed Choices");
 }
 
 void Centers::restore_rays(TileState& state, size_t tile, size_t pe) {
@@ -778,11 +897,10 @@ void Centers::finish_rays(const Controller& c) const {
               c.selected_target == c.committed &&
               c.choices.size() == config_.layout().cells(),
           "Rays barrier not drained");
-  const auto choices = mask_hash(c.choices);
   if (restore_child_) {
     for (const auto& proof : proofs_)
       require(proof.restored, "missing Rays restore");
-    require(choices == choices_, "changed Choices");
+    check_choices(c.choices);
     std::printf("RAYS_VALIDATED,%zu,%.9f\n", c.committed, elapsed(start));
     return;
   }
@@ -808,7 +926,7 @@ void Centers::finish_rays(const Controller& c) const {
     index += receipt(i, owners_[i], actual.count, actual.checksum);
   }
   require(!remaining, "missing ordinary records");
-  commit_manifest(root_, "rays-manifest", index + choices + "\n");
+  commit_manifest(root_, "rays-manifest", index + mask_hash(c.choices) + "\n");
   std::printf("RAYS_COMMITTED,%zu,%.9f,%s\n", c.committed, elapsed(start),
               root_.c_str());
 }

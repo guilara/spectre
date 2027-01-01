@@ -93,11 +93,54 @@ work can lose all ordinary integrations, leaving the verified parent.
 A full completion can leave uncommitted ray shards. Nothing is garbage
 collected. Inspect existing child data before reuse. A timed Centers
 restart rejects an occupied child namespace. After an interrupted child,
-preserve the originals and use the verified parent in untimed Centers
-restart mode only after accounting for any lost work. Keep the parent
+preserve the original store and copy just the verified parent to an
+empty store before requesting a timed Centers restart. Keep the parent
 with every child until the verified image is safely retained.
 
 These are application snapshots. Native Charm++ `+restart` and automatic
 segmented resubmission are unsupported. Do not connect status 2 directly
 to the generic scheduler template. Follow the SpECTRE publication policy
 when publishing code or results.
+
+## Inspect after process loss
+
+First establish that the job is gone and its files are under exclusive
+control. Use the same Linux multicore executable, environment, input
+bytes, PE layout and relative image directory. The preflight supports
+the physical Task syntax with all PEs eligible. It checks one prior
+working directory and one snapshot directory per call. Check every
+possible prior attempt before dispatching. Use absolute paths and a
+clean scratch directory without other ScreenTiles environment controls.
+
+~~~bash
+cd "$scratch"
+SPECTRE_SCREEN_PRIOR="$previous_work" SPECTRE_SCREEN_INSPECT="$store" \
+  "$bin/charmrun" ++local +p2 "$bin/ScreenTiles" \
+  --input-file "$deck" --check-options
+~~~
+
+Require successful option checking and exactly one RECOVERY row.
+Inspection does not dispatch work. The second field is Complete only
+after the published frame and its packs pass full verification against
+the requested plan. This does not establish clean shutdown. Never run
+again for that frame. Unpublished includes incomplete attempts. Treat
+any error, inaccessible directory, missing result or competing lease
+as unresolved. Never remove a lock, pending file, shard or winner.
+Pending and published names may identify the same inode.
+
+For Unpublished, the third field identifies the best verified snapshot.
+
+* None means no committed progress here. Check older stores.
+* Centers needs manifest and every owner-N. Loose ray files are
+  uncommitted. Repeat ordinary work in a new namespace if necessary.
+* Rays additionally needs rays-manifest and every ray-N. Preserve the
+  parent. The restart also recomputes selection before opening a writer.
+
+An invalid child causes rejection. The diagnostic parent_verified
+only identifies an older option. Deliberately copy the verified parent
+alone under exclusive custody, then inspect this new store separately.
+Never repair files in place or copy via hard links. For any new attempt
+set SPECTRE_SCREEN_PRIOR to the original working directory as well as
+the restart or checkpoint control above. This repeats the winner check
+before dispatch. Use a new private working directory. The directory
+leases are advisory and do not establish ownership of unrelated jobs.

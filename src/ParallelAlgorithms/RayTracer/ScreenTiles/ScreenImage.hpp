@@ -80,6 +80,11 @@ std::filesystem::path manifest_path(const std::filesystem::path& root,
 /// races.
 void check_destination(const std::filesystem::path& root, const Image& image,
                        Id attempt);
+/// Return the single published path or nullopt. Never open staging files.
+std::optional<std::filesystem::path> published_path(
+    const std::filesystem::path& root, const Image& image);
+/// Compare complete canonical manifest identities, including Choices.
+bool same_plan(Plan& expected, Plan& actual);
 /// Fully verify the unique current or legacy winner and its six identity
 /// fields.
 std::filesystem::path find_manifest(const std::filesystem::path& root,
