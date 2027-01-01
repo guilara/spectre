@@ -188,7 +188,11 @@ void edges() {
   b.columns[1][0] = .5;
   check(hits_for() == 1);
   b = beam(.4, .4);
+  const auto wide = render(5);
+  check(wide.statistics.full_scans == 0 and wide.statistics.delivered == 5);
+  b = beam(80, 1);
   check(render(5).statistics.full_scans == 1);
+  b = beam(.4, .4);
   check(render_elliptical(*sky, s, {[&](Id) { return b; }}, 5,
                           identity_rotation, true)
             .statistics.delivered == 5);

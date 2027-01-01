@@ -195,8 +195,63 @@ bool member(const Settings& s, int x, int y, const Primary& b,
   check(r.failure == Failure::none && std::isfinite(r.mu));
   return beam_weight(r.dx, r.dy) > 0;
 }
+// For wide fields pull the four sides of the detector square back into
+// catalogue coordinates. The disk and its boundary stay inside the square.
+// The exact inverse below still decides membership.
+struct Wide {
+  Vector chart{};
+  std::array<Vector, 4> sides{};
+  bool active = false;
+  // Absolute slack in unnormalized plane units. For ||[u v]||_F <= 64
+  // the chart, inverse numerators multiplied by z, projected planes and
+  // node bounds (including 1e-13 index slack) err by < 1e-8 in binary64.
+  static constexpr double margin = 1.e-7;
+
+  static double maximum(const Vector& p, const Vector& low,
+                        const Vector& high) {
+    double value = 0;
+    for (size_t i = 0; i < 3; ++i)
+      value += p[i] * (p[i] < 0 ? low[i] : high[i]);
+    return value;
+  }
+  bool excludes(const Vector& low, const Vector& high) const {
+    if (maximum(chart, low, high) < -margin)
+      return true;
+    // Keep chart crossings, including any exceptional near-zero division.
+    if (maximum(chart, high, low) <= margin)
+      return false;
+    for (const auto& side : sides)
+      if (maximum(side, low, high) < -margin)
+        return true;
+    return false;
+  }
+};
+
+Wide wide_planes(const Vector& n, const Vector& u, const Vector& v,
+                 const Rotation& field) {
+  auto cross = [](const Vector& a, const Vector& b) -> Vector {
+    return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0]};
+  };
+  Wide result{};
+  const double scale = 2 * std::abs(dot(n, cross(u, v)));
+  const auto x = cross(v, n);
+  const auto y = cross(n, u);
+  for (size_t i = 0; i < 3; ++i) {
+    const Vector col{field[0][i], field[1][i], field[2][i]};
+    result.chart[i] = dot(col, n);
+    const double z = scale * result.chart[i];
+    result.sides[0][i] = z + dot(col, x);
+    result.sides[1][i] = z - dot(col, x);
+    result.sides[2][i] = z + dot(col, y);
+    result.sides[3][i] = z - dot(col, y);
+  }
+  result.active = true;
+  return result;
+}
 struct Bounds {
   Vector center{}, width{};
+  Wide wide{};
 };
 // Inverse gnomonic normalization only shrinks transverse components.
 // The longitudinal displacement is at most half the squared tangent radius.
@@ -214,7 +269,10 @@ Bounds bounds(const Settings& s, int x, int y, const Primary& b,
   }
   const double norm2 = dot(n, n);
   const double radius = 2 * std::sqrt(dot(u, u) + dot(v, v));
-  // Use no pruning outside the reviewed small-field numerical regime.
+  if (!cap && radius > .25 && radius <= 128 && std::abs(norm2 - 1) <= 1.e-12) {
+    return {{}, {2, 2, 2}, wide_planes(n, u, v, field)};
+  }
+  // Retain exhaustive fallback for cap controls and extreme regimes.
   if (!(radius >= 1.e-10 && radius <= .25 && std::abs(norm2 - 1) <= 1.e-12)) {
     ++stats.full_scans;
     return {{}, {2, 2, 2}};
@@ -262,6 +320,8 @@ bool Spatial::ellipse(const Rotation& field, const Settings& s, int x, int y,
     for (size_t i = 0; i < 3; ++i)
       if (std::abs(row.direction[i] - box.center[i]) > box.width[i])
         return;
+    if (box.wide.active && box.wide.excludes(row.direction, row.direction))
+      return;
     const auto tick = Clock::now();
     ++stats.candidates;
     const auto star = rotate(field, row);
@@ -293,7 +353,31 @@ bool Spatial::ellipse(const Rotation& field, const Settings& s, int x, int y,
     if (box.center[axis] + box.width[axis] >= split)
       self(self, range.subspan(mid + 1), (axis + 1) % 3);
   };
-  search(search, data_, 0);
+  if (box.wide.active) {
+    // Inherit inclusive median bounds, even on split-plane ties.
+    auto walk = [&](auto&& self, std::span<const Source> range, size_t axis,
+                    Vector low, Vector high) -> void {
+      ++stats.visits;
+      if (box.wide.excludes(low, high))
+        return;
+      if (range.size() <= leaf) {
+        for (const auto& row : range)
+          examine(row);
+        return;
+      }
+      const auto mid = range.size() / 2;
+      examine(range[mid]);
+      const double split = range[mid].direction[axis];
+      auto left = high;
+      left[axis] = std::min(left[axis], split);
+      self(self, range.first(mid), (axis + 1) % 3, low, left);
+      low[axis] = std::max(low[axis], split);
+      self(self, range.subspan(mid + 1), (axis + 1) % 3, low, high);
+    };
+    walk(walk, data_, 0, {-2, -2, -2}, {2, 2, 2});
+  } else {
+    search(search, data_, 0);
+  }
   stats.traversal_seconds += elapsed(start) - (stats.filter_seconds - prior);
   return deliver(hits, field, data_, stats, emit);
 }
