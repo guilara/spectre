@@ -71,6 +71,77 @@ double integral(double x) {
   }
   return sum * std::sqrt(k / std::acos(-1.)) / 3072;
 }
+// Each triangle lies in one floor bin. Test the inverse stencil at each
+// destination, independently of the kernel's rectangle intersection.
+void rejected_support() {
+  struct Bin {
+    int x, y;
+    unsigned reason;
+  };
+  const Box whole{3, 7, 20, 18};
+  auto run = [&](const std::vector<Bin>& bins, bool split) {
+    std::vector<Site> sites;
+    std::vector<Cell> cells;
+    size_t captured = 0;
+    for (auto bin : bins) {
+      const size_t i = sites.size();
+      const State state =
+          bin.reason == capture ? State::captured : State::unavailable;
+      captured += state == State::captured;
+      sites.push_back({i, bin.x + .125, bin.y + .125, {state, {}}});
+      sites.push_back({i + 1, bin.x + .875, bin.y + .125, {state, {}}});
+      sites.push_back({i + 2, bin.x + .125, bin.y + .875, {state, {}}});
+      cells.push_back({100 + i, {i, i + 1, i + 2}});
+    }
+    auto verify = [&](Box box, std::vector<unsigned>& assembled) {
+      const auto result = render({20, 18, 100, box, {-4, -4, 24, 22}}, sites,
+                                 cells, catalog({}));
+      check(result.incomplete and
+            result.rejected[0] == bins.size() - captured and
+            result.rejected[1] == captured and result.rejected[2] == 0);
+      size_t j = 0;
+      for (int y = box.top; y < box.bottom; ++y)
+        for (int x = box.left; x < box.right; ++x, ++j) {
+          unsigned expected = 0;
+          for (auto bin : bins)
+            if (std::abs(x - bin.x) <= 4 and std::abs(y - bin.y) <= 4)
+              expected |= bin.reason;
+          check(result.mask[j] == expected and result.pixels[j] == Vector{});
+          auto& pixel = assembled[(y - whole.top) * 17 + x - whole.left];
+          check(pixel == 255);
+          pixel = result.mask[j];
+        }
+    };
+    std::vector<unsigned> mono(17 * 11, 255);
+    verify(whole, mono);
+    if (split) {
+      std::vector<Box> tiles{
+          {3, 7, 16, 16}, {16, 7, 20, 16}, {3, 16, 16, 18}, {16, 16, 20, 18}};
+      for (int pass = 0; pass < 2; ++pass) {
+        std::vector<unsigned> joined(mono.size(), 255);
+        for (auto tile : tiles)
+          verify(tile, joined);
+        check(joined == mono);
+        std::reverse(tiles.begin(), tiles.end());
+      }
+    }
+    return mono;
+  };
+  // Exterior, exact contact and one-pixel penetration on all four sides.
+  for (int x : {-3, -2, -1, 11, 23, 24, 25})
+    for (int y : {1, 2, 3, 11, 21, 22, 23})
+      run({{x, y, capture}}, false);
+  const auto corner = run({{-1, 3, missing}}, false);
+  check(corner.front() == missing and
+        std::count(corner.begin(), corner.end(), missing) == 1);
+  const auto overlap = run({{15, 15, capture},
+                            {16, 16, missing},
+                            {-2, 10, capture},
+                            {11, 8, missing}},
+                           true);
+  check(overlap[9 * 17 + 13] == (capture | missing) and overlap.front() == 0);
+}
+
 void exercise() {
   Settings s{16, 16, 100, {0, 0, 16, 16}, {-4, -4, 20, 20}};
   std::vector<Site> p{{1, 8, 8, {State::valid, {0, 0, 2}}},
@@ -234,6 +305,7 @@ void exercise() {
 }
 }  // namespace
 int main() {
+  rejected_support();
   exercise();
   std::cout << "Stellar kernel checks passed\n";
 }

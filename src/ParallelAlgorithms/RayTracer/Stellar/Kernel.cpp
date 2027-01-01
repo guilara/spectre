@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -197,17 +198,26 @@ Result render(const Settings& s, const std::vector<Site>& sites,
       for (size_t i = 0; i < 8; ++i)
         if (reason & (1u << i))
           ++out.rejected[i];
-      int l = b.right, h = b.left, u = b.bottom, d = b.top;
+      // Bound the cell before clipping. A tile edge is not a footprint.
+      int l = std::numeric_limits<int>::max(), u = l;
+      int h = std::numeric_limits<int>::lowest(), d = h;
       for (auto k : ids) {
         const int x = static_cast<int>(std::floor(sites[k].x)),
                   y = static_cast<int>(std::floor(sites[k].y));
-        l = std::min(l, x - r);
-        h = std::max(h, x + r);
-        u = std::min(u, y - r);
-        d = std::max(d, y + r);
+        l = std::min(l, x);
+        h = std::max(h, x);
+        u = std::min(u, y);
+        d = std::max(d, y);
       }
-      for (int y = std::max(u, b.top); y <= std::min(d, b.bottom - 1); ++y)
-        for (int x = std::max(l, b.left); x <= std::min(h, b.right - 1); ++x)
+      // Coordinates have magnitude below 1e9 and r is at most 64.
+      l = std::max(l - r, b.left);
+      h = std::min(h + r, b.right - 1);
+      u = std::max(u - r, b.top);
+      d = std::min(d + r, b.bottom - 1);
+      if (l > h or u > d)
+        return;
+      for (int y = u; y <= d; ++y)
+        for (int x = l; x <= h; ++x)
           out.mask[index(b, x, y)] |= reason;
     };
     if (t.reason != 0) {
