@@ -113,6 +113,7 @@ struct Result {
   std::array<size_t, 8> rejected{};
   std::array<size_t, 10> beam_counts{};
   bool hybrid = false;
+  bool elliptical = false;
   bool incomplete = false;
   size_t images = 0;
   Vector retained{}, adjacent{}, clipped{}, tail{};

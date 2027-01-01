@@ -141,9 +141,10 @@ Request parse(const YAML::Node& root) {
               sky["ContextPixels"].as<int>() == 8,
           "Unsupported stellar recipe, orientation or window");
     const auto mode = sky["Reconstruction"].Scalar();
-    check(mode == "Triangulated" || mode == "HybridBeam",
-          "Expected Reconstruction Triangulated or HybridBeam");
-    if (mode == "HybridBeam")
+    check(mode == "Triangulated" || mode == "HybridBeam" ||
+              mode == "EllipticalBeam",
+          "Expected Triangulated, HybridBeam or EllipticalBeam");
+    if (mode != "Triangulated")
       fixed(sky["PSF"], {{"GaussianSigma", "0.6"},
                          {"Radius", "2"},
                          {"Boundary", "Closed"},
@@ -237,6 +238,7 @@ Request parse(const YAML::Node& root) {
                   sky["TreeFormat"].Scalar(),
                   sky["Storage"].Scalar(),
                   persistent ? sky["DescriptorSHA256"].Scalar() : ""};
+  request.elliptical = sky["Reconstruction"].Scalar() == "EllipticalBeam";
   request.hybrid = sky["Reconstruction"].Scalar() == "HybridBeam";
   if (persistent)
     check(request.descriptor.size() == 64 &&
@@ -323,18 +325,21 @@ image::Plan plan(const Request& request) {
   a.choices.resize(a.visible_keys / 8);
   for (auto key : {"X", "Y", "Z"})
     a.channels.push_back({key, "relative-Y", "CIE-XYZ", "integrated"});
-  a.stellar = image::StellarMetadata{
-      request.manifest,
-      request.payload,
-      "SyntheticInertialCameraA",
-      request.hybrid ? "HybridBeam045" : "Triangulated045",
-      request.hybrid ? "ClosedGaussianSigma0.6Radius2UnitPhaseMean"
-                     : "FloorGaussian1.5Radius4",
-      request.storage,
-      3734,
-      2054,
-      3840,
-      2160};
+  a.stellar =
+      image::StellarMetadata{request.manifest,
+                             request.payload,
+                             "SyntheticInertialCameraA",
+                             request.elliptical ? "EllipticalBeam"
+                             : request.hybrid   ? "HybridBeam045"
+                                                : "Triangulated045",
+                             (request.hybrid || request.elliptical)
+                                 ? "ClosedGaussianSigma0.6Radius2UnitPhaseMean"
+                                 : "FloorGaussian1.5Radius4",
+                             request.storage,
+                             3734,
+                             2054,
+                             3840,
+                             2160};
   a.stellar->descriptor = request.descriptor;
   a.stellar->tree_format = request.tree_format;
   a.stellar->catalog_storage = request.catalog_storage;
@@ -343,13 +348,15 @@ image::Plan plan(const Request& request) {
 void publish(const Request& request, const stellar::Result& light,
              size_t interior, size_t spill,
              const std::vector<stellar::Site>& sites) {
-  check(light.hybrid == request.hybrid && !request.validate &&
+  check(light.elliptical == request.elliptical &&
+            !(request.hybrid && request.elliptical) &&
+            light.hybrid == request.hybrid && !request.validate &&
             sites.size() == stellar::window_sites &&
             light.pixels.size() == 1024 && light.mask.size() == 1024 &&
             interior <= light.images && spill <= light.images - interior,
         "Invalid stellar frame");
-  if (light.hybrid) {
-    std::printf("HYBRID_COUNTS");
+  if (light.hybrid || light.elliptical) {
+    std::printf("%s", light.hybrid ? "HYBRID_COUNTS" : "ELLIPTICAL_COUNTS");
     for (auto n : light.beam_counts)
       std::printf(",%zu", n);
     std::puts("");

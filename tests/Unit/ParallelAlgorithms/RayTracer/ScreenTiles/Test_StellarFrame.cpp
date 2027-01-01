@@ -28,6 +28,12 @@ void rejects(F f) {
   }
   check(false);
 }
+struct ModeArchive {
+  std::vector<bool> flags;
+  void operator|(bool& flag) { flags.push_back(flag); }
+  template <class T>
+  void operator|(T&) {}
+};
 }  // namespace
 int main(int argc, char** argv) {
   using namespace screen_tiles;
@@ -46,6 +52,14 @@ int main(int argc, char** argv) {
       "{GaussianSigma: 0.6, Radius: 2, Boundary: Closed, Normalization: "
       "UnitPhaseMean}");
   check(stars::parse(experiment).hybrid);
+  sky["Reconstruction"] = "EllipticalBeam";
+  auto ellipse_request = stars::parse(experiment);
+  check(ellipse_request.elliptical && !ellipse_request.hybrid &&
+        stars::plan(ellipse_request).image.stellar->reconstruction ==
+            "EllipticalBeam");
+  ModeArchive archive;
+  ellipse_request.pup(archive);
+  check(archive.flags == std::vector<bool>{false, false, true});
   sky["PSF"].remove("Normalization");
   rejects([&] { stars::parse(experiment); });
   for (auto key : {"TreeFormat", "Storage", "Reconstruction", "PSF"}) {

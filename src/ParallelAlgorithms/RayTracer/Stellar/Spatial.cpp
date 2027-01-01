@@ -168,4 +168,190 @@ Frame render_synthetic(const Spatial& sky, const Settings& settings,
       observe);
   return {std::move(light), stats};
 }
+
+namespace {
+using Clock = std::chrono::steady_clock;
+double elapsed(Clock::time_point start) {
+  return std::chrono::duration<double>(Clock::now() - start).count();
+}
+bool member(const Settings& s, int x, int y, const Primary& b,
+            const Vector& d) {
+  if (dot(b.sky.direction, d) <= 0)
+    return false;
+  const auto r = inverse(s, x, y, b, d);
+  check(r.failure == Failure::none && std::isfinite(r.mu));
+  return beam_weight(r.dx, r.dy) > 0;
+}
+struct Bounds {
+  Vector center{}, width{};
+};
+// Inverse gnomonic normalization only shrinks transverse components.
+// The longitudinal displacement is at most half the squared tangent radius.
+Bounds bounds(const Settings& s, int x, int y, const Primary& b,
+              const Rotation& field, bool cap, Statistics& stats) {
+  const double dx = x + .5 - s.width * .5, dy = s.height * .5 - y - .5;
+  const double length = std::sqrt(dx * dx + s.focal * s.focal + dy * dy);
+  Vector u{}, v{};
+  const auto& n = b.sky.direction;
+  for (size_t k = 0; k < 3; ++k) {
+    u[k] = (b.axes[0][0] * b.columns[0][k] + b.axes[1][0] * b.columns[1][k]) /
+           length;
+    v[k] = -(b.axes[0][2] * b.columns[0][k] + b.axes[1][2] * b.columns[1][k]) /
+           length;
+  }
+  const double norm2 = dot(n, n);
+  const double radius = 2 * std::sqrt(dot(u, u) + dot(v, v));
+  // Use no pruning outside the reviewed small-field numerical regime.
+  if (!(radius >= 1.e-10 && radius <= .25 && std::abs(norm2 - 1) <= 1.e-12)) {
+    ++stats.full_scans;
+    return {{}, {2, 2, 2}};
+  }
+  Bounds box;
+  for (size_t i = 0; i < 3; ++i) {
+    Vector axis{field[0][i], field[1][i], field[2][i]};
+    box.center[i] = dot(axis, n);
+    for (size_t j = 0; j < 3; ++j)
+      axis[j] -= box.center[i] * n[j] / norm2;
+    // Support function of the projected disk, plus radial sag and
+    // outward rounding for the conditioned inverse and field rotation.
+    box.width[i] =
+        1.e-7 + (cap ? radius
+                     : 2 * std::hypot(dot(axis, u), dot(axis, v)) +
+                           .5 * radius * radius * std::abs(box.center[i]));
+  }
+  return box;
+}
+}  // namespace
+
+bool Spatial::ellipse(const Rotation& field, const Settings& s, int x, int y,
+                      const Primary& b, Scratch& scratch, Statistics& stats,
+                      const std::function<bool(const Source&)>& emit,
+                      bool cap_control) const {
+  const auto start = Clock::now();
+  const auto prior = stats.filter_seconds;
+  validate(field);
+  check(!scratch.active_ && emit && x >= 0 && x < s.width && y >= 0 &&
+        y < s.height && s.focal > 1.e-8 && s.focal < 1.e12 &&
+        inverse(s, x, y, b, b.sky.direction).failure == Failure::none);
+  struct Reset {
+    bool& active;
+    ~Reset() { active = false; }
+  } reset{scratch.active_};
+  scratch.active_ = true;
+  auto& hits = scratch.hits_;
+  hits.clear();
+  ++stats.queries;
+  const auto box = bounds(s, x, y, b, field, cap_control, stats);
+  auto examine = [&](const Source& row) {
+    ++stats.examined;
+    for (size_t i = 0; i < 3; ++i)
+      if (std::abs(row.direction[i] - box.center[i]) > box.width[i])
+        return;
+    const auto tick = Clock::now();
+    ++stats.candidates;
+    Source star = row;
+    for (size_t i = 0; i < 3; ++i)
+      star.direction[i] = dot(field[i], row.direction);
+    auto& d = star.direction;
+    const double length = std::hypot(d[0], d[1], d[2]);
+    for (auto& value : d)
+      value /= length;
+    if (!cap_control || box.width[0] == 2 ||
+        std::hypot(d[0] - b.sky.direction[0], d[1] - b.sky.direction[1],
+                   d[2] - b.sky.direction[2]) <= box.width[0]) {
+      ++stats.tests;
+      if (member(s, x, y, b, d)) {
+        if (hits.size() == scratch.limit_)
+          throw std::length_error("EllipticalBeam hit capacity");
+        hits.push_back(star);
+        stats.high_water = std::max(stats.high_water, hits.size());
+      }
+    }
+    stats.filter_seconds += elapsed(tick);
+  };
+  auto search = [&](auto&& self, std::span<const Source> range,
+                    size_t axis) -> void {
+    ++stats.visits;
+    if (range.size() <= leaf) {
+      for (const auto& row : range)
+        examine(row);
+      return;
+    }
+    const auto mid = range.size() / 2;
+    examine(range[mid]);
+    const double split = range[mid].direction[axis];
+    if (box.center[axis] - box.width[axis] <= split)
+      self(self, range.first(mid), (axis + 1) % 3);
+    if (box.center[axis] + box.width[axis] >= split)
+      self(self, range.subspan(mid + 1), (axis + 1) % 3);
+  };
+  search(search, data_, 0);
+  std::sort(hits.begin(), hits.end(),
+            [](const Source& a, const Source& b) { return a.id < b.id; });
+  stats.traversal_seconds += elapsed(start) - (stats.filter_seconds - prior);
+  for (const auto& star : hits) {
+    ++stats.delivered;
+    if (!emit(star))
+      return false;
+  }
+  return true;
+}
+
+Frame render_elliptical(const Spatial& sky, const Settings& s,
+                        const HybridBeam& receiver, size_t capacity,
+                        const Rotation& field, bool cap_control) {
+  const auto t = s.tile;
+  check(receiver.primary && !s.hybrid && !s.split_exterior && !s.discover &&
+        capacity <= s.max_candidates && s.focal > 1.e-8 && s.focal < 1.e12 &&
+        t.left >= 0 && t.top >= 0 && t.right <= s.width &&
+        t.bottom <= s.height && t.right > t.left && t.bottom > t.top &&
+        size_t(t.right - t.left) <= s.max_pixels / (t.bottom - t.top));
+  validate(field);
+  Scratch scratch(capacity);
+  Frame frame{};
+  auto& out = frame.light;
+  out.elliptical = true;
+  out.pixels.resize(size_t(t.right - t.left) * (t.bottom - t.top));
+  out.mask.resize(out.pixels.size());
+  size_t k = 0;
+  for (int y = t.top; y < t.bottom; ++y)
+    for (int x = t.left; x < t.right; ++x, ++k) {
+      const Id pixel = Id(y) * s.width + x;
+      const auto b = receiver.primary(pixel);
+      const auto failure = inverse(s, x, y, b, b.sky.direction).failure;
+      if (failure != Failure::none) {
+        ++out.beam_counts[static_cast<size_t>(failure)];
+        out.incomplete = true;
+        out.mask[k] = failure == Failure::captured    ? capture
+                      : failure == Failure::absent    ? missing
+                      : failure == Failure::condition ? singular
+                                                      : numerical;
+        continue;
+      }
+      check(sky.ellipse(
+          field, s, x, y, b, scratch, frame.statistics,
+          [&](const Source& star) {
+            const auto start = Clock::now();
+            if (out.beam_counts[0] >= pair_limit)
+              throw std::length_error("EllipticalBeam pair limit");
+            ++out.beam_counts[0];
+            const auto r = inverse(s, x, y, b, star.direction);
+            const double weight = beam_weight(r.dx, r.dy);
+            for (size_t i = 0; i < 3; ++i) {
+              const double value = star.xyz[i] * (r.mu * weight);
+              out.pixels[k][i] += value;
+              out.retained[i] += value;
+              if (!std::isfinite(out.retained[i]))
+                throw std::overflow_error("EllipticalBeam flux overflow");
+            }
+            if (receiver.observe)
+              receiver.observe(
+                  {pixel, star.id, 0, r, weight, 0, star.xyz, false});
+            frame.statistics.deposit_seconds += elapsed(start);
+            return true;
+          },
+          cap_control));
+    }
+  return frame;
+}
 }  // namespace stellar

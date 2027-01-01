@@ -78,7 +78,8 @@ void validate(const Plan& p) {
         (((m.reconstruction == "ProjectedTriangles045" ||
            m.reconstruction == "Triangulated045") &&
           m.psf == "FloorGaussian1.5Radius4") ||
-         (m.reconstruction == "HybridBeam045" &&
+         ((m.reconstruction == "HybridBeam045" ||
+           m.reconstruction == "EllipticalBeam") &&
           m.psf == "ClosedGaussianSigma0.6Radius2UnitPhaseMean")) &&
         (m.storage == "Regenerate" || m.storage == "Retain") && m.x == 3734 &&
         m.y == 2054 && m.native_width == 3840 && m.native_height == 2160 &&

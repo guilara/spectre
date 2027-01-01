@@ -2749,6 +2749,44 @@ when other valid light survives. A clear mask cannot certify fold recall.
 between `Retain` and `Regenerate` changes when the controller evaluates
 predictions. This is independent of `Parallelization.StencilPolicy`.
 
+For direct discovery use
+`tests/InputFiles/RayTracing/ScreenEllipticalBeam.yaml`. Supply the
+absolute descriptor path and matching external pins. The entries are
+
+```yaml
+Reconstruction: EllipticalBeam
+PSF:
+  GaussianSigma: 0.6
+  Radius: 2
+  Boundary: Closed
+  Normalization: UnitPhaseMean
+```
+
+Call `stellar::render_elliptical(sky, settings, receiver, 100000)` with
+a resident Spatial handle's referent and the same primary callback as
+HybridBeam. Leave the discovery, hybrid and exterior settings unset.
+Use the native ID to supply sky direction, launch, oriented launch axes
+and two sky derivatives per launch radian. No site or cell is required.
+The controller still completes C8 scheduling, corrections and the choices
+plane. No solver work is saved.
+
+Each pixel searches independently. For a unit centre n and rotated star d
+require z=n·d positive. The displacement d/z−n avoids pole and wrap seams.
+The closed disk in inverse coordinates projects to semiaxes twice the
+singular values of D. Cartesian split tests use its projected coordinate
+extents plus a bound on radial curvature. Ambiguous bounds scan all rows.
+Pass the final cap control flag for a conservative chord search instead.
+Both use the same exact inverse and density above.
+
+ELLIPTICAL_COUNTS uses the same counter order. A failed centre or derivative
+flags support. Capacity or nonfinite flux errors abort the frame.
+Pair callbacks are in native pixel and unsigned ID order. Cell, seed
+residual and interior membership are unused. No triangle checks apply.
+The native reconstruction label is EllipticalBeam. Image and spill counts
+stay zero because this algorithm counts pixel contributions only. A star
+may contribute to many pixels. Each pixel has just one local inverse and
+can miss multiple branches within its footprint.
+
 Use Resident storage for all three entries.
 
 * For sky/manifest.json use InMemoryKDTree with ManifestSHA256 and

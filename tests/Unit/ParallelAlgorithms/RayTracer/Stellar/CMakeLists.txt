@@ -46,3 +46,18 @@ if(TARGET StellarSynthetic)
     PROPERTIES LABELS "unit;parallelalgorithms")
   add_dependencies(unit-tests TestSyntheticIndex)
 endif()
+
+if(TARGET StellarSynthetic)
+  find_package(Threads REQUIRED)
+  add_executable(Test_StellarEllipticalBeam EXCLUDE_FROM_ALL
+    Test_EllipticalBeam.cpp)
+  target_link_libraries(Test_StellarEllipticalBeam PRIVATE
+    StellarSynthetic Threads::Threads)
+  add_test(NAME Unit.ParallelAlgorithms.RayTracer.StellarEllipticalBeam
+    COMMAND Test_StellarEllipticalBeam)
+  set_tests_properties(Unit.ParallelAlgorithms.RayTracer.StellarEllipticalBeam
+    PROPERTIES LABELS "unit;parallelalgorithms")
+  if(TARGET unit-tests)
+    add_dependencies(unit-tests Test_StellarEllipticalBeam)
+  endif()
+endif()

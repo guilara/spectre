@@ -158,7 +158,7 @@ void finish(Controller& c, const Request& request) {
   std::printf("STELLAR_RAYS_JOIN,%zu,%zu\n", counts.primary, counts.ordinary);
   check_environment();
   std::optional<stellar::HybridBeam> hybrid;
-  if (request.hybrid) {
+  if (request.hybrid || request.elliptical) {
     hybrid = stellar::HybridBeam{[&r](stellar::Id pixel) {
       const auto& center = r.centers.at(pixel);
       return stellar::Primary{
@@ -168,8 +168,17 @@ void finish(Controller& c, const Request& request) {
           center.launch, center.axes, center.columns};
     }};
   }
-  const auto result =
-      render_window(*r.sky, r.geometry.sites, r.geometry.cells, {}, hybrid);
+  WindowResult result{};
+  if (request.elliptical) {
+    stellar::Settings settings{3840, 2160, 1920 * std::sqrt(3.), stellar::crop,
+                               stellar::stamps};
+    settings.max_pixels = 1024;
+    result.frame =
+        stellar::render_elliptical(*r.sky, settings, *hybrid, 100000);
+  } else {
+    result =
+        render_window(*r.sky, r.geometry.sites, r.geometry.cells, {}, hybrid);
+  }
   publish(request, result.frame.light, result.inside, result.spill,
           r.geometry.sites);
   c.published = true;

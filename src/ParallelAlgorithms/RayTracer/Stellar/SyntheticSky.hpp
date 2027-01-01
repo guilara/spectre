@@ -18,7 +18,8 @@ Source decode_synthetic(std::span<const unsigned char, 48> row, size_t index);
 struct Statistics {
   size_t bytes{}, rows{}, candidates{}, queries{}, delivered{};
   size_t opens{}, authentications{}, passes{}, files{}, metadata_bytes{},
-      visits{}, examined{}, high_water{};
+      visits{}, examined{}, high_water{}, tests{}, full_scans{};
+  double traversal_seconds{}, filter_seconds{}, deposit_seconds{};
 };
 struct Frame {
   Result light;
@@ -67,6 +68,11 @@ class Spatial {
                      std::string_view manifest, std::string_view payload);
   /// Small geometry fixtures only. Strictly increasing unsigned synthetic IDs.
   static Handle fixture(std::span<const Source>);
+  /// Exact, ascending closed-support hits. Invalid beams throw here.
+  /// Use render_elliptical for per-pixel reliability diagnostics.
+  bool ellipse(const Rotation&, const Settings&, int x, int y, const Primary&,
+               Scratch&, Statistics&, const std::function<bool(const Source&)>&,
+               bool cap_control = false) const;
   Spatial(const Spatial&) = delete;
   Spatial& operator=(const Spatial&) = delete;
   const Startup& startup() const { return startup_; }
@@ -85,6 +91,10 @@ class Spatial {
   std::vector<Source> data_;
   Startup startup_;
 };
+/// No mesh or image associations. Callbacks are provisional until success.
+Frame render_elliptical(const Spatial&, const Settings&, const HybridBeam&,
+                        size_t capacity, const Rotation& field = camera_a,
+                        bool cap_control = false);
 Frame render_synthetic(const Spatial&, const Settings&,
                        const std::vector<Site>&, const std::vector<Cell>&,
                        size_t capacity,

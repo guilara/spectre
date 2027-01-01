@@ -18,6 +18,7 @@ struct Request {
   size_t budget{};
   std::string tree_format{}, catalog_storage{}, descriptor{}, inventory{};
   bool hybrid = false;
+  bool elliptical = false;
   bool operator==(const Request&) const = default;
   template <class P>
   void pup(P& p) {
@@ -34,6 +35,7 @@ struct Request {
     p | descriptor;
     p | inventory;
     p | hybrid;
+    p | elliptical;
   }
 };
 stellar::Spatial::Handle open_sky(const Request& request);
